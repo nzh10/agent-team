@@ -17,7 +17,6 @@ import type {
   SessionState,
   UsageStats,
 } from "./types";
-import { isLegacyBackend } from "./types";
 import type { PiAvailableModel } from "../config/presets";
 import type { TurnLimit } from "../quota/reset";
 import type { PanelToolset } from "./panel-tools";
@@ -31,7 +30,6 @@ import {
 // Explicit backend capability contract so Workspace / WorkspaceDispatcher never inspect
 // concrete backend names or import backend-specific storage modules.
 export interface SessionCapabilities {
-  readonly readOnly: boolean;
   readonly acceptsEnvelope: boolean;
   readonly nativeAttachments: boolean;
   readonly explicitSettlement: boolean;
@@ -42,7 +40,6 @@ export interface SessionCapabilities {
 }
 
 const DEFAULT_CAPABILITIES: SessionCapabilities = Object.freeze({
-  readOnly: false,
   acceptsEnvelope: false,
   nativeAttachments: false,
   explicitSettlement: false,
@@ -70,16 +67,12 @@ export const PI_CAPABILITIES = capabilities({
   subagentEventsAdvanceStreamClock: false,
 });
 
-export const LEGACY_CAPABILITIES = capabilities({
-  readOnly: true,
-});
-
 export function sessionCapabilities(session: HostSessionHandle): SessionCapabilities {
   if (session.capabilities) return session.capabilities;
   const backend = session.getState().config.backend;
   if (backend === "pi") return PI_CAPABILITIES;
   if (backend === "codex") return CODEX_CAPABILITIES;
-  return isLegacyBackend(backend) ? LEGACY_CAPABILITIES : DEFAULT_CAPABILITIES;
+  return DEFAULT_CAPABILITIES;
 }
 
 // Backend-initiated process isolation handoff: workspace holds the queue until `isolated`

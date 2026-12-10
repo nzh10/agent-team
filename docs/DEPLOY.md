@@ -76,8 +76,6 @@ YAAT does not install a missing ACP runtime on startup, first prompt, or quota r
 
 YAAT runs Antigravity through Pi (`pi-antigravity-acp-provider`). Set `[pi.acp].binary` to the operator-installed `yaat-agy-acp` wrapper, or supply its path through `AGY_ACP_BIN`. YAAT checks only the configured executable. The wrapper requires Linux and `agy >= 1.5.26`. Its default overlay also requires a writable tmpfs at `/dev/shm` and working user and mount namespaces. Missing prerequisites stop the proxy with a diagnostic.
 
-_(Older pre-Pi direct `agy` sessions remain read-only history, separate from Pi's Antigravity ACP provider.)_
-
 #### For operators (human-friendly guide)
 
 When running official Go `agy acp` on Linux, requests pass through a small operator-provided host wrapper and proxy between Pi and `agy` (not shipped inside the YAAT repository):

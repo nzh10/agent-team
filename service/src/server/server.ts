@@ -12,6 +12,7 @@ import { PushStore } from "../push/store";
 import type { QuotaMonitor } from "../quota/monitor";
 import { GitScanner } from "../repo/scanner";
 import { HostRegistry, LocalHost } from "../session/host";
+import { isActiveBackend } from "../session/types";
 import {
   assertCurrentLayout,
   assertDeploySocketPath,
@@ -535,7 +536,35 @@ export class Server {
 
   private async restoreState(): Promise<void> {
     const piConfig = this.workspaceHub.piConfig();
-    for (const wsState of this.residency.readStates()) {
+    const states = this.residency.readStates();
+    const isolatedRoots = new Set<string>();
+    for (const wsState of states) {
+      if (
+        !wsState.aside &&
+        wsState.agents.some((agent) => !isActiveBackend(agent.session.config.backend))
+      ) {
+        isolatedRoots.add(wsState.id);
+      }
+    }
+    for (const wsState of states) {
+      const unsupported = wsState.agents.find(
+        (agent) => !isActiveBackend(agent.session.config.backend),
+      );
+      if (unsupported) {
+        const backend = unsupported.session.config.backend ?? "unknown";
+        this.residency.preserveUnavailable(wsState.id);
+        console.error(
+          `[state] ${wsState.id}: backend "${backend}" is unsupported; workspace not restored`,
+        );
+        continue;
+      }
+      if (wsState.aside && isolatedRoots.has(wsState.aside.parentWorkspaceId)) {
+        this.residency.preserveUnavailable(wsState.id);
+        console.error(
+          `[state] ${wsState.id}: parent workspace "${wsState.aside.parentWorkspaceId}" is unsupported; aside not restored`,
+        );
+        continue;
+      }
       for (const agent of wsState.agents) {
         if (agent.session.config.backend === "pi") Object.assign(agent.session.config, piConfig);
       }

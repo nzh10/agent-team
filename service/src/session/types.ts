@@ -1,4 +1,4 @@
-import type { LegacyBackend, AnyBackend, Backend } from "../config/presets";
+import type { Backend } from "../config/presets";
 import type {
   ScheduleToolAction,
   StreamEvent as SharedStreamEvent,
@@ -19,10 +19,6 @@ export type { ContextUsage } from "../../../shared/context-usage";
 export function definedFields<T extends object>(fields: T): T {
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as T;
 }
-export function isLegacyBackend(b: string | undefined): b is LegacyBackend {
-  return b === "claude" || b === "cursor" || b === "agy";
-}
-
 export function isActiveBackend(b: string | undefined): b is Backend {
   return b === "pi" || b === "codex";
 }
@@ -178,7 +174,7 @@ export interface DispatchedReportProbeResult {
 
 export interface SessionConfig {
   cwd: string;
-  backend?: AnyBackend;
+  backend?: Backend;
   model?: string;
   effort?: string;
   // Fast mode (codex: the model's fast service tier).

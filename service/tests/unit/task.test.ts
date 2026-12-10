@@ -14,7 +14,7 @@ function makeWorkspace(
   model = "gpt-5.6-terra",
   extraCb: Partial<WorkspaceCallbacks> = {},
   agentOptions: Parameters<Workspace["addAgent"]>[4] = {
-    backend: model.startsWith("gpt-") ? "codex" : "claude",
+    backend: model.startsWith("gpt-") ? "codex" : "pi",
   },
 ) {
   const host = new FakeHost();

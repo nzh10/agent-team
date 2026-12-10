@@ -1293,10 +1293,6 @@ export class WorkspaceDispatcher {
       return;
     const due = store.claim(ws.id, agentId, ws.resolveAgent()?.info.id);
     if (!due) return;
-    if (sessionCapabilities(entry.session).readOnly) {
-      store.markCancelled(ws.id, due.triggerId);
-      return;
-    }
     const existing = ws.findMessage(due.triggerId);
     if (existing) {
       store.markOutcomeUnknown(ws.id, due.triggerId);

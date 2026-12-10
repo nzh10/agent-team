@@ -27,6 +27,7 @@ export class HistoryResidency {
     string,
     { handle: ReturnType<typeof setTimeout>; retry: boolean }
   >();
+  private readonly unavailableIds = new Set<string>();
 
   readonly searchIndex: HistoryService;
 
@@ -57,6 +58,7 @@ export class HistoryResidency {
 
   /** Deletes disk state without rewriting the index; callers save it once. */
   removeState(id: string): void {
+    this.unavailableIds.delete(id);
     deleteWorkspaceState(this.baseDir, id);
     this.searchIndex.changed();
   }
@@ -157,8 +159,13 @@ export class HistoryResidency {
     }
   }
 
+  preserveUnavailable(id: string): void {
+    this.unavailableIds.add(id);
+  }
+
   saveIndex(): void {
-    saveIndex(this.baseDir, this.lookup.allIds());
+    // Rejected workspaces have no registry entry, but their on-disk state stays recoverable.
+    saveIndex(this.baseDir, [...new Set([...this.lookup.allIds(), ...this.unavailableIds])]);
   }
 
   flushAll(): void {

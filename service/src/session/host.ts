@@ -7,7 +7,6 @@ import type { RateLimitSnapshot } from "./codex-rpc";
 import type { SessionConfig, SessionState } from "./types";
 import type { PiAvailableModel } from "../config/presets";
 import { CodexSession } from "./codex";
-import { ReadOnlyLegacySession } from "./legacy";
 import { PanelBridge } from "./panel-bridge";
 import type { QuotaReader } from "../quota/monitor";
 import { PiSession } from "./pi";
@@ -160,8 +159,6 @@ export class LocalHost implements Host {
       session = restored
         ? PiSession.fromState({ ...restored, config: cfg }, options)
         : new PiSession(cfg, options);
-    } else if (restored) {
-      session = new ReadOnlyLegacySession(restored);
     } else {
       throw new Error(`Backend "${cfg.backend ?? "unknown"}" cannot create new sessions`);
     }

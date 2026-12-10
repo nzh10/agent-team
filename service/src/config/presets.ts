@@ -3,9 +3,6 @@ import { codexBinary } from "./codex-binary";
 
 export type Backend = "pi" | "codex";
 
-export type LegacyBackend = "claude" | "cursor" | "agy";
-export type AnyBackend = Backend | LegacyBackend;
-
 export interface PiAvailableModel {
   /** Exact CCPA server models advertised by the ACP thinking-level map. */
   variants?: string[];
