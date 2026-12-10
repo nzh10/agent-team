@@ -206,7 +206,7 @@ it("keeps all six mobile channels reachable in the scrolling selector at 390px",
 });
 
 it.each([...viewports, { ...viewports[1], theme: "light" }])(
-  "Session context opens maximized on desktop, loads older steps, and previews raw items at $width ($theme)",
+  "Session context opens docked on desktop, maximizes on demand, loads older steps, and previews raw items at $width ($theme)",
   async ({ width, height, theme, mobile }) => {
     await themedViewport(width, height, theme);
     const step2: SessionContextResponse["timeline"]["steps"][number] = {
@@ -384,16 +384,24 @@ it.each([...viewports, { ...viewports[1], theme: "light" }])(
     await opener.click();
     const panel = page.getByRole("complementary", { name: "Session context" });
     expectInViewport(panel.element(), 1);
-    if (!mobile) expect(panel.element().classList.contains("maximized")).toBe(true);
+    if (!mobile) {
+      expect(panel.element().classList.contains("maximized")).toBe(false);
+      await expect
+        .element(panel.getByTitle("Maximise over the chat"))
+        .toHaveAttribute("aria-pressed", "false");
+    }
     await expect.element(panel.getByText("Session Tokens", { exact: true })).toBeVisible();
     await expect.element(panel.getByText("TPS 250 tok/s", { exact: true })).toBeVisible();
     expectNoHorizontalOverflow(1, panel.element().querySelector(".side-panel-body")!);
 
     if (!mobile) {
-      await panel.getByTitle("Back beside the chat").click();
-      expect(panel.element().classList.contains("maximized")).toBe(false);
       await panel.getByTitle("Maximise over the chat").click();
       expect(panel.element().classList.contains("maximized")).toBe(true);
+      await expect
+        .element(panel.getByTitle("Back beside the chat"))
+        .toHaveAttribute("aria-pressed", "true");
+      await panel.getByTitle("Back beside the chat").click();
+      expect(panel.element().classList.contains("maximized")).toBe(false);
     }
 
     const loadOlder = panel.getByRole("button", { name: "← Load older (1)" });
@@ -477,3 +485,265 @@ it.each(viewports)(
     if (mobile) expect(acp.element().getBoundingClientRect().height).toBeGreaterThanOrEqual(32);
   },
 );
+
+function rectsOverlap(a: DOMRect, b: DOMRect): boolean {
+  return (
+    a.left < b.right - 0.5 &&
+    a.right > b.left + 0.5 &&
+    a.top < b.bottom - 0.5 &&
+    a.bottom > b.top + 0.5
+  );
+}
+
+it("Usage hugs content on tall desktop (2285x1165) with aligned 5-column rankings, crisp SVG circles, and clean KPIs", async () => {
+  await themedViewport(2285, 1165, "light");
+  const request = vi.fn<typeof fetch>(() =>
+    Promise.resolve(
+      overviewResponse({
+        input: 168_871_441,
+        cacheRead: 3_266_510_681,
+        cacheWrite: 0,
+        output: 24_690_903,
+        count: 24_252,
+        unpriced: 112,
+        costs: { reported: 0, "channel-estimate": 677.59, "api-equivalent": 234.59 },
+      }),
+    ),
+  );
+  boot(request);
+  await page.getByRole("button", { name: "Usage", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Usage" });
+  await expect
+    .element(dialog.getByRole("heading", { name: "Token usage over time" }))
+    .toBeVisible();
+
+  const frame = dialog.element() as HTMLElement;
+  const head = frame.querySelector<HTMLElement>(".usage-head")!;
+  const overviewEl = frame.querySelector<HTMLElement>(".usage-overview")!;
+  const frameRect = frame.getBoundingClientRect();
+  const contentHeight =
+    head.getBoundingClientRect().height + overviewEl.getBoundingClientRect().height;
+  // Measure element boxes: sheet hugs content instead of forcing a 90vh slab with ~350px bottom void.
+  expect(frameRect.height).toBeLessThan(1165 * 0.85);
+  expect(frameRect.height - contentHeight).toBeLessThanOrEqual(24);
+
+  // KPI cleanup: $0 Reported omitted, compact cache-read subtitle with exact title tooltip.
+  await expect.element(dialog.getByText("Reported")).not.toBeInTheDocument();
+  await expect.element(dialog.getByText("Channel")).toBeVisible();
+  await expect.element(dialog.getByText("API-equiv")).toBeVisible();
+  const cacheSub = dialog.getByText("3.3B / 3.4B prompt tokens");
+  await expect.element(cacheSub).toBeVisible();
+  expect(cacheSub.element().getAttribute("title")).toBe(
+    "3,266,510,681 / 3,435,382,122 prompt tokens",
+  );
+
+  // 5-column ranking alignment: rightmost token cell aligns with pane & Unattributed footer.
+  const sessionPane = frame.querySelectorAll<HTMLElement>(".usage-rank-pane")[1];
+  const row = sessionPane.querySelector<HTMLElement>(".usage-rank-row")!;
+  expect(row.children).toHaveLength(5);
+  const tokRect = row.querySelector<HTMLElement>(".usage-rank-tok")!.getBoundingClientRect();
+  const rowRect = row.getBoundingClientRect();
+  expect(rowRect.right - tokRect.right).toBeLessThanOrEqual(16);
+  const footVal = sessionPane.querySelector<HTMLElement>(".usage-rank-foot strong")!;
+  expect(Math.abs(footVal.getBoundingClientRect().right - tokRect.right)).toBeLessThanOrEqual(2);
+
+  // Undistorted pixel-space SVG with crisp circular node markers.
+  const svg = frame.querySelector<SVGSVGElement>(".usage-plot svg")!;
+  expect(svg.getAttribute("preserveAspectRatio")).toBeNull();
+  const circle = svg.querySelector<SVGCircleElement>(".usage-share-point")!;
+  const cr = circle.getBoundingClientRect();
+  expect(Math.abs(cr.width - cr.height)).toBeLessThanOrEqual(0.5);
+  expectNoHorizontalOverflow(1, frame, frame.querySelector(".usage-scroll")!);
+});
+
+it("Session Context fits 371px docked timing cleanly without overlap and expands timeline when maximized at 2285x1165", async () => {
+  await themedViewport(2285, 1165, "light");
+  localStorage.setItem("filesPanelWidth", "371");
+  try {
+    const contextPath = `/api/workspaces/${encodeURIComponent(session.id)}/context`;
+    const step: SessionContextResponse["timeline"]["steps"][number] = {
+      step: 1,
+      turn: 1,
+      entryId: "e1",
+      timestamp: Date.UTC(2026, 4, 22, 10, 5),
+      model: "antigravity-acp/gemini-4-neon",
+      promptTokens: 190_600,
+      inputTokens: 12_000,
+      cacheReadTokens: 178_600,
+      cacheWriteTokens: 0,
+      outputTokens: 2_400,
+      deltaTokens: 12_000,
+      durationMs: 14_000,
+      ttftMs: 1_200,
+      decodeMs: 9_800,
+      toolMs: 3_000,
+      event: null,
+      categories: [
+        { id: "system", tokens: 30_000 },
+        { id: "tool", tokens: 120_000 },
+      ],
+      unestimatedTokens: 40_600,
+      userSummary: "Check layout",
+      toolName: "read_file",
+      toolSummary: "SessionContext.css",
+      replySummary: "Verified.",
+    };
+    const payload: SessionContextResponse = {
+      workspaceId: session.id,
+      workspaceName: session.name,
+      agents: [
+        {
+          id: "agent-1",
+          name: "Lead",
+          avatar: "🤖",
+          color: "#4285f4",
+          model: "antigravity-acp/gemini-4-neon",
+          isDefault: true,
+          backend: "pi",
+        },
+      ],
+      selectedAgentId: "agent-1",
+      status: "ok",
+      sourceKind: "pi",
+      partial: false,
+      model: "antigravity-acp/gemini-4-neon",
+      channel: "antigravity-acp",
+      contextWindow: 450_000,
+      summary: {
+        totalSteps: 39,
+        totalTurns: 9,
+        cumulativeInput: 220_700,
+        cumulativeCacheRead: 6_300_000,
+        cumulativeCacheWrite: 0,
+        cumulativeOutput: 51_700,
+        cumulativeTotal: 6_572_400,
+        cacheHitRate: 0.966,
+        livePromptTokens: 190_600,
+        peakPromptTokens: 190_600,
+        compactionCount: 0,
+        contextEditCount: 0,
+        modelSwitchCount: 0,
+        hasRecordedSystem: true,
+      },
+      timing: {
+        available: true,
+        mode: "3-part",
+        totalActiveMs: 629_000, // 10m 29s
+        ttftMs: 42_000,
+        ttftCalls: 39,
+        decodeMs: 405_000, // 6m 45s
+        decodeCalls: 39,
+        toolMs: 182_000, // 3m 2s
+        toolRuns: 83,
+        tps: 81,
+        tpsBasis: "output / model",
+      },
+      timeline: {
+        totalSteps: 1,
+        loadedRange: { firstStep: 1, lastStep: 1 },
+        hasOlder: false,
+        olderCount: 0,
+        nextBeforeStep: null,
+        steps: [step],
+      },
+      browser: {
+        step: 1,
+        isLive: true,
+        measuredPromptTokens: 190_600,
+        estimatedTotalTokens: 150_000,
+        unestimatedTokens: 40_600,
+        categories: [
+          {
+            id: "tool",
+            name: "Tool Results",
+            estimatedTokens: 120_000,
+            recorded: true,
+            items: [],
+          },
+        ],
+      },
+    };
+    boot((url) => {
+      const { pathname } = usageUrl(url);
+      return Promise.resolve(pathname === contextPath ? Response.json(payload) : notFound());
+    });
+
+    const opener = page
+      .elementLocator(document.querySelector(".side-rail")!)
+      .getByRole("button", { name: "Session context" });
+    await opener.click();
+    const panel = page.getByRole("complementary", { name: "Session context" });
+    await expect.element(panel.getByText("10m 29s")).toBeVisible();
+
+    // Opens docked by default at the saved 371px width.
+    const panelEl = panel.element() as HTMLElement;
+    expect(panelEl.classList.contains("maximized")).toBe(false);
+    expect(panelEl.getBoundingClientRect().width).toBeCloseTo(371, 0);
+
+    // Measure element boxes in Timing Stats: zero overlap or overflow at 371px.
+    const timingPane = panelEl.querySelector<HTMLElement>('section[aria-label="Timing stats"]')!;
+    const paneRect = timingPane.getBoundingClientRect();
+    const donutRect = timingPane
+      .querySelector<HTMLElement>(".ctx-donut-box")!
+      .getBoundingClientRect();
+    const rows = [...timingPane.querySelectorAll<HTMLElement>(".ctx-tg-row")];
+    expect(rows.length).toBeGreaterThanOrEqual(3);
+    for (const row of rows) {
+      const nameRect = row.querySelector<HTMLElement>(".ctx-tg-name")!.getBoundingClientRect();
+      const subRect = row.querySelector<HTMLElement>(".ctx-tg-sub")!.getBoundingClientRect();
+      const pctRect = row.querySelector<HTMLElement>(".ctx-tg-pct")!.getBoundingClientRect();
+      expect(rectsOverlap(nameRect, pctRect)).toBe(false);
+      expect(rectsOverlap(subRect, pctRect)).toBe(false);
+      expect(rectsOverlap(nameRect, subRect)).toBe(false);
+      expect(rectsOverlap(donutRect, nameRect)).toBe(false);
+      expect(rectsOverlap(donutRect, subRect)).toBe(false);
+      expect(subRect.right).toBeLessThanOrEqual(paneRect.right + 1);
+      expect(pctRect.right).toBeLessThanOrEqual(paneRect.right + 1);
+    }
+    // Donut center duration text fits cleanly inside the inner ring hole (diameter ~67.5px).
+    const durText = timingPane.querySelector<SVGTextElement>(".ctx-donut-box svg text")!;
+    expect(durText.getBoundingClientRect().width).toBeLessThanOrEqual(61);
+    expectNoHorizontalOverflow(1, panelEl.querySelector(".side-panel-body")!, timingPane);
+
+    // Maximize at 2285x1165: Context Timeline fills the exact vertical space after header, legend,
+    // and pane padding (both Duration on and off), and Timing Stats switches cleanly to single-row tracks.
+    await panel.getByTitle("Maximise over the chat").click();
+    expect(panelEl.classList.contains("maximized")).toBe(true);
+    const tlViewport = panelEl.querySelector<HTMLElement>(".ctx-tl-viewport")!;
+    const tlPane = panelEl.querySelector<HTMLElement>(".ctx-timeline-pane")!;
+    const tlLegend = tlPane.querySelector<HTMLElement>(".ctx-tl-legend")!;
+    await expect.poll(() => tlViewport.getBoundingClientRect().height).toBeGreaterThanOrEqual(600);
+    await expect
+      .poll(() => tlPane.getBoundingClientRect().bottom - tlLegend.getBoundingClientRect().bottom)
+      .toBeLessThanOrEqual(24);
+    const maxTimingRows = [...timingPane.querySelectorAll<HTMLElement>(".ctx-tg-row")];
+    const maxNameRects = maxTimingRows.map((r) =>
+      r.querySelector<HTMLElement>(".ctx-tg-name")!.getBoundingClientRect(),
+    );
+    for (let i = 0; i < maxTimingRows.length; i++) {
+      const r = maxTimingRows[i];
+      const nameR = maxNameRects[i];
+      const subR = r.querySelector<HTMLElement>(".ctx-tg-sub")!.getBoundingClientRect();
+      const pctR = r.querySelector<HTMLElement>(".ctx-tg-pct")!.getBoundingClientRect();
+      expect(rectsOverlap(nameR, subR)).toBe(false);
+      expect(rectsOverlap(subR, pctR)).toBe(false);
+      expect(rectsOverlap(nameR, pctR)).toBe(false);
+      expect(Math.abs(nameR.top - pctR.top)).toBeLessThanOrEqual(4);
+      if (i > 0) expect(nameR.top).toBeGreaterThan(maxNameRects[i - 1].bottom - 1);
+    }
+
+    // Toggling Duration off keeps the maximized timeline filling down to the pane's bottom padding.
+    await panel.getByRole("button", { name: "Duration" }).click();
+    await expect
+      .poll(() => tlPane.getBoundingClientRect().bottom - tlLegend.getBoundingClientRect().bottom)
+      .toBeLessThanOrEqual(24);
+    await panel.getByRole("button", { name: "Duration" }).click();
+
+    // Resizing from desktop maximized directly into phone layout settles at the compact phone height (228px)
+    // without feeding the pane height back into itself.
+    await themedViewport(390, 844, "light");
+    await expect.poll(() => Math.round(tlViewport.getBoundingClientRect().height)).toBe(228);
+  } finally {
+    localStorage.removeItem("filesPanelWidth");
+  }
+});

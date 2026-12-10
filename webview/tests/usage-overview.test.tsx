@@ -69,17 +69,23 @@ it("plots UTC day buckets against the half-open window, including interior and a
   expect(titles[2]).toContain("Cache read share: 96%");
   const hits = [...day.querySelectorAll(".usage-bucket-hit")];
   expect(hits).toHaveLength(3);
-  expect(Number(hits[2].getAttribute("x"))).toBeCloseTo(60);
-  // No prompt-bearing neighbours: no solid segment or point markers, one dashed bridge.
-  expect(day.querySelector(".usage-share-point")).toBeNull();
+  // Default desktop pixel-space viewBox (1080×218, padL=52, padR=42, plotW=986): 60% into plotW.
+  expect(day.getAttribute("preserveAspectRatio")).toBeNull();
+  expect(day.getAttribute("viewBox")).toBe("0 0 1080 218");
+  expect(Number(hits[2].getAttribute("x"))).toBeCloseTo(52 + 0.6 * 986, 1);
+  // Chart title & horizontal gridlines are rendered.
+  expect(screen.getByRole("heading", { name: "Token usage over time" })).toBeTruthy();
+  expect(day.querySelectorAll(".usage-grid-line")).toHaveLength(3);
+  // No prompt-bearing neighbours: no solid segment, two circular node markers on measured buckets, one dashed bridge.
+  expect(day.querySelectorAll(".usage-share-point")).toHaveLength(2);
   expect(day.querySelector(".usage-share-foreground path")).toBeNull();
   expect(day.querySelector(".usage-share-bridge")?.getAttribute("stroke-dasharray")).toBe("3.5 3");
 
-  // Measured-measured-gap-measured: adjacent solid segment plus one dashed bridge, still no points.
+  // Measured-measured-gap-measured: adjacent solid segment, three circular markers, plus one dashed bridge.
   const mixed = mkData({ trend: [first, row("2026-06-02"), row("2026-06-04", {}, 1)] });
   rerender(el(mkProps({ ...props, data: mixed, since: jun(1), until: jun(5) })));
   const mixedChart = chart(DAY_CHART);
-  expect(mixedChart.querySelector(".usage-share-point")).toBeNull();
+  expect(mixedChart.querySelectorAll(".usage-share-point")).toHaveLength(3);
   expect(mixedChart.querySelector(".usage-share-foreground path")?.getAttribute("d")).toContain(
     " L ",
   );
@@ -88,19 +94,34 @@ it("plots UTC day buckets against the half-open window, including interior and a
     "No tokens; Cache read share: Not available",
   );
 
+  // Hovering a bucket reveals the floating tooltip; leaving the bucket hit region (e.g. moving onto an axis) hides it.
+  const firstHit = mixedChart.querySelectorAll(".usage-bucket-hit")[0];
+  fireEvent.mouseEnter(firstHit);
+  expect(document.querySelector(".usage-chart-tip")?.textContent).toContain("2026-06-01 (UTC)");
+  fireEvent.mouseLeave(firstHit);
+  expect(document.querySelector(".usage-chart-tip")).toBeNull();
+  // Stacked bar segments stay square-seamed (no per-segment rx) and share a top-rounded clipPath.
+  const segRects = [...mixedChart.querySelectorAll("g.usage-col-morph rect")];
+  expect(segRects.length).toBeGreaterThan(0);
+  expect(segRects.every((r) => r.getAttribute("rx") === null)).toBe(true);
+  expect(mixedChart.querySelector("g.usage-col-morph clipPath path")?.getAttribute("d")).toContain(
+    " Q ",
+  );
+
   const zero = { prompt: 0, cacheRead: 0, input: 0, cacheWrite: 0, output: 0 };
   const zeroData = mkData({ trend: [row("2026-06-02", zero), row("2026-06-03", zero)] });
   rerender(el(mkProps({ ...props, data: zeroData, since: jun(2), until: jun(4) })));
   const zeroChart = chart(DAY_CHART);
+  expect(zeroChart.querySelector(".usage-share-point")).toBeNull();
   expect(zeroChart.querySelector(".usage-share-foreground path")).toBeNull();
   expect(zeroChart.querySelector(".usage-share-bridge")).toBeNull();
   expect(screen.getByText("No dated tokens returned")).toBeTruthy();
 });
 
 it.each([
-  [80, 80, 90, 100],
-  [60, 60, 80, 100],
-  [50, 0, 50, 50],
+  [80, 80, 90, 192],
+  [60, 60, 80, 192],
+  [50, 0, 50, 103],
 ])("plots the cache share %s on the %s%% floor", (cacheRead, floor, middle, y) => {
   const trend = [
     row("2026-06-02", { prompt: 100, cacheRead }),
@@ -111,11 +132,13 @@ it.each([
   expect(day.querySelector("desc")?.textContent).toContain(
     `Cache read share uses the right axis, ${floor}% to 100%.`,
   );
-  const ticks = [...container.querySelectorAll(".usage-share-axis span")].map((t) => t.textContent);
+  const ticks = [...container.querySelectorAll(".usage-share-axis text")].map((t) => t.textContent);
   expect(ticks).toEqual(["100%", `${middle}%`, `${floor}%`]);
+  // Default desktop plot area: x in [52, 1038] (centers 298.5 & 791.5), y in [14, 192].
   expect(day.querySelector(".usage-share-foreground path")?.getAttribute("d")).toBe(
-    `M 25 ${y} L 75 0`,
+    `M 298.5 ${y}.0 L 791.5 14.0`,
   );
+  expect(day.querySelectorAll(".usage-share-point")).toHaveLength(2);
   expect(day.querySelector(".usage-share-bridge")).toBeNull();
 });
 
@@ -138,6 +161,45 @@ it.each([
   expect(day.querySelector("desc")?.textContent).toContain(buckets);
   expect(day.querySelectorAll("g.usage-col")).toHaveLength(cols);
   expect(screen.getByText(label)).toBeTruthy();
+});
+
+it("labels 7d and mobile 24h hourly windows cleanly even when the window ends at 13:00 UTC", () => {
+  const end13 = Date.UTC(2026, 11, 10, 13, 0);
+  const { unmount } = mount({
+    since: end13 - 7 * 86_400_000,
+    until: end13,
+    granularity: "hour",
+    data: mkData({ trend: [] }),
+  });
+  const dayLabels = [
+    ...chart("Token types by UTC hour").querySelectorAll(".usage-x-axis text"),
+  ].map((t) => t.textContent);
+  expect(dayLabels.length).toBeGreaterThanOrEqual(6);
+  expect(dayLabels).toContain("4 Dec");
+  expect(dayLabels).toContain("10 Dec");
+  unmount();
+
+  vi.stubGlobal("matchMedia", (q: string) => ({
+    matches: q.includes("max-width"),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  try {
+    mount({
+      since: end13 - 86_400_000,
+      until: end13,
+      granularity: "hour",
+      data: mkData({ trend: [] }),
+    });
+    const hourLabels = [
+      ...chart("Token types by UTC hour").querySelectorAll(".usage-x-axis text"),
+    ].map((t) => t.textContent);
+    expect(hourLabels.length).toBeGreaterThanOrEqual(2);
+    expect(hourLabels.every((l) => /^\d{2}:\d{2}$/.test(l ?? ""))).toBe(true);
+    expect(new Set(hourLabels).size).toBe(hourLabels.length);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("spotlights a known model at the stack base from rankings and legend, without refetching", () => {
@@ -171,7 +233,7 @@ it("spotlights a known model at the stack base from rankings and legend, without
   const [spotRect, dimmedRect] = models.querySelectorAll("g.usage-col")[0].querySelectorAll("rect");
   expect(spotRect.getAttribute("class")).toBe("usage-overview-family-0");
   const spotBase = Number(spotRect.getAttribute("y")) + Number(spotRect.getAttribute("height"));
-  expect(spotBase).toBeCloseTo(100);
+  expect(spotBase).toBeCloseTo(192);
   expect(dimmedRect.getAttribute("opacity")).toBe("0.22");
   fireEvent.click(btn(/example-model · 24 \(21\.8%\) ×/));
   expect(models.querySelectorAll(".usage-spot-trap")).toHaveLength(0);
@@ -240,7 +302,7 @@ it("keys the models legend by series id so Other and __unknown__ coexist with th
   }
 });
 
-it("summarises KPIs and shows reported zero separately from absent bases with adaptive USD formatting", () => {
+it("summarises KPIs, omits zero Reported cost, compacts cache-read subtitle, and renders 5-column rankings", () => {
   const { props, container, rerender } = mount();
   const show = (data: Props["data"]) => rerender(el({ ...props, data }));
   expect(screen.getByText("110")).toBeTruthy();
@@ -250,21 +312,45 @@ it("summarises KPIs and shows reported zero separately from absent bases with ad
   expect(screen.getByText("96 / 104 prompt tokens")).toBeTruthy();
   expect(container.querySelectorAll(".usage-mini-stack > span")).toHaveLength(4);
 
+  // Ranking panes include header hints, 5-column headers, cache %, and share bars.
+  expect(screen.getByText("Click row to spotlight at stack base")).toBeTruthy();
+  expect(screen.getByText("Click to open workspace")).toBeTruthy();
+  expect(container.querySelectorAll(".usage-rank-columns")).toHaveLength(2);
+  const firstModelRow = container.querySelector(".usage-rank-row")!;
+  expect(firstModelRow.children).toHaveLength(5);
+  expect(firstModelRow.querySelector(".usage-rank-bar-fill")).toBeTruthy();
+
+  // Billion-scale cache read subtitle uses compact numbers with exact count in title tooltip.
+  show(mkData({ cacheRead: 3_266_510_681, input: 168_871_441, cacheWrite: 0 }));
+  const cacheSub = screen.getByText("3.3B / 3.4B prompt tokens");
+  expect(cacheSub.getAttribute("title")).toBe("3,266,510,681 / 3,435,382,122 prompt tokens");
+
   show(mkData({ cacheWrite: 0, cacheRead: 0, promptBearing: 0, input: 0 }));
   expect(screen.getByText("Not available")).toBeTruthy();
   expect(container.querySelectorAll(".usage-mini-stack > span")).toHaveLength(3);
 
+  // Reported === 0 is omitted when another basis exists.
   const zeroCost = mkData({ costs: { ...overview.costs, reported: 0 } });
   show(zeroCost);
-  expect(screen.getByText("Reported")).toBeTruthy();
-  expect(screen.getByText("$0")).toBeTruthy();
+  expect(screen.queryByText("Reported")).toBeNull();
   expect(screen.getByText("API-equiv")).toBeTruthy();
   expect(screen.getByText("$0.125")).toBeTruthy();
   expect(screen.getByText("1 / 2 priced")).toBeTruthy();
   expect(screen.queryByText("Channel")).toBeNull();
 
-  show(mkData({ costs: { ...zeroCost.costs, "api-equivalent": 1313.78 } }));
+  // Positive Reported receipt is displayed alongside other bases.
+  show(
+    mkData({ costs: { reported: 42.18, "channel-estimate": 979.72, "api-equivalent": 1313.78 } }),
+  );
+  expect(screen.getByText("Reported")).toBeTruthy();
+  expect(screen.getByText("$42.18")).toBeTruthy();
+  expect(screen.getByText("$979.72")).toBeTruthy();
   expect(screen.getByText("$1,313.78")).toBeTruthy();
+
+  // Reported === 0 alone (others null) displays $0 gracefully without a Reported row.
+  show(mkData({ costs: { reported: 0, "api-equivalent": null, "channel-estimate": null } }));
+  expect(screen.queryByText("Reported")).toBeNull();
+  expect(screen.getByText("$0")).toBeTruthy();
 
   const noCost = { reported: null, "api-equivalent": null, "channel-estimate": null };
   show(mkData({ costs: noCost }));

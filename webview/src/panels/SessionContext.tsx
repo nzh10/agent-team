@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { ReactNode } from "react";
 import { toJsxRuntime } from "hast-util-to-jsx-runtime";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
@@ -16,6 +24,7 @@ import { copyText } from "../ui/clipboard";
 import { formatDuration, formatMessageTime, formatRunTime } from "../ui/format";
 import { highlightTree } from "../ui/highlight";
 import { SegmentedControl } from "../ui/SegmentedControl";
+import { PHONE } from "../ui/viewportFacts";
 import "./SessionContext.css";
 
 /** The webview-side runtime agent shape (mirrors the service AgentRuntimeInfo). */
@@ -43,6 +52,18 @@ const SCOPE_BADGE = {
   edit: { cls: "ctx-sd-delta warn", text: "E context_edit" },
   model: { cls: "ctx-step-match-pill", text: "M model switch" },
 } as const;
+function useMedia(query: string): boolean {
+  return useSyncExternalStore(
+    (cb) => {
+      const mq = typeof window !== "undefined" ? window.matchMedia?.(query) : undefined;
+      mq?.addEventListener?.("change", cb);
+      return () => mq?.removeEventListener?.("change", cb);
+    },
+    () => typeof window !== "undefined" && window.matchMedia?.(query).matches === true,
+    () => false,
+  );
+}
+
 const HL = 120_000;
 const MXL = 2000;
 const PT = 24;
@@ -151,12 +172,12 @@ function R({ w, h, f, o, cls, ...p }: RP) {
 function C(p: React.SVGProps<SVGCircleElement>) {
   return (
     <circle
-      cx={41}
-      cy={41}
-      r={33}
+      cx={46}
+      cy={46}
+      r={38}
       fill="none"
-      strokeWidth={9.5}
-      transform="rotate(-90 41 41)"
+      strokeWidth={8.5}
+      transform="rotate(-90 46 46)"
       {...p}
     />
   );
@@ -435,7 +456,9 @@ function TopCards({ sm, tm, showT, cw }: TopP) {
   bucks.push(bk("Tool runs", tm.toolMs, "var(--timing-tool)", tm.toolRuns, "runs"));
   const tCalls = tm.mode === "3-part" ? tm.ttftCalls || tm.decodeCalls : tm.decodeCalls;
   const dTot = tm.totalActiveMs;
-  const circ = 2 * Math.PI * 33;
+  const durLabel = formatDuration(dTot);
+  const durFont = durLabel.length <= 5 ? 12 : durLabel.length <= 7 ? 10.5 : 9.5;
+  const circ = 2 * Math.PI * 38;
   let off = 0;
   const arcs = bucks.map((b) => {
     const len = dTot > 0 ? (b.ms / dTot) * circ : 0;
@@ -444,17 +467,17 @@ function TopCards({ sm, tm, showT, cw }: TopP) {
     return arc;
   });
   const donut = (
-    <svg width={82} height={82} viewBox="0 0 82 82" role="img" aria-label="Active time breakdown">
-      <C stroke="var(--border)" strokeWidth={9.5} />
+    <svg width={92} height={92} viewBox="0 0 92 92" role="img" aria-label="Active time breakdown">
+      <C stroke="var(--border)" strokeWidth={8.5} />
       {arcs.map((a, i) => {
         const d = `${a.len.toFixed(1)} ${(circ - a.len).toFixed(1)}`;
         const o2 = (-a.off).toFixed(1);
         return <C key={i} stroke={a.b.color} strokeDasharray={d} strokeDashoffset={o2} />;
       })}
-      <T x={41} y={36.5} {...CB}>
-        {formatDuration(dTot)}
+      <T x={46} y={41.5} {...CB} fontSize={durFont}>
+        {durLabel}
       </T>
-      <T x={41} y={49.5} {...CT}>
+      <T x={46} y={54.5} {...CT}>
         Active
       </T>
     </svg>
@@ -530,12 +553,16 @@ function TopCards({ sm, tm, showT, cw }: TopP) {
               <div className="ctx-donut-box">{donut}</div>
               <div className="ctx-timing-grid">
                 {bucks.map((b) => (
-                  <Fragment key={b.name}>
+                  <div key={b.name} className="ctx-tg-row">
                     <span className="ctx-tg-dot" style={{ background: b.color }} />
-                    <span className="ctx-tg-name">{b.name}</span>
-                    <span className="ctx-tg-sub ctx-tnum">{b.sub}</span>
+                    <span className="ctx-tg-name" title={b.name}>
+                      {b.name}
+                    </span>
+                    <span className="ctx-tg-sub ctx-tnum" title={b.sub}>
+                      {b.sub}
+                    </span>
                     <span className="ctx-tg-pct ctx-tnum">{pctText(b.ms, dTot) ?? "—"}</span>
-                  </Fragment>
+                  </div>
                 ))}
               </div>
             </div>
@@ -593,6 +620,9 @@ export function SessionContext({ workspaceId, connected, agents, maximized }: Se
   const failOwnR = useRef<"step" | "it" | null>(null);
   const scrR = useRef<HTMLDivElement>(null);
   const wrapR = useRef<HTMLDivElement>(null);
+  const isPhone = useMedia(PHONE);
+  const desktopMax = maximized && !isPhone;
+  const [tlBox, setTlBox] = useState({ scrollW: 0, wrapH: 0 });
   const brCache = useRef(new Map<number, Brw>());
   const workR = useRef<Idn | null>(null);
   const lastResR = useRef<string | null>(null);
@@ -768,12 +798,36 @@ export function SessionContext({ workspaceId, connected, agents, maximized }: Se
     [],
   );
 
-  const viewW = scrR.current?.clientWidth || 600;
+  useLayoutEffect(() => {
+    const scr = scrR.current;
+    const wrap = desktopMax ? wrapR.current : null;
+    if (!scr && !wrap) return;
+    const measure = () => {
+      const scrollW = scr ? Math.round(scr.clientWidth) : 0;
+      const wrapH = wrap ? Math.round(wrap.clientHeight) : 0;
+      setTlBox((prev) =>
+        prev.scrollW === scrollW && prev.wrapH === wrapH ? prev : { scrollW, wrapH },
+      );
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    if (scr) ro.observe(scr);
+    if (wrap) ro.observe(wrap);
+    return () => ro.disconnect();
+  }, [data, desktopMax]);
+
+  const viewW = tlBox.scrollW || scrR.current?.clientWidth || 600;
   const lastSt = steps.at(-1) ?? null;
   const selNum = sel.step ?? browser?.step ?? lastSt?.step ?? null;
   const selIdx = steps.findIndex((s) => s.step === selNum);
   const selRow: Stp | null = selIdx >= 0 ? steps[selIdx] : lastSt;
-  const chartH = showDur && data?.timing.available ? 228 : 194;
+  const showDurEff = showDur && Boolean(data?.timing.available);
+  const baseH = showDurEff ? 228 : 194;
+  // In desktop maximized mode `.ctx-tl-wrap` flexes to fill the exact space left after
+  // SecHead, legend, and pane padding (`flex: 1; min-height: 0; overflow: hidden`), so
+  // sizing the chart to `wrapH` leaves only the pane's bottom padding with no feedback loop.
+  const chartH = desktopMax && tlBox.wrapH > 0 ? Math.max(180, tlBox.wrapH) : baseH;
   const ch = chartH;
   const plotH = chartH - PT - PB;
   const base = PT + plotH;
@@ -1626,7 +1680,7 @@ export function SessionContext({ workspaceId, connected, agents, maximized }: Se
         <>
           <TopCards sm={sm} tm={tm} showT={showT} cw={data.contextWindow} />
           <div className="ctx-split ctx-bottom">
-            <section className="ctx-pane" aria-label="Context timeline">
+            <section className="ctx-pane ctx-timeline-pane" aria-label="Context timeline">
               <SecHead t="Context Timeline" s={tlBasis} sc="ctx-sec-sub" r={tlActions} />
               <div className="ctx-tl-wrap" ref={wrapR} onMouseLeave={() => setTip(null)}>
                 <div className="ctx-tl-viewport" style={{ height: chartH }}>

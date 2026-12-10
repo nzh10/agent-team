@@ -1,3 +1,7 @@
+.board-page.usage-page {
+  height: auto;
+  max-height: 90vh;
+}
 .usage-page .bp-head {
   flex-wrap: wrap;
 }
@@ -36,6 +40,10 @@
   scrollbar-gutter: stable;
 }
 @media (max-width: 768px), (max-height: 500px) {
+  .board-page.usage-page {
+    height: var(--app-height, 100dvh);
+    max-height: none;
+  }
   .usage-page .bp-head {
     gap: 8px;
     padding: 10px 12px;

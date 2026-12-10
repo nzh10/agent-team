@@ -104,7 +104,7 @@
   color: var(--text-muted);
 }
 /* Split grid: top whole-session row, bottom timeline + browser row. */
-:is(.ctx-split, .ctx-tile-strip, .ctx-timing-grid, .ctx-sd-grid, .ctx-item-btn, .ctx-code-line) {
+:is(.ctx-split, .ctx-tile-strip, .ctx-sd-grid, .ctx-item-btn, .ctx-code-line) {
   display: grid;
 }
 .ctx-split {
@@ -203,20 +203,34 @@
   align-items: center;
 }
 .ctx-timing-wrap {
+  container-type: inline-size;
   min-height: 92px;
 }
 .ctx-timing-mid {
-  gap: 18px;
+  gap: 12px;
 }
 .ctx-donut-box {
-  width: 82px;
-  height: 82px;
+  width: 92px;
+  height: 92px;
 }
 .ctx-timing-grid {
-  grid-template-columns: 10px minmax(104px, auto) minmax(0, 1fr) 44px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.ctx-tg-row {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  grid-template-areas:
+    "dot name pct"
+    ". sub sub";
   align-items: center;
-  row-gap: 7px;
-  column-gap: 8px;
+  column-gap: 7px;
+  row-gap: 1px;
+  min-width: 0;
+}
+.ctx-tg-dot {
+  grid-area: dot;
 }
 :is(.ctx-tg-dot, .ctx-acc-dot, .ctx-leg-swatch) {
   width: 8px;
@@ -224,7 +238,41 @@
   border-radius: 2px;
 }
 .ctx-tg-name {
+  grid-area: name;
   color: var(--text-strong);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ctx-tg-sub {
+  grid-area: sub;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ctx-tg-pct {
+  grid-area: pct;
+}
+@container (min-width: 390px) {
+  .ctx-timing-mid {
+    gap: 18px;
+  }
+  .ctx-timing-grid {
+    display: grid;
+    grid-template-columns: 10px minmax(104px, auto) minmax(0, 1fr) 44px;
+    align-items: center;
+    row-gap: 7px;
+    column-gap: 8px;
+  }
+  .ctx-tg-row {
+    display: contents;
+  }
+  .ctx-tg-dot,
+  .ctx-tg-name,
+  .ctx-tg-sub,
+  .ctx-tg-pct {
+    grid-area: auto;
+  }
 }
 :is(.ctx-tg-pct, .ctx-item-time, .ctx-item-tok, .ctx-code-ln) {
   text-align: right;
@@ -662,9 +710,24 @@
   .side-panel.maximized .ctx-item-time {
     display: block;
   }
+  .side-panel.maximized .ctx-timeline-pane {
+    overflow: hidden;
+  }
+  .side-panel.maximized .ctx-timeline-pane .ctx-tl-wrap {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .side-panel.maximized .ctx-timeline-pane .ctx-sec-head,
+  .side-panel.maximized .ctx-timeline-pane .ctx-tl-legend {
+    flex-shrink: 0;
+  }
   .side-panel.maximized .ctx-browser-pane {
     overflow-y: auto;
     scrollbar-gutter: stable;
+  }
+  .side-panel.maximized .ctx-raw-view .ctx-code-box {
+    max-height: none;
   }
 }
 @media (max-width: 768px), (max-height: 500px) {
