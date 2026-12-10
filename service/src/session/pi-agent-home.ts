@@ -93,7 +93,7 @@ export function discoverLocalPiPackages(
   };
 }
 
-function syncLink(src: string, dir: string, name: string) {
+function syncLink(src: string, dir: string, name: string, root: string) {
   const source = path.resolve(src, name),
     destination = path.join(dir, name);
   const stat = fs.lstatSync(destination, { throwIfNoEntry: false });
@@ -112,6 +112,7 @@ function syncLink(src: string, dir: string, name: string) {
     const backup = fs.mkdtempSync(path.join(dir, `${name}-backup-`));
     fs.renameSync(destination, path.join(backup, name));
   } else fs.rmSync(destination, { force: true });
+  storage.ensurePrivateDir(path.dirname(destination), root);
   fs.symlinkSync(source, destination, directory ? "junction" : "file");
 }
 
@@ -178,8 +179,10 @@ export function prepareControlledPiAgentHome(
     "agents",
     "models.json",
     "skills",
+    "subagent-tool-description.md",
+    "extensions/subagent/config.json",
   ])
-    syncLink(source, dir, name);
+    syncLink(source, dir, name, layout.root);
   const obsolete = path.join(dir, "AGENTS.local.md");
   if (fs.lstatSync(obsolete, { throwIfNoEntry: false })?.isSymbolicLink()) fs.unlinkSync(obsolete);
 

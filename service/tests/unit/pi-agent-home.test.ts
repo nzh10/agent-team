@@ -79,3 +79,36 @@ it("preserves existing managed skills and override when the host has both", () =
   expect(fs.readFileSync(path.join(dir, "AGENTS.override.md"), "utf8")).toBe("Managed");
   expect(fs.readFileSync(obsolete, "utf8")).toBe("Existing regular file");
 });
+
+it("syncs single-file pi-subagents config and custom tool description into managed Pi home", () => {
+  if (process.platform === "win32") return;
+  const root = testDirectory("pi-agent-home-subagent-");
+  const source = path.join(root, "agent");
+  const instance = path.join(root, "instance");
+  const dir = yaatLayout(instance).piHomeDir;
+  const subCfg = path.join("extensions", "subagent", "config.json");
+  const desc = "subagent-tool-description.md";
+  fs.mkdirSync(path.join(source, "extensions", "subagent"), { recursive: true });
+  fs.writeFileSync(path.join(source, subCfg), '{"toolActivation":"eager"}\n');
+  fs.writeFileSync(path.join(source, desc), "{{compactDescription}}\n");
+  // Unmanaged sibling extensions must not be linked into the managed Pi home.
+  fs.writeFileSync(path.join(source, "extensions", "unrelated.ts"), "export {};\n");
+
+  prepareControlledPiAgentHome({}, instance, source);
+  for (const rel of [subCfg, desc]) {
+    expect(fs.lstatSync(path.join(dir, rel)).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(path.join(dir, rel), "utf8")).toBe(
+      fs.readFileSync(path.join(source, rel), "utf8"),
+    );
+  }
+  expect(
+    fs.lstatSync(path.join(dir, "extensions", "unrelated.ts"), { throwIfNoEntry: false }),
+  ).toBeUndefined();
+
+  fs.unlinkSync(path.join(source, subCfg));
+  fs.unlinkSync(path.join(source, desc));
+  prepareControlledPiAgentHome({}, instance, source);
+  for (const rel of [subCfg, desc]) {
+    expect(fs.lstatSync(path.join(dir, rel), { throwIfNoEntry: false })).toBeUndefined();
+  }
+});
