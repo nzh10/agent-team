@@ -93,19 +93,27 @@ export class PiCatalog {
     }
   }
 
-  async apply(rpc: PiRpcClient) {
+  async apply(rpc: PiRpcClient, isCurrent?: () => boolean) {
+    const guard = () => {
+      if (isCurrent && !isCurrent()) throw new Error("Pi startup identity mismatch");
+    };
     const config = this.config;
     if (config.model && config.model !== this.applied) {
       const m = this.find(config.model);
       if (!m) throw Error(`Pi model not available: ${config.model}`);
       await rpc.call("set_model", { provider: m.provider, modelId: m.modelId });
+      guard();
+      const levels = (await rpc.call("get_available_thinking_levels"))?.levels;
+      guard();
       this.applied = m.id;
-      this.levels = (await rpc.call("get_available_thinking_levels"))?.levels;
+      this.levels = levels;
     }
     this.validate();
     if (config.effort && config.effort !== this.effort) {
-      await rpc.call("set_thinking_level", { level: config.effort });
-      this.effort = config.effort;
+      const requested = config.effort;
+      await rpc.call("set_thinking_level", { level: requested });
+      guard();
+      this.effort = requested;
     }
   }
 }

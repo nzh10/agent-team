@@ -28,12 +28,14 @@ export function importPiFile(
     let offset = same ? Number(cursor.offset) : 0;
     let partial = same && Boolean(cursor.partial);
     if (offset === fileSize) return !partial;
+    if (offset === 0) partial = false;
 
     const buffer = Buffer.allocUnsafe(65536);
     let chunks: Buffer[] = [],
       size = 0,
       consumed = offset,
-      start = offset;
+      start = offset,
+      skipUntilId: string | null = null;
     while (offset < fileSize) {
       const n = readSync(fd, buffer, 0, Math.min(buffer.length, fileSize - offset), offset);
       if (!n) break;
@@ -61,6 +63,11 @@ export function importPiFile(
         // terminated record is corrupted or oversized so callers report incomplete coverage.
         if (start === 0) {
           if (piSessionHeaderId(row, subagent) !== sessionId) return false;
+          if (typeof row?.yaatInheritedEndId === "string" && row.yaatInheritedEndId.length > 0)
+            skipUntilId = row.yaatInheritedEndId;
+        } else if (skipUntilId !== null) {
+          if (!row || typeof row.id !== "string") partial = true;
+          else if (row.id === skipUntilId) skipUntilId = null;
         } else if (!row || typeof row.id !== "string") partial = true;
         else if (row.type === "message" && row.message && typeof row.message === "object") {
           const fact = piUsage(sessionId, row.message as Record<string, unknown>, row.id);
@@ -97,6 +104,10 @@ export function importPiFile(
       offset += n;
     }
 
+    if (skipUntilId !== null) {
+      partial = true;
+      consumed = 0;
+    }
     db.prepare("INSERT OR REPLACE INTO pi_cursor VALUES(?,?,?,?)").run(
       sessionId,
       identity,

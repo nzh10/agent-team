@@ -110,6 +110,7 @@
   }
   & .event-chip {
     flex: 0 0 auto;
+    min-width: 0;
     max-width: none;
     text-overflow: clip;
   }
@@ -192,6 +193,7 @@
   flex-shrink: 1;
   min-width: 3em;
   display: inline-block;
+  text-align: center;
   max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;

@@ -459,6 +459,7 @@ function AppShell() {
           selectWorkspace={selectWorkspace}
           openAddAgent={openAddAgent}
           openCodexSetup={openCodexSetup}
+          onCreateWorkspace={onCreateWorkspace}
           setNotice={setNotice}
           toasts={toasts}
           shellActionsRef={shellActionsRef}

@@ -1,15 +1,22 @@
 import type {
   AgentHandoffSeed,
   AsideAdvisorLastReply,
+  AsideContextMode,
+  AsideForkOrigin,
   AsideAdvisorSpec,
   AsideDisplayItem,
   AsideDividerMeta,
   AsideForwardRefSource,
+  AsideGuestPersona,
   AsideInfo,
   AsideMessageMeta,
+  AsideParentAgent,
+  AsidePersonaPreset,
+  AsidePersonaResolution,
   AsideQuoteSource,
   AsideState,
   ReadOnlyEnforcement,
+  ResolvedAsidePersona,
 } from "../../../shared/aside";
 import type { SubagentStatus } from "../../../shared/subagent-status";
 import type { ContextUsage } from "../../../shared/context-usage";
@@ -18,22 +25,37 @@ import type { StreamEvent, ThinkingStats } from "../../../shared/stream-events";
 import type { UiDialogRequest as WireDialog } from "../../../shared/ui-dialog";
 
 export {
+  ASIDE_GUEST_LIMIT,
+  ASIDE_GUEST_POOL,
   clipAsidePreview,
-  computeAsideSummary,
+  countAsideTurns,
+  defaultAsideTargetId,
+  extractAsideMentions,
+  isAcceptedAsideReply,
+  isAsideGuestModel,
+  isAsideGuestName,
   projectAsideDisplayItems,
+  resolveAsidePersona,
 } from "../../../shared/aside";
 export type {
   AgentHandoffSeed,
   AsideAdvisorLastReply,
   AsideAdvisorSpec,
+  AsideContextMode,
+  AsideForkOrigin,
   AsideDisplayItem,
   AsideDividerMeta,
   AsideForwardRefSource,
+  AsideGuestPersona,
   AsideInfo,
   AsideMessageMeta,
+  AsideParentAgent,
+  AsidePersonaPreset,
+  AsidePersonaResolution,
   AsideQuoteSource,
   AsideState,
   ReadOnlyEnforcement,
+  ResolvedAsidePersona,
 };
 export type {
   NoticeLevel,
@@ -75,6 +97,19 @@ export interface ForwardRef {
   fromAgent: string;
   fromAvatar: string;
   preview: string;
+}
+
+// One quote-jump contract for composer bars and transcript forward
+// references: `messageId` is the anchor (parent) message used as the
+// fallback landing row, `asideMessageId` is the quoted aside reply.
+// `rootWorkspaceId` is the aside's parent session; an empty value means
+// the caller does not know it and the shell resolves it from the aside
+// record (never from whichever workspace happens to be active).
+export interface AsideJumpTarget {
+  rootWorkspaceId: string;
+  messageId: string;
+  asideId?: string;
+  asideMessageId?: string;
 }
 
 export type ProjectRole = "lead" | "worker";
@@ -257,6 +292,7 @@ export interface Message {
   waitingSince?: number;
   aside?: AsideMessageMeta;
   asideDivider?: AsideDividerMeta;
+  localCommand?: boolean;
 }
 
 export interface AgentInfo {
@@ -290,6 +326,9 @@ export interface AgentInfo {
   context?: ContextUsage | null;
   // The scheduled wake-up it sleeps until.
   wake?: { at: number; reason: string } | null;
+  // The reply an aside fork may branch from right now; null when the agent
+  // is busy, not Pi, or its session already advanced past its last reply.
+  forkableMessageId?: string | null;
   handoff?: AgentHandoffSeed;
 }
 
@@ -339,6 +378,10 @@ export interface Workspace {
   queued?: boolean;
   hasMore?: boolean;
   messagesLoaded?: boolean;
+  // Connection epoch of the last unpaged history fetch for this workspace:
+  // an open aside whose stamp lags the current epoch is stale across a
+  // reconnect and must refetch even though cached messages are retained.
+  messagesEpoch?: number;
   // An older page has been requested and not yet arrived.
   loadingOlder?: boolean;
   aside?: AsideInfo;
@@ -349,6 +392,7 @@ export interface AsideResult {
   asideId?: string;
   newAgentId?: string;
   newAgentName?: string;
+  failedAgentIds?: string[];
   error?: string;
 }
 

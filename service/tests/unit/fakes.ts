@@ -22,10 +22,15 @@ export const emptyUsage: UsageStats = {
 
 export class RecordingSession extends EventEmitter implements HostSessionHandle {
   sessionId: string | null = null;
+  sessionFile: string | null = null;
   usage: UsageStats = { ...emptyUsage };
   isRunning = false;
   constructor(protected config: SessionConfig) {
     super();
+    if (config.initialSession) {
+      this.sessionId = config.initialSession.sessionId;
+      this.sessionFile = config.initialSession.sessionFile;
+    }
   }
   sent: string[] = [];
   send(input: string | PromptEnvelope): Promise<void> {
@@ -35,7 +40,12 @@ export class RecordingSession extends EventEmitter implements HostSessionHandle 
   }
   abort(): void {}
   getState(): SessionState {
-    return { sessionId: this.sessionId, config: this.config, usage: this.usage };
+    return {
+      sessionId: this.sessionId,
+      config: this.config,
+      usage: this.usage,
+      ...(this.sessionFile ? { sessionFile: this.sessionFile } : undefined),
+    };
   }
 }
 
@@ -84,7 +94,10 @@ export class FakeHost implements Host {
     return Promise.resolve();
   }
   restoreSession(_agentId: string, state: SessionState): HostSessionHandle {
-    this.lastSession = new FakeSession(state.config);
-    return this.lastSession;
+    const session = new FakeSession(state.config);
+    session.sessionId = state.sessionId;
+    session.sessionFile = state.sessionFile ?? null;
+    this.lastSession = session;
+    return session;
   }
 }

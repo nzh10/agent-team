@@ -376,7 +376,7 @@ it("promotes, cancels, and preserves a queued Lead message across Stop on a reco
     { projectLink: { projectId: "stop-proj", role: "worker" } },
     async ({ player, server, hub, app }) => {
       const input = app.container.querySelector<HTMLTextAreaElement>("textarea.chat-input")!;
-      const ws = server["workspaces"].get(id)!;
+      const ws = server["registry"].root(id)!;
       const leadOrigin = { workspaceId: "lead-ws", name: "Lead", role: "lead" as const };
       const row = async (text: string) =>
         within((await app.findByText(text, { exact: true })).closest<HTMLElement>("[id^=msg-]")!);

@@ -320,8 +320,10 @@ describe("composer", () => {
     expect(sock.frames("send_message")).toMatchObject([
       { content: "first" },
       { content: "second" },
-      { content: "/effort high" },
       { content: `/model ${model.id}` },
+    ]);
+    expect(sock.frames("set_effort")).toMatchObject([
+      { workspaceId: "w1", agentId: AGENT.id, effort: "high" },
     ]);
     expect(record.mock.calls).toEqual([["chat.send"], ["chat.send"], ["panel.agents"]]);
   });

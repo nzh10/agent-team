@@ -122,8 +122,8 @@ it("keeps the reading anchor, width and child transcript stable across toggles, 
         return details.innerText();
       };
       const wasStored = () =>
-        server["workspaces"]
-          .get("pilot-0")!
+        server["registry"]
+          .root("pilot-0")!
           .getMessages()
           .find((m) => m.id === reply.id)!.events;
       const stored = structuredClone(wasStored());
@@ -211,7 +211,7 @@ it("keeps the reading anchor, width and child transcript stable across toggles, 
       await selectSession(page, "Archived 4");
       const archived = page.locator(".messages .message-agent");
       await archived.filter({ has: page.locator(".subagent-item") }).waitFor();
-      const persisted = server["workspaces"].get("pilot-4")!.getMessages();
+      const persisted = server["registry"].root("pilot-4")!.getMessages();
       expect(persisted).toHaveLength(1);
       expect(persisted[0].events?.map(({ kind }) => kind)).toEqual(
         cached.events?.map(({ kind }) => kind),

@@ -511,6 +511,76 @@ describe("history pages", () => {
   });
 });
 
+describe("initial history loads and live aside metadata", () => {
+  it("retires an initial load only on a first-page reply, and retries after an un-correlated error", () => {
+    const { result, ws } = connected();
+    const loads = () => ws.frames("load_messages").filter((f) => f.workspaceId === "w");
+    act(() => {
+      result.current.loadMessages("w");
+      result.current.loadMessages("w");
+    });
+    expect(loads()).toHaveLength(1);
+    // A paged (older) reply does not retire the pending first page.
+    receive(ws, workspacePage([message("m-old", { timestamp: 1 })], 50, true));
+    act(() => {
+      result.current.loadMessages("w");
+    });
+    expect(loads()).toHaveLength(1);
+    // An un-correlated server error un-poisons the retry on the same socket.
+    receive(ws, { type: "error", message: "history unreadable" });
+    act(() => {
+      result.current.loadMessages("w");
+    });
+    expect(loads()).toHaveLength(2);
+    // The first-page reply retires it again.
+    receive(ws, workspacePage([message("m1", { content: "Hello" })]));
+    act(() => {
+      result.current.loadMessages("w");
+    });
+    expect(loads()).toHaveLength(3);
+  });
+
+  it("clears a pending initial load when the workspace is deleted", () => {
+    const { result, ws } = connected();
+    act(() => {
+      result.current.loadMessages("w");
+    });
+    expect(ws.frames("load_messages")).toHaveLength(1);
+    receive(ws, { type: "workspace_deleted", workspaceId: "w" });
+    act(() => {
+      result.current.loadMessages("w");
+    });
+    expect(ws.frames("load_messages")).toHaveLength(2);
+  });
+
+  it("merges rebuilt aside metadata from message_done updates", () => {
+    const { result, ws } = connected();
+    receive(
+      ws,
+      workspacePage([
+        message("u1", {
+          kind: "user",
+          agentId: null,
+          content: "hi",
+          status: "queued",
+          queuedFor: "a1",
+          aside: { fanout: "f1", index: 0, included: [] },
+        }),
+      ]),
+    );
+    receive(ws, {
+      type: "message_done",
+      workspaceId: "w",
+      messageId: "u1",
+      status: "starting",
+      content: "hi",
+      queuedFor: "a1",
+      aside: { fanout: "f1", index: 0, included: ["r1"] },
+    });
+    expect(result.current.workspaces[0].messages[0].aside?.included).toEqual(["r1"]);
+  });
+});
+
 describe("buildId auto-reload", () => {
   const originalLocation = window.location;
   let reloadMock: ReturnType<typeof vi.fn>;

@@ -414,8 +414,8 @@ describe("server project boundaries", () => {
 
       const { server, rpc } = await dirs.start(true);
       expect(server["projects"].get("proj-1")?.status).toBe("active");
-      const started = server["workspaces"].get("ws-live")?.resolveAgent()?.session;
-      const unstarted = server["workspaces"].get("ws-w")?.resolveAgent()?.session;
+      const started = server["registry"].root("ws-live")?.resolveAgent()?.session;
+      const unstarted = server["registry"].root("ws-w")?.resolveAgent()?.session;
       expect(started).toBeInstanceOf(PiSession);
       expect(unstarted).toBeInstanceOf(PiSession);
       await (started as PiSession).ensureStarted();
@@ -445,7 +445,7 @@ describe("server project boundaries", () => {
       useRecoveryClock();
       const { server, base, port, frames, send, prompt, waitForFrame } = await startSeeded();
       const workspaceId = "ws-live";
-      const w = server["workspaces"].get(workspaceId)!;
+      const w = server["registry"].root(workspaceId)!;
       const session = Object.assign(sessionsByAgent.get("a-live")!, {
         steerTurnId: "native-turn",
         steer: vi.fn(() => Promise.resolve(true)),
@@ -534,11 +534,11 @@ describe("server project boundaries", () => {
       first.send({ type: "schedule_create", workspaceId, runAt: Date.now() + 1000, text: "once" });
       await first.waitForFrame("schedule_created", "admission");
       await vi.advanceTimersByTimeAsync(1000);
-      const row = first.server["workspaces"].get(workspaceId)!.messages.find((m) => m.triggerId)!;
+      const row = first.server["registry"].root(workspaceId)!.messages.find((m) => m.triggerId)!;
       expect(row.status).toBe("starting");
       await first.stop();
       const second = await start();
-      const w = second.server["workspaces"].get(workspaceId)!;
+      const w = second.server["registry"].root(workspaceId)!;
       w.dequeueNext("a-live");
       expect(w.messages.filter((m) => m.triggerId)).toMatchObject([
         { id: row.id, status: "outcome_unknown" },
@@ -570,7 +570,7 @@ describe("server project boundaries", () => {
       ["agent", "due_waiting"],
       ["user", "due_waiting"],
     ]);
-    expect(first.server["workspaces"].get(workspaceId)!.deployBusy).toBe(false);
+    expect(first.server["registry"].root(workspaceId)!.deployBusy).toBe(false);
     await first.stop();
     const second = await start();
     const items = initialWorkspace(second.frames, workspaceId).schedules!;
@@ -748,7 +748,7 @@ describe("server project boundaries", () => {
     );
     vi.spyOn(LocalHost.prototype, "restoreSession").mockRestore();
     const { server } = await start();
-    const pi = server["workspaces"].get("ws-live")!.resolveAgent()!.session;
+    const pi = server["registry"].root("ws-live")!.resolveAgent()!.session;
     expect(pi.getState().config).toMatchObject({
       piOffline: true,
       piExcludePackages: ["private-extension"],
@@ -767,7 +767,7 @@ describe("server project boundaries", () => {
       { timeout: 3500 },
     );
     expect(
-      server["workspaces"].get("ws-lead")!.resolveAgent()!.session.getState().config.piAcp,
+      server["registry"].root("ws-lead")!.resolveAgent()!.session.getState().config.piAcp,
     ).toBeUndefined();
   });
 
@@ -1052,7 +1052,7 @@ describe("server project boundaries", () => {
     { tags: ["fast"] },
     async () => {
       const { server, base, port, prompt } = await startSeeded();
-      const ws = server["workspaces"].get("ws-live")!;
+      const ws = server["registry"].root("ws-live")!;
       const client = await connectClient(port);
       const observer = await connectClient(port);
       prompt(ws.id, "First turn");
@@ -1391,7 +1391,7 @@ describe("server quota and retry wiring", () => {
         "refusal is visible",
       );
       if (mode === "stop" || mode === "archive") {
-        const ws = running.server["workspaces"].get("ws-live")!;
+        const ws = running.server["registry"].root("ws-live")!;
         if (mode === "stop") ws.abortAll();
         else {
           running.send({ type: "archive_workspace", workspaceId: "ws-live" });

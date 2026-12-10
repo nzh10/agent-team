@@ -28,8 +28,10 @@ function shortSummary(text: string): string {
 }
 
 export function toWireEvent(e: StreamEvent): StreamEvent {
-  if (!e.subagent) return e;
-  const sa = e.subagent;
+  // The Pi fork anchor is server-side proof, never sent raw to clients.
+  const wire = e.piForkAnchor ? withoutForkAnchor(e) : e;
+  if (!wire.subagent) return wire;
+  const sa = wire.subagent;
   return {
     kind: e.kind,
     content: "",
@@ -56,6 +58,11 @@ export function toWireEvent(e: StreamEvent): StreamEvent {
           : undefined,
     }),
   };
+}
+
+function withoutForkAnchor(e: StreamEvent): StreamEvent {
+  const { piForkAnchor: _anchor, ...rest } = e;
+  return rest;
 }
 
 export function toWireStreamEvent(e: StreamEvent, message: Message): StreamEvent {
@@ -152,7 +159,13 @@ export type WireMessageOptions = { unreported?: boolean };
 /** Strip persistence-only dispatch fields before broadcasting a message over WS. */
 export function wireMessage(m: Message, opts?: WireMessageOptions): Message {
   const hasSubagent = m.events?.some((e) => e.subagent) ?? false;
-  if (!hasSubagent && m.queuedEnvelope === undefined && m.dispatchAttempt === undefined) return m;
+  if (
+    !hasSubagent &&
+    m.queuedEnvelope === undefined &&
+    m.dispatchAttempt === undefined &&
+    m.piForkAnchor === undefined
+  )
+    return m;
   return { ...wireFields(m, opts), ...(hasSubagent && { events: m.events?.map(toWireEvent) }) };
 }
 
@@ -161,7 +174,7 @@ export function toWireMessage(m: Message): Message {
 }
 
 function wireFields(m: Message, opts?: WireMessageOptions): Message {
-  const { queuedEnvelope: _queued, dispatchAttempt: _attempt, ...wire } = m;
+  const { queuedEnvelope: _queued, dispatchAttempt: _attempt, piForkAnchor: _anchor, ...wire } = m;
   return canPromoteQueued(m, opts) ? { ...wire, canPromote: true } : wire;
 }
 

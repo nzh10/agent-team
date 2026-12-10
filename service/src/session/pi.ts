@@ -11,7 +11,14 @@ import type { PanelToolset } from "./panel-tools";
 import { classifyNetworkFailure } from "./network-failure";
 import * as storage from "../storage/layout";
 import { lifecycleWriter, type LifecycleRecord } from "./lifecycle";
-import { attachments, dispatchAttempt, persistedInput, verifySessionHeader } from "./pi-storage";
+import {
+  attachments,
+  dispatchAttempt,
+  entriesStrict,
+  persistedInput,
+  validatePiLeafChain,
+  verifySessionHeader,
+} from "./pi-storage";
 import { compactionEntries, completedCompaction } from "./pi-compaction";
 import { futureReset } from "../quota/reset";
 import { applyNonInteractiveGitEnv } from "./git-env";
@@ -181,8 +188,15 @@ export class PiSession extends HostSessionBase {
     );
 
     const anchor = obj(obj(restored).persistedSessionAnchor);
-    this.sessionId = restored?.sessionId ?? (str(anchor.sessionId) || null);
-    this.file = restored?.sessionFile ?? (str(anchor.sessionFile) || null);
+    // A restored state stays authoritative (its nulls mean the context was
+    // reset); a brand-new session may instead start from a pre-materialized
+    // branched file, e.g. an aside fork, without spawning Pi yet.
+    this.sessionId = restored
+      ? (restored.sessionId ?? (str(anchor.sessionId) || null))
+      : (config.initialSession?.sessionId ?? null);
+    this.file = restored
+      ? (restored.sessionFile ?? (str(anchor.sessionFile) || null))
+      : (config.initialSession?.sessionFile ?? null);
     if (restored) this.usage = { ...restored.usage };
     this.log = lifecycleWriter(config, "pi", () => this.sessionId);
 
@@ -315,8 +329,19 @@ export class PiSession extends HostSessionBase {
   setModel(model: string, effort?: string) {
     this.config.model = this.catalog.find(model)?.id ?? model;
     this.config.effort = effort;
-    if (this.life.phase === "ready")
-      void this.catalog.apply(this.life.engine.rpc).catch(() => undefined);
+    if (this.life.phase === "ready") {
+      const generation = this.generation;
+      void this.catalog
+        .apply(
+          this.life.engine.rpc,
+          () => this.generation === generation && this.life.phase === "ready",
+        )
+        .catch(() => undefined)
+        .finally(() => {
+          if (this.generation === generation && this.life.phase === "ready")
+            this.emit("config_applied");
+        });
+    }
   }
 
   setEffort(level: string) {
@@ -526,6 +551,14 @@ export class PiSession extends HostSessionBase {
       this.catalog.applied = state.model && `${state.model.provider}/${state.model.id}`;
       this.catalog.load(models, commands, agentDir, options.catalogOnly);
       if (!c.model || this.catalog.applied === c.model) this.catalog.validate();
+      // A resumed (e.g. aside-forked) session reports the thinking level its
+      // history parked at; apply this agent's configured model/effort now so
+      // the first send does not silently run at the parent's effort.
+      await this.catalog.apply(rpc, () => generation === this.generation);
+      // Stop/close may have raced the apply calls above: never install a
+      // cancelled engine as ready. Throwing lands in catch, which
+      // unregisters the bridge and shuts the child down.
+      if (generation !== this.generation) throw new Error("Pi startup identity mismatch");
 
       this.set({ phase: "ready", engine });
       this.emit("commands", this.catalog.commands);
@@ -534,7 +567,7 @@ export class PiSession extends HostSessionBase {
     } catch (e) {
       this.bridge.unregisterSession(key);
       await rpc?.shutdown();
-      this.provider.dispose();
+      if (generation === this.generation) this.provider.dispose();
       throw e;
     }
   }
@@ -1015,6 +1048,51 @@ export class PiSession extends HostSessionBase {
               }) === "transient" && { networkFailure: true }),
           }
         : { kind: "result", content: turn.reply.text, effort: this.catalog.effort, interrupted };
+    // A clean finished turn parks the session at its last JSONL entry; record
+    // that exact leaf so a later fork can prove the session never advanced.
+    // The leaf must prove THIS turn: strictly read the entries appended
+    // after the turn's dispatch attempt, requiring the validated
+    // root-to-leaf chain for the final entry to contain a newly appended
+    // assistant entry, and a final entry with an id whose parent chain
+    // terminates cleanly at an explicit `parentId === null` root
+    // (validatePiLeafChain). A leaf on a sibling branch that omits the
+    // appended assistant does not prove this turn.
+    // Interrupted, failed, truncated, missing-parentId, or otherwise
+    // unidentifiable leaves get no anchor (fail closed).
+    if (terminal.kind === "result" && !interrupted && !failure && this.native && turn.attempt) {
+      const native = this.native;
+      const beforeEntryCount = turn.attempt.beforeEntryCount;
+      try {
+        const allEntries = entriesStrict(native, this.config.cwd);
+        const appended = allEntries.slice(beforeEntryCount);
+        const last = appended[appended.length - 1];
+        if (
+          Number.isSafeInteger(beforeEntryCount) &&
+          beforeEntryCount >= 0 &&
+          appended.length > 0 &&
+          typeof last?.id === "string" &&
+          last.id
+        ) {
+          const appendedIds = new Set(appended.map((entry) => entry.id));
+          const chain = validatePiLeafChain(allEntries, last.id);
+          if (
+            chain.some(
+              (entry) =>
+                appendedIds.has(entry.id) &&
+                entry.type === "message" &&
+                entry.message?.role === "assistant",
+            )
+          )
+            terminal.piForkAnchor = {
+              sessionId: native.id,
+              sessionFile: native.file,
+              leafId: last.id,
+            };
+        }
+      } catch {
+        // Malformed/truncated JSONL: fail closed with no anchor.
+      }
+    }
 
     if (swallowed?.error) {
       const isolated = this.close(swallowed.error, true);

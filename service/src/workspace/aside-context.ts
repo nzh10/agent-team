@@ -1,26 +1,17 @@
-import { projectAsideDisplayItems, type AsideState } from "../../../shared/aside";
+import {
+  collectAsideReplyInputMaps,
+  isAcceptedAsideInput,
+  isAcceptedAsideReply,
+  isDoneAsideReply,
+  projectAsideDisplayItems,
+  type AsideState,
+} from "../../../shared/aside";
 import type { AgentInfo, Message } from "./types";
-
-const SETTLED_AGENT_STATUSES = new Set(["done", "error", "outcome_unknown"]);
-
-function collectRepliedInputIds(messages: readonly Message[]): Set<string> {
-  const replied = new Set<string>();
-  for (const m of messages) {
-    if (m.kind === "agent" && m.replyTo) {
-      replied.add(m.replyTo);
-    }
-  }
-  return replied;
-}
-
-function isAcceptedInput(m: Message, repliedInputIds: ReadonlySet<string>): boolean {
-  return m.status === "done" || repliedInputIds.has(m.id);
-}
 
 function collectRepliedInputIdsByAgent(messages: readonly Message[], agentId: string): Set<string> {
   const replied = new Set<string>();
   for (const m of messages) {
-    if (m.kind === "agent" && m.agentId === agentId && m.replyTo) {
+    if (m.kind === "agent" && m.agentId === agentId && m.replyTo && m.status === "done") {
       replied.add(m.replyTo);
     }
   }
@@ -38,53 +29,45 @@ function isTargetUserMessage(
 /**
  * Derives what `agentId` has already seen strictly from persisted rows:
  * union of `input.aside.included` over `agentId`'s accepted user inputs
- * (produced a reply or reached `status === "done"`), plus `agentId`'s own
- * accepted inputs and replies. Rejected/cancelled/error/outcome_unknown
- * inputs without a reply do not mark items seen.
+ * (produced a done reply or reached `status === "done"` without failing),
+ * plus `agentId`'s own accepted inputs and done replies. Rejected/cancelled/
+ * error/outcome_unknown turns do not mark items seen.
  */
 export function computeSeenMessageIds(messages: readonly Message[], agentId: string): Set<string> {
-  const repliedInputIds = collectRepliedInputIds(messages);
+  const { doneReplyInputIds, failedReplyInputIds } = collectAsideReplyInputMaps(messages);
   const repliedByAgent = collectRepliedInputIdsByAgent(messages, agentId);
   const seen = new Set<string>();
   for (const m of messages) {
     if (m.kind === "user" && isTargetUserMessage(m, agentId, repliedByAgent)) {
-      if (!isAcceptedInput(m, repliedInputIds)) continue;
+      if (!isAcceptedAsideInput(m, doneReplyInputIds, failedReplyInputIds)) continue;
       seen.add(m.id);
       if (m.aside?.included) {
         for (const id of m.aside.included) seen.add(id);
       }
       continue;
     }
-    if (m.kind === "agent" && m.agentId === agentId) {
+    if (m.kind === "agent" && m.agentId === agentId && isDoneAsideReply(m)) {
       seen.add(m.id);
     }
   }
   return seen;
 }
 
+/**
+ * True only when `agentId` already has a completed turn (or an accepted user
+ * input that has not failed). A streaming or failed Turn 1 leaves this
+ * false so Turn 2 still receives anchor context, anchor images, and carry-forward.
+ */
 export function hasAcceptedAsideTurn(messages: readonly Message[], agentId: string): boolean {
-  const repliedInputIds = collectRepliedInputIds(messages);
+  const { doneReplyInputIds, failedReplyInputIds } = collectAsideReplyInputMaps(messages);
   const repliedByAgent = collectRepliedInputIdsByAgent(messages, agentId);
   return messages.some(
     (m) =>
       (m.kind === "user" &&
         isTargetUserMessage(m, agentId, repliedByAgent) &&
-        isAcceptedInput(m, repliedInputIds)) ||
-      (m.kind === "agent" && m.agentId === agentId),
+        isAcceptedAsideInput(m, doneReplyInputIds, failedReplyInputIds)) ||
+      (m.kind === "agent" && m.agentId === agentId && m.status === "done"),
   );
-}
-
-export function countSettledVisibleTurns(messages: readonly Message[]): number {
-  const repliedInputIds = collectRepliedInputIds(messages);
-  let count = 0;
-  for (const item of projectAsideDisplayItems(messages)) {
-    if (item.kind === "user") {
-      if (item.inputs.some((inp) => isAcceptedInput(inp, repliedInputIds))) count += 1;
-    } else if (item.kind === "agent") {
-      if (SETTLED_AGENT_STATUSES.has(item.message.status)) count += 1;
-    }
-  }
-  return count;
 }
 
 function formatAnchorContext(aside: AsideState): string {
@@ -113,6 +96,14 @@ function advisorLabel(agents: ReadonlyMap<string, AgentInfo>, agentId: string | 
   return agents.get(agentId)?.name ?? "Advisor";
 }
 
+// A forked advisor already carries the anchored conversation in its branched
+// Pi history, so its first prompt frames the branch instead of replaying the
+// anchor: read-only, current files on disk, nothing written back.
+export const ASIDE_FORK_FRAMING =
+  "[Read-only aside fork]: This aside is a read-only branch forked from your reply in the main session. " +
+  "You inherit that conversation history here, but not file-editing permissions and not a historical snapshot of workspace files — files on disk are current. " +
+  "Your replies stay in this aside and are not written back to the main session.";
+
 export function buildAsidePrompt(opts: {
   aside: AsideState;
   messages: readonly Message[];
@@ -120,9 +111,14 @@ export function buildAsidePrompt(opts: {
   targetAgentId: string;
   userText: string;
   carryForwardReply?: { content: string; timestamp: number };
+  // The fanout group the target's own queued input belongs to: its question
+  // arrives as `userText` below, so the collapsed historical `You:` turn for
+  // the same group must not repeat it (a peer may already have answered it).
+  excludeFanout?: string;
 }): { prompt: string; included: string[] } {
-  const { aside, messages, agents, targetAgentId, userText, carryForwardReply } = opts;
-  const repliedInputIds = collectRepliedInputIds(messages);
+  const { aside, messages, agents, targetAgentId, userText, carryForwardReply, excludeFanout } =
+    opts;
+  const { doneReplyInputIds, failedReplyInputIds } = collectAsideReplyInputMaps(messages);
   const repliedByAgent = collectRepliedInputIdsByAgent(messages, targetAgentId);
   const firstPrompt = !hasAcceptedAsideTurn(messages, targetAgentId);
   const seen = firstPrompt ? undefined : computeSeenMessageIds(messages, targetAgentId);
@@ -135,7 +131,13 @@ export function buildAsidePrompt(opts: {
   for (const item of projectAsideDisplayItems(messages)) {
     if (item.kind === "divider") continue;
     if (item.kind === "user") {
-      if (!item.inputs.some((inp) => isAcceptedInput(inp, repliedInputIds))) continue;
+      if (excludeFanout && item.fanout === excludeFanout) continue;
+      if (
+        !item.inputs.some((inp) =>
+          isAcceptedAsideInput(inp, doneReplyInputIds, failedReplyInputIds),
+        )
+      )
+        continue;
       if (item.inputs.every((inp) => isTargetUserMessage(inp, targetAgentId, repliedByAgent)))
         continue;
       if (seen && item.inputs.some((inp) => seen.has(inp.id))) continue;
@@ -154,22 +156,30 @@ export function buildAsidePrompt(opts: {
       }
       continue;
     }
-    if (!SETTLED_AGENT_STATUSES.has(reply.status) || !reply.content.trim()) continue;
+    if (!isAcceptedAsideReply(reply)) continue;
     if (seen?.has(reply.id)) continue;
     included.push(reply.id);
     turnBlocks.push(`${advisorLabel(agents, reply.agentId)}:\n${reply.content}`);
   }
 
   const sections: string[] = [];
+  const forked = aside.advisors[targetAgentId]?.contextMode === "fork";
   if (firstPrompt) {
-    if (carryForwardReply?.content.trim()) {
-      sections.push(
-        `[Prior aside conclusion (your own previous reply)]:\n${carryForwardReply.content}`,
-      );
-    }
-    sections.push(formatAnchorContext(aside));
-    if (turnBlocks.length) {
-      sections.push(`[Aside discussion so far]:\n${turnBlocks.join("\n\n")}`);
+    if (forked) {
+      sections.push(ASIDE_FORK_FRAMING);
+      if (turnBlocks.length) {
+        sections.push(`[New aside turns since your last reply]:\n${turnBlocks.join("\n\n")}`);
+      }
+    } else {
+      if (carryForwardReply?.content.trim()) {
+        sections.push(
+          `[Prior aside conclusion (your own previous reply)]:\n${carryForwardReply.content}`,
+        );
+      }
+      sections.push(formatAnchorContext(aside));
+      if (turnBlocks.length) {
+        sections.push(`[Aside discussion so far]:\n${turnBlocks.join("\n\n")}`);
+      }
     }
   } else if (turnBlocks.length) {
     sections.push(`[New aside turns since your last reply]:\n${turnBlocks.join("\n\n")}`);
@@ -190,19 +200,24 @@ export function formatAsideTranscriptForHandoff(
   messages: readonly Message[],
   agents: ReadonlyMap<string, AgentInfo>,
 ): string {
-  const repliedInputIds = collectRepliedInputIds(messages);
+  const { doneReplyInputIds, failedReplyInputIds } = collectAsideReplyInputMaps(messages);
   const sections: string[] = [formatAnchorContext(aside)];
   const turns: string[] = [];
 
   for (const item of projectAsideDisplayItems(messages)) {
     if (item.kind === "divider") continue;
     if (item.kind === "user") {
-      if (!item.inputs.some((inp) => isAcceptedInput(inp, repliedInputIds))) continue;
+      if (
+        !item.inputs.some((inp) =>
+          isAcceptedAsideInput(inp, doneReplyInputIds, failedReplyInputIds),
+        )
+      )
+        continue;
       turns.push(`You:\n${item.primary.content}`);
       continue;
     }
     const reply = item.message;
-    if (!SETTLED_AGENT_STATUSES.has(reply.status) || !reply.content.trim()) continue;
+    if (!isAcceptedAsideReply(reply)) continue;
     turns.push(`${advisorLabel(agents, reply.agentId)}:\n${reply.content}`);
   }
 

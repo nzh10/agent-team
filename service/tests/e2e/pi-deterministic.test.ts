@@ -676,10 +676,10 @@ async function runDeterministicPiScenario() {
     const gitProject = await createProject("Git Pi E2E", repo, repo);
     const lead = (searchSession = plainProject.leadWorkspaceId!);
     const internal = server as unknown as {
-      workspaces: Map<string, Workspace>;
+      registry: { root(id: string): Workspace | undefined; roots(): IterableIterator<Workspace> };
       projects: ProjectManager;
     };
-    const workspace = (id: string) => internal.workspaces.get(id)!;
+    const workspace = (id: string) => internal.registry.root(id)!;
     const session = (id: string) => workspace(id).resolveAgent()!.session as PiSession;
     const prompt = (id: string, content: string) =>
       wire({ type: "send_message", workspaceId: id, content });
@@ -694,7 +694,7 @@ async function runDeterministicPiScenario() {
     await done(gitProject.leadWorkspaceId!, "pi-e2e-ready");
     prompt(lead, "pi-e2e-lead-plan");
     await done(lead, "pi-e2e-lead-planned");
-    const worker = [...internal.workspaces.values()].find(
+    const worker = [...internal.registry.roots()].find(
       (w) => w.projectLink?.projectId === plainProject.id && w.projectLink.role === "worker",
     )!.id;
     await done(worker, "pi-e2e-worker-noted");

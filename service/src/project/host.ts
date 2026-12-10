@@ -41,7 +41,8 @@ export interface ProjectHost {
   userLanguage?(): string | undefined;
   // Deletes a workspace without the project bookkeeping of a user delete.
   removeWorkspace(id: string): void;
-  // False when the workspace is still busy.
+  // False when the workspace (or any child aside) is still busy.
+  isFamilyIdle?(workspace: Workspace): boolean;
   archiveWorkspace(workspace: Workspace): boolean;
   // Unarchives and loads the history; false when it cannot be read.
   restoreWorkspace(workspace: Workspace): boolean;
@@ -52,6 +53,7 @@ export interface ProjectHost {
   // (archived) workspaces.
   saveWorkspaceNow(workspace: Workspace): void;
   cancelWorkspaceTimers?(workspace: Workspace): void;
+  sealWorkspaceChildren?(workspace: Workspace): Promise<void>;
   // Its name or project link changed.
   workspaceChanged(workspace: Workspace): void;
   onWorkerWaiting?(workspace: Workspace): void;

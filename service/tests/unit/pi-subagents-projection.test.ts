@@ -97,7 +97,7 @@ it("loads archived history on cold completion and indexes retained output under 
           0,
         ]),
       );
-      const ws = server["workspaces"].get(workspaceId);
+      const ws = server["registry"].root(workspaceId);
       expect(ws?.agents.get(agentId)?.session.runState).toBe("idle");
       expect(ws?.agents.get(agentId)?.session.getState().asyncTasks).toEqual([]);
     });

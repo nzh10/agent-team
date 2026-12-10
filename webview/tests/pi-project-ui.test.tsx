@@ -79,7 +79,7 @@ async function withUi(
           await run(
             hub,
             async (agent = "w2-a") => {
-              const ws = server["workspaces"].get("w2")!;
+              const ws = server["registry"].root("w2")!;
               const dir = join(ws.cwd, agent);
               mkdirSync(dir);
               const player = new PiRpcPlayer(dir, pilotModel, 100, {
@@ -125,7 +125,7 @@ it("keeps the selected agent's commands across another Pi startup and removal", 
       await expect.poll(() => state().workspaces.length).toBeGreaterThan(0);
       const global = names();
       selectedAgent = "w2-b";
-      const ws = server["workspaces"].get("w2")!;
+      const ws = server["registry"].root("w2")!;
       const currentAgent = () =>
         state()
           .workspaces.find((w) => w.id === "w2")

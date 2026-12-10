@@ -1093,7 +1093,34 @@ export class WorkspaceDispatcher {
         break;
       }
       if (!isLeadInput(msg.from) || !this.workspace.projectLink?.unreported) {
-        const envelope = msg.queuedEnvelope ?? { inputId: msg.id, text: msg.content };
+        const queued = msg.queuedEnvelope ?? { inputId: msg.id, text: msg.content };
+        let envelope = queued;
+        if (msg.aside) {
+          try {
+            envelope = this.cb?.prepareAsideDispatch?.(this.workspace.id, msg, queued) ?? queued;
+          } catch (error) {
+            // A corrupt/missing anchor image must fail only this input, never
+            // escape the dequeue timer and take the service down. Settle it
+            // as error and keep dequeuing the next queued item.
+            console.error(
+              `[aside] Could not prepare queued dispatch ${msg.id} in ${this.workspace.id}`,
+              error,
+            );
+            this.workspace.touch([msg.id]);
+            const { quote } = this.queue.settle(msg, "error");
+            try {
+              this.cb?.onSaveNow?.();
+            } catch (saveError) {
+              console.error(
+                `[aside] Could not save failed dispatch ${msg.id} in ${this.workspace.id}`,
+                saveError,
+              );
+              this.cb?.onPersist?.();
+            }
+            this.port.updateInput(msg, "error", msg.content, msg.events, quote);
+            continue;
+          }
+        }
         void this.dispatchPrompt(entry, envelope, msg);
         return;
       }

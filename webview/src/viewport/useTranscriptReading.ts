@@ -52,6 +52,10 @@ export function useTranscriptReading(
 
   useLayoutEffect(() => reader.attachHost(), [reader, activeWs?.id]);
 
+  // Aside pages arrive on the aside workspace, not the root transcript;
+  // including the aside set re-runs resolution when a pending aside jump's
+  // loaded messages (or loading flags) change.
+  const jumpAsides = props.asides;
   useLayoutEffect(() => {
     reader.onLayoutCommit();
   }, [
@@ -66,6 +70,7 @@ export function useTranscriptReading(
     transcript.range.start,
     transcript.range.end,
     snapshot.pendingJump,
+    jumpAsides,
   ]);
 
   // A paged lookup may outlive the click. Fresh input belongs to the reader.
@@ -91,9 +96,11 @@ export function useTranscriptReading(
     isFollowingTail: reader.isFollowingTail,
     latestVisible: snapshot.latestVisible,
     highlightMsgId: snapshot.highlightMsgId,
+    highlightAsideMsgId: snapshot.highlightAsideMsgId,
     onStartingRow: reader.onStartingRow,
     onMessagesScrollTrack: reader.onMessagesScrollTrack,
     startJump: reader.startJump,
+    startAsideJump: reader.startAsideJump,
     jumpToMessageInActiveWs: reader.jumpToMessageInActiveWs,
     jumpToLatest: reader.jumpToLatest,
     saveReadingPosition: reader.saveReadingPosition,

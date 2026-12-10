@@ -12,6 +12,7 @@ import type { HistoryResidency } from "../workspace/history-residency";
 import { sidebarHits } from "../workspace/history-service";
 import type { Message } from "../workspace/types";
 import type { Workspace, WorkspaceCallbacks } from "../workspace/workspace";
+import type { WorkspaceRegistry } from "./workspace-registry";
 
 export function newMessageFrame(workspaceId: string, message: Message, opts?: WireMessageOptions) {
   return {
@@ -105,14 +106,9 @@ export class TranscriptWire {
 
   constructor(
     private readonly baseDir: string,
-    private readonly workspaces: ReadonlyMap<string, Workspace>,
+    private readonly registry: WorkspaceRegistry,
     private readonly residency: HistoryResidency,
-    private readonly asides?: ReadonlyMap<string, Workspace>,
   ) {}
-
-  private findAny(id: string): Workspace | undefined {
-    return this.workspaces.get(id) ?? this.asides?.get(id);
-  }
 
   callbacks(
     broadcast: (frame: unknown) => void,
@@ -124,7 +120,7 @@ export class TranscriptWire {
       onNewMessage: (wsId, message) =>
         broadcast(
           newMessageFrame(wsId, message, {
-            unreported: this.findAny(wsId)?.projectLink?.unreported,
+            unreported: this.registry.any(wsId)?.projectLink?.unreported,
           }),
         ),
       onAttention: (workspaceId, unread, lastResult) => {
@@ -141,7 +137,7 @@ export class TranscriptWire {
         if (message.status !== "streaming") this.residency.schedule(wsId);
       },
       onMessageDone: (...args) => {
-        broadcast(messageDoneFrame(args, (id) => this.findAny(id)?.hasQueuedInput));
+        broadcast(messageDoneFrame(args, (id) => this.registry.any(id)?.hasQueuedInput));
         this.residency.schedule(args[0]);
       },
       onUnhandled: (wsId, agentId, unhandled) => {
@@ -170,20 +166,17 @@ export class TranscriptWire {
       return message && messageDetailsFrame(workspace.id, message);
     }
     const frame = workspaceMessagesFrame(workspace, msg.before, msg.limit);
-    if (!workspace.aside && this.asides?.size) {
+    if (!workspace.aside && this.registry.asideCount > 0) {
       const anchorIds = new Set(frame.messages.map((m) => m.id));
       const asideFrames: WorkspaceMessagesFrame[] = [];
-      for (const child of this.asides.values()) {
-        if (
-          child.aside?.parentWorkspaceId !== workspace.id ||
-          !anchorIds.has(child.aside.anchorMessageId)
-        ) {
+      for (const child of this.registry.childrenOf(workspace.id)) {
+        if (!child.aside || !anchorIds.has(child.aside.anchorMessageId)) {
           continue;
         }
         const isStreaming =
           [...child.agents.values()].some((a) => a.session.isRunning) ||
           child.messages.some((m) => m.status === "streaming");
-        if (child.isArchived && child.aside.collapsed !== false && !isStreaming) {
+        if (child.isArchived && !isStreaming) {
           continue;
         }
         if (!this.residency.load(child)) continue;
@@ -199,7 +192,7 @@ export class TranscriptWire {
   search(client: object, query: string, reply: (frame: unknown) => void): void {
     const seq = (this.searchSeq.get(client) ?? 0) + 1;
     this.searchSeq.set(client, seq);
-    const sessions = [...this.workspaces.values()].map(({ id, name }) => ({ id, name }));
+    const sessions = [...this.registry.roots()].map(({ id, name }) => ({ id, name }));
     void sidebarHits(this.residency.searchIndex, query, sessions, 50)
       .catch((error: unknown) => {
         console.error("[search]", error);

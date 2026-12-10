@@ -9,6 +9,7 @@ import type {
   PromptEnvelope,
   DispatchAttempt,
   ExtensionUiSnapshot,
+  PiForkAnchor,
 } from "../session/types";
 import type { ScheduledMessage } from "../../../shared/schedule";
 import type { ScheduleStore } from "./schedule-store";
@@ -139,6 +140,10 @@ export interface Message {
   // fast mode, and the context occupancy reported when it finished.
   effort?: string;
   fast?: boolean;
+  // Pi replies: the exact session leaf the clean turn finished at. Persisted
+  // server-side so an aside fork can prove the session never advanced past
+  // this reply; stripped from every wire form of the message.
+  piForkAnchor?: PiForkAnchor;
   // Agent replies: the model the turn ran on (an agent's model can change).
   model?: string;
   context?: ContextUsage | null;
@@ -165,6 +170,10 @@ export interface AgentInfo {
   // Named account from config [accounts.*]; undefined = local login.
   account?: string;
   handoff?: AgentHandoffSeed;
+  // Runtime projection (never persisted on the agent): the reply an aside
+  // fork may branch from right now, or null when the session has advanced
+  // past every finished reply, is busy, or is not Pi.
+  forkableMessageId?: string | null;
 }
 
 // Wire form of an agent: info plus transient runtime state.
@@ -337,6 +346,9 @@ export type ContextCache =
 
 export interface AgentLiveState {
   currentMsg: Message | null;
+  // Abort reason active while `session.abort()` runs: a backend may emit its
+  // interrupted result synchronously from abort(), before finalizeAbort.
+  abortingBy?: "user" | "restart" | "lead";
   runState?: RunState;
   activity: string | null;
   lastStreamAt?: number;
@@ -408,8 +420,18 @@ export interface ManualInputAdmission {
 
 export interface DispatchCallbacks {
   canDequeue?: () => boolean;
+  // Rebuilds a queued aside prompt at dispatch time so a failed prior turn
+  // does not strip anchor context, images, or carry-forward from the next.
+  prepareAsideDispatch?: (
+    workspaceId: string,
+    msg: Message,
+    envelope: PromptEnvelope,
+  ) => PromptEnvelope | void;
   schedules?: ScheduleStore;
   onSaveNow?: () => void;
+  // Deferred persistence retry when an immediate save fails, so disk and
+  // clients converge without another user action.
+  onPersist?: () => void;
   onReportDeliveryState?: (
     reportId: string,
     state: "enqueued" | "dispatching" | "sent_to_pi" | "outcome_unknown" | "error" | "settled",

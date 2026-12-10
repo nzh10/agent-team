@@ -65,6 +65,10 @@ export class ServerClient {
   private readonly htmlBuildId: string | null = readHtmlBuildId();
   private buildId: string | null = this.htmlBuildId;
   private sendReceipt = false;
+  // Initial (unpaged) history loads already sent and not yet answered:
+  // several owners (jump seek, opened aside card, workspace sync) can ask
+  // for the same first page in one commit, and it must go out once.
+  private readonly initialLoads = new Set<string>();
   private stopped = true;
 
   constructor(options: ServerClientOptions = {}) {
@@ -81,6 +85,7 @@ export class ServerClient {
         this.failInFlightRequests(UNKNOWN_STEER_ERROR);
       },
       onOpen: (epoch) => {
+        this.initialLoads.clear();
         this.store.setConnected(true, epoch);
         this.refreshQuota(false);
       },
@@ -183,6 +188,16 @@ export class ServerClient {
         break;
 
       case "workspace_messages": {
+        // Only a first-page reply retires an initial load; a paged (older)
+        // reply must not clear a still-pending first page.
+        if (!msg.before) this.initialLoads.delete(workspaceId);
+        if (Array.isArray(msg.asides)) {
+          for (const child of msg.asides as Array<{ workspaceId?: unknown; before?: unknown }>) {
+            if (typeof child.workspaceId === "string" && !child.before) {
+              this.initialLoads.delete(child.workspaceId);
+            }
+          }
+        }
         const downgraded = this.store.applyFrame(msg)?.downgradedMessageIds;
         if (downgraded?.length && this.transport.isOpen()) {
           const downgradedSet = new Set(downgraded);
@@ -209,19 +224,29 @@ export class ServerClient {
         break;
       }
 
+      case "workspace_deleted":
+        this.initialLoads.delete(workspaceId);
+        this.store.applyFrame(msg);
+        break;
+
       case "aside_created":
         this.store.applyFrame(msg);
         break;
 
-      case "aside_result":
-        this.asideTracker.resolve(String(msg.requestId), {
+      case "aside_result": {
+        const result: AsideResult = {
           ok: msg.ok === true,
           ...(typeof msg.asideId === "string" && { asideId: msg.asideId }),
           ...(typeof msg.newAgentId === "string" && { newAgentId: msg.newAgentId }),
           ...(typeof msg.newAgentName === "string" && { newAgentName: msg.newAgentName }),
+          ...(Array.isArray(msg.failedAgentIds) && {
+            failedAgentIds: msg.failedAgentIds.filter((id): id is string => typeof id === "string"),
+          }),
           ...(typeof msg.error === "string" && { error: msg.error }),
-        });
+        };
+        this.asideTracker.resolve(String(msg.requestId), result);
         break;
+      }
 
       case "subagent_trace_page":
         this.traceTracker.deliver(msg);
@@ -270,6 +295,18 @@ export class ServerClient {
           this.cancelTracker.reject(msg.requestId);
           this.steerTracker.rejectByRequestId(msg.requestId);
           this.asideTracker.reject(msg.requestId, String(msg.message));
+        } else {
+          // An un-correlated error (e.g. unreadable history for a load) must
+          // not poison initial-load dedupe for the rest of this socket epoch.
+          // A failed root refresh also releases cached open asides waiting
+          // on that root's epoch so they can load themselves standalone.
+          if (typeof workspaceId === "string" && workspaceId) {
+            this.store.markRefreshAttempted([workspaceId]);
+            this.initialLoads.delete(workspaceId);
+          } else {
+            this.store.markRefreshAttempted(this.initialLoads);
+            this.initialLoads.clear();
+          }
         }
         console.error("[server]", msg.message);
         this.store.setLastError(String(msg.message));
@@ -345,6 +382,9 @@ export class ServerClient {
 
   setReporting = (workspaceId: string, reports: boolean): boolean =>
     this.send({ type: "set_reporting", workspaceId, reports });
+
+  setEffort = (workspaceId: string, agentId: string, effort: string): boolean =>
+    this.send({ type: "set_effort", workspaceId, agentId, effort }, true);
 
   cancelQueued = (workspaceId: string, messageId: string): Promise<CancelQueuedOutcome> => {
     const requestId = this.cancelTracker.nextId();
@@ -471,8 +511,14 @@ export class ServerClient {
     const limit =
       pageSize ??
       (before != null ? 50 : typeof window !== "undefined" && window.innerWidth < 768 ? 25 : 50);
+    if (before == null) {
+      if (this.initialLoads.has(wsId)) return true;
+      const sentInitial = this.send({ type: "load_messages", workspaceId: wsId, before, limit });
+      if (sentInitial) this.initialLoads.add(wsId);
+      return sentInitial;
+    }
     const requested = this.send({ type: "load_messages", workspaceId: wsId, before, limit });
-    if (requested && before != null) {
+    if (requested) {
       recordTelemetry("chat.history_page");
       this.store.markLoadingOlder(wsId, before);
     }
@@ -578,6 +624,7 @@ export class ServerClient {
     content: string;
     advisors?: AsideAdvisorSpec[];
     targetAgentIds?: string[];
+    retryTargetsOnly?: boolean;
   }): Promise<AsideResult> => {
     if (this.transport.isProbing()) await this.transport.waitForProbe();
     return this.requestAside({
@@ -587,21 +634,12 @@ export class ServerClient {
       content: params.content,
       ...(params.advisors?.length ? { advisors: params.advisors } : {}),
       ...(params.targetAgentIds?.length ? { targetAgentIds: params.targetAgentIds } : {}),
+      ...(params.retryTargetsOnly ? { retryTargetsOnly: true } : {}),
     });
   };
 
   inviteAsideAdvisor = (asideId: string, advisor: AsideAdvisorSpec): Promise<AsideResult> =>
     this.requestAside({ type: "aside_invite", asideId, advisor });
-
-  setAsideCollapsed = (asideId: string, collapsed: boolean): Promise<AsideResult> => {
-    if (!collapsed) {
-      const aside = this.store.getState().asides.find((a) => a.id === asideId);
-      if (!aside?.messagesLoaded) {
-        this.loadMessages(asideId);
-      }
-    }
-    return this.requestAside({ type: "aside_set_collapsed", asideId, collapsed });
-  };
 
   promoteAsideAdvisor = (asideId: string, agentId: string): Promise<AsideResult> =>
     this.requestAside({ type: "aside_promote", asideId, agentId });

@@ -31,6 +31,9 @@ export type PiHarnessOverrides = {
   requiredExtensionsRegistered?: boolean;
   retire?: { trailing?: object; code?: number };
   holdPromptReply?: boolean;
+  // Withhold the automatic response for this RPC command until the test
+  // releases it via clients[i].respond(frame) (startup race tests).
+  holdCommand?: string;
   startupModel?: { provider: string; id: string };
   models?: Array<{
     provider: string;
@@ -115,7 +118,11 @@ export function piHarness(
             setTimeout(() => respond(frame, { disposition }), 31000);
           else if (!override.holdPromptReply)
             respond(frame, { disposition }, disposition !== "rejected");
-        } else if (frame.type !== "compact" && frame.type !== "steer")
+        } else if (
+          frame.type !== "compact" &&
+          frame.type !== "steer" &&
+          frame.type !== override.holdCommand
+        )
           respond(
             frame,
             frame.type === "get_session_stats"

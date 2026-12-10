@@ -530,7 +530,6 @@ describe("Aside composer, selectors, and protocol", () => {
         parentWorkspaceId: "w1",
         anchorMessageId: "m1",
         anchor: { messageId: "m1", author: "Alice", content: "Anchor" },
-        collapsed: true,
         advisors: { adv1: { agentId: "adv1", presetName: "Perseus", readOnlyEnforcement: "hard" } },
         turnCount: 1,
         latestPreview: "Earlier",
@@ -564,7 +563,6 @@ describe("Aside composer, selectors, and protocol", () => {
         parentWorkspaceId: "w1",
         anchorMessageId: "m2",
         anchor: { messageId: "m2", author: "Alice", content: "Anchor 2" },
-        collapsed: true,
         advisors: { adv2: { agentId: "adv2", presetName: "Perseus", readOnlyEnforcement: "hard" } },
         turnCount: 1,
         latestPreview: "Newer",
@@ -620,14 +618,10 @@ describe("Aside composer, selectors, and protocol", () => {
     expect(activeAsideRef?.id).toBe("aside-1");
     expect(hintsRef["gpt-5.4"]?.preview).toBe("Newer");
 
-    // Expanding an unloaded aside triggers load_messages alongside aside_set_collapsed.
-    const collapsePromise = clientRef.setAsideCollapsed("aside-2", false);
-    const loadFrame = sock.frames("load_messages").find((f) => f.workspaceId === "aside-2");
-    const collapseFrame = sock.frames("aside_set_collapsed").at(-1)!;
-    expect(loadFrame).toBeTruthy();
-    expect(collapseFrame).toMatchObject({ asideId: "aside-2", collapsed: false });
-    receive(sock, { type: "aside_result", requestId: collapseFrame.requestId, ok: true });
-    await expect(collapsePromise).resolves.toEqual({ ok: true });
+    // Collapse is client-local: the client exposes no aside_set_collapsed op.
+    expect("setAsideCollapsed" in clientRef).toBe(false);
+    expect(sock.frames("aside_set_collapsed")).toEqual([]);
+    expect(sock.frames("load_messages").find((f) => f.workspaceId === "aside-2")).toBeUndefined();
 
     // Bundled workspace_messages downgraded child message triggers load_message_details on aside-1.
     receive(sock, {
@@ -681,7 +675,7 @@ describe("Aside composer, selectors, and protocol", () => {
     await expect(promotePromise).resolves.toMatchObject({ ok: true, newAgentId: "promoted-1" });
   });
 
-  it("renders fused aside scope strip and bundled quote strip inside ChatComposer", () => {
+  it("renders fused aside scope strip and bundled quote strip inside ChatComposer", async () => {
     const parent = workspace("w1", {
       agents: [makeAgent("p1", { name: "Lead", model: "claude-fable-5-1" })],
     });
@@ -698,7 +692,6 @@ describe("Aside composer, selectors, and protocol", () => {
         parentWorkspaceId: "w1",
         anchorMessageId: "m1",
         anchor: { messageId: "m1", author: "Lead", content: "Anchor" },
-        collapsed: false,
         advisors: {
           adv1: { agentId: "adv1", presetName: "Perseus", readOnlyEnforcement: "advisory" },
           adv2: { agentId: "adv2", presetName: "Allen", readOnlyEnforcement: "hard" },
@@ -807,16 +800,36 @@ describe("Aside composer, selectors, and protocol", () => {
       ["gemini 4 carbon"],
     );
 
-    // [+] opens AsideModelList in live mode; unjoined model invites immediately.
+    // [+] opens AsideModelList in live mode; an unjoined model only stages
+    // locally until the quiet confirm footer sends the invite.
     fireEvent.click(view.getByRole("button", { name: "Add or remove models" }));
     expect(view.container.querySelector(".aside-model-popup")).not.toBeNull();
     const carbonBtn = view.getByRole("button", { name: /gemini 4 carbon/i }) as HTMLButtonElement;
     expect(carbonBtn.disabled).toBe(false);
     fireEvent.click(carbonBtn);
-    expect(sock.frames("aside_invite").at(-1)).toMatchObject({
+    expect(sock.frames("aside_invite")).toEqual([]);
+    expect(view.container.querySelector(".aside-model-confirm-note")?.textContent).toBe(
+      "Can't be removed once added",
+    );
+    fireEvent.click(view.container.querySelector<HTMLButtonElement>(".aside-model-confirm-add")!);
+    const inviteReq = sock.frames("aside_invite").at(-1)!;
+    expect(inviteReq).toMatchObject({
       type: "aside_invite",
       asideId: "aside-1",
       advisor: { model: "gemini-4-carbon" },
+    });
+    // Settle the in-flight invite before testing Escape dismissal (mid-batch
+    // Escape is intentionally ignored so failed picks are not lost).
+    await act(async () => {
+      sock.receive({
+        type: "aside_result",
+        requestId: inviteReq.requestId,
+        ok: true,
+        asideId: "aside-1",
+        newAgentId: "adv3",
+        newAgentName: "Indomitable",
+      });
+      await Promise.resolve();
     });
 
     // Escape closes AsideModelList first; second Escape exits aside scope.

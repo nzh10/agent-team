@@ -360,6 +360,7 @@ export interface WorkspaceViewProps {
   selectWorkspace: (id: string, action?: SwitchAction) => boolean;
   openAddAgent: (workspaceId: string) => void;
   openCodexSetup: () => void;
+  onCreateWorkspace?: () => void;
   setNotice: (notice: string | null) => void;
   toasts: ReactNode;
   shellActionsRef: RefObject<WorkspaceShellActions>;
@@ -377,6 +378,7 @@ export const WorkspaceView = memo(function WorkspaceView({
   selectWorkspace,
   openAddAgent,
   openCodexSetup,
+  onCreateWorkspace,
   setNotice,
   toasts,
   shellActionsRef,
@@ -435,6 +437,15 @@ export const WorkspaceView = memo(function WorkspaceView({
     sendAside: client.sendAside,
     getAsideAnchorMessageId: (asideId) =>
       client.getState().asides.find((a) => a.id === asideId)?.aside?.anchorMessageId,
+    findAsideIdByAnchor: (parentWorkspaceId, anchorMessageId) =>
+      client
+        .getState()
+        .asides.find(
+          (a) =>
+            a.aside?.parentWorkspaceId === parentWorkspaceId &&
+            a.aside?.anchorMessageId === anchorMessageId,
+        )?.id,
+    hasAside: (asideId) => client.getState().asides.some((a) => a.id === asideId),
     cancelQueued: client.cancelQueued,
     showError: client.showError,
     setNotice: showNotice,
@@ -446,6 +457,34 @@ export const WorkspaceView = memo(function WorkspaceView({
     [draftStore],
   );
 
+  const activeWsRef = useRef(activeWs);
+  activeWsRef.current = activeWs;
+
+  // A workspace switch used to remount and reset every fold.
+  // oxlint-disable-next-line react/exhaustive-deps
+  const transcriptChoices = useMemo((): TranscriptChoices => new Map(), [activeWs?.id]);
+  const [asideExpandSignal, setAsideExpandSignal] = useState<{
+    asideId: string;
+    rev: number;
+  } | null>(null);
+  // Synchronously force-expand and unfold an aside (local collapse state
+  // only): write its choice keys and bump the signal so the memoized card
+  // re-renders and adopts the map values. Loading an unloaded aside is owned
+  // by the pending jump / the opened card, so this never duplicates it.
+  const forceExpandAside = useCallback(
+    (asideId: string) => {
+      const aside = client.getState().asides.find((a) => a.id === asideId);
+      const anchorMessageId = aside?.aside?.anchorMessageId;
+      if (!anchorMessageId) return;
+      transcriptChoices.set(`${anchorMessageId}/aside:${asideId}/collapsed`, false);
+      transcriptChoices.set(`${anchorMessageId}/aside:${asideId}/foldOpen`, true);
+      setAsideExpandSignal((prev) => ({ asideId, rev: (prev?.rev ?? 0) + 1 }));
+    },
+    [client, transcriptChoices],
+  );
+
+  const workspaceAsides = useWorkspaceAsides(activeWsId);
+
   const {
     activeLoaded,
     coldPage,
@@ -456,9 +495,11 @@ export const WorkspaceView = memo(function WorkspaceView({
     isFollowingTail,
     latestVisible,
     highlightMsgId,
+    highlightAsideMsgId,
     onStartingRow,
     onMessagesScrollTrack,
     startJump,
+    startAsideJump,
     jumpToMessageInActiveWs,
     jumpToLatest,
     saveReadingPosition,
@@ -475,6 +516,9 @@ export const WorkspaceView = memo(function WorkspaceView({
     hasError,
     loadMessages: client.loadMessages,
     setNotice: showNotice,
+    getAside: (asideId: string) => client.getState().asides.find((a) => a.id === asideId),
+    expandAside: forceExpandAside,
+    asides: workspaceAsides,
   });
 
   // Keep data-inactive-transcript-bytes accurate without subscribing WorkspaceView
@@ -485,17 +529,16 @@ export const WorkspaceView = memo(function WorkspaceView({
       const el = transcript.content.current;
       if (!el) return;
       el.dataset.inactiveTranscriptBytes = String(
-        inactiveTranscriptBytes(client.getState().workspaces, activeWsId),
+        inactiveTranscriptBytes(
+          [...client.getState().workspaces, ...client.getState().asides],
+          activeWsId,
+        ),
       );
     };
     sync();
     return client.subscribe(sync);
   }, [client, activeWsId, hasActiveWs, transcript.content]);
 
-  const activeWsRef = useRef(activeWs);
-  activeWsRef.current = activeWs;
-
-  const workspaceAsides = useWorkspaceAsides(activeWsId);
   const workspaceAsidesRef = useRef(workspaceAsides);
   workspaceAsidesRef.current = workspaceAsides;
   const asideByAnchor = useMemo(() => {
@@ -516,15 +559,20 @@ export const WorkspaceView = memo(function WorkspaceView({
   const scopedAsideIdRef = useRef(scopedAsideId);
   scopedAsideIdRef.current = scopedAsideId;
 
+  // Reconcile the composer aside scope against every new snapshot of the
+  // parent's asides: exit when a live aside disappears, adopt a live aside
+  // when a draft anchor gains one.
+  useEffect(() => {
+    draftStore.reconcileAsideScope();
+  }, [draftStore, workspaceAsides]);
+
   const handleOpenAside = useCallback(
     (msg: Message) => {
       const ws = activeWsRef.current;
       if (!ws) return;
       const existing = workspaceAsidesRef.current.find((a) => a.aside?.anchorMessageId === msg.id);
       if (existing) {
-        if (existing.aside?.collapsed) {
-          void client.setAsideCollapsed(existing.id, false);
-        }
+        forceExpandAside(existing.id);
         if (!existing.aside?.promoted) {
           draftStore.enterAsideScope(ws.id, existing.id, null);
         }
@@ -532,7 +580,7 @@ export const WorkspaceView = memo(function WorkspaceView({
       }
       draftStore.enterDraftAsideScope(ws.id, msg.id);
     },
-    [client, draftStore],
+    [draftStore, forceExpandAside],
   );
 
   const handleEnterAsideScope = useCallback(
@@ -596,23 +644,27 @@ export const WorkspaceView = memo(function WorkspaceView({
   );
 
   const jumpToAside = useCallback(
-    ({ workspaceId: refWsId, messageId, asideId }: AsideJumpTarget) => {
-      const state = client.getState();
-      const aside = state.asides.find((a) => a.id === asideId);
-      const targetWsId =
-        aside?.aside?.parentWorkspaceId ??
-        (refWsId && workspaceIds.has(refWsId) ? refWsId : activeWsRef.current?.id);
-      if (targetWsId && targetWsId !== activeWsRef.current?.id && workspaceIds.has(targetWsId)) {
-        selectWorkspace(targetWsId, null);
+    ({ asideId, asideMessageId }: AsideJumpTarget) => {
+      const aside = asideId ? client.getState().asides.find((a) => a.id === asideId) : undefined;
+      const rootWorkspaceId = aside?.aside?.parentWorkspaceId;
+      const anchorMessageId = aside?.aside?.anchorMessageId;
+      // No active-workspace fallback: a missing aside (or a missing root
+      // session) fails visibly instead of landing in the wrong room.
+      if (!aside || !rootWorkspaceId || !anchorMessageId || !workspaceIds.has(rootWorkspaceId)) {
+        showNotice("That aside is no longer available.");
+        return;
       }
-      if (targetWsId) {
-        startJump(targetWsId, messageId, true);
-      } else {
-        jumpToMessageInActiveWs(messageId);
+      if (rootWorkspaceId !== activeWsRef.current?.id) {
+        selectWorkspace(rootWorkspaceId, null);
       }
-      void client.setAsideCollapsed(asideId, false);
+      startAsideJump({
+        rootWorkspaceId,
+        messageId: anchorMessageId,
+        asideId: aside.id,
+        ...(asideMessageId && { asideMessageId }),
+      });
     },
-    [client, workspaceIds, selectWorkspace, startJump, jumpToMessageInActiveWs],
+    [client, workspaceIds, selectWorkspace, startAsideJump, showNotice],
   );
 
   const traceWorkspaceId = activeWs ? (activeWsId ?? undefined) : undefined;
@@ -709,8 +761,7 @@ export const WorkspaceView = memo(function WorkspaceView({
       onRemoveAgent: client.removeAgent,
       // Through the chat, so the switch shows where it happened.
       onSetModel: (id, agentId, model) => void client.sendMessage(id, `/model ${model}`, agentId),
-      onSetEffort: (id, agentId, effort) =>
-        void client.sendMessage(id, `/effort ${effort}`, agentId),
+      onSetEffort: client.setEffort,
       onStopTask: client.cancelSubagent,
       onCancelWake: client.cancelWakeup,
       onStopAll: client.abort,
@@ -749,10 +800,6 @@ export const WorkspaceView = memo(function WorkspaceView({
     () => new Set(transcriptMessages.map((msg) => msg.replyTo)),
     [transcriptMessages],
   );
-  const choiceWorkspaceId = activeWs?.id;
-  // A workspace switch used to remount and reset every fold.
-  // oxlint-disable-next-line react/exhaustive-deps
-  const transcriptChoices = useMemo((): TranscriptChoices => new Map(), [choiceWorkspaceId]);
   const jumpToWorkspaceMessage = useCallback(
     (wsId: string, msgId: string) => {
       const changed = selectWorkspace(wsId, null);
@@ -946,7 +993,7 @@ export const WorkspaceView = memo(function WorkspaceView({
                 className="messages-content"
                 ref={transcript.content}
                 data-inactive-transcript-bytes={inactiveTranscriptBytes(
-                  client.getState().workspaces,
+                  [...client.getState().workspaces, ...client.getState().asides],
                   activeWsId,
                 )}
                 data-loaded-messages={
@@ -1089,6 +1136,13 @@ export const WorkspaceView = memo(function WorkspaceView({
                                         <AsideCard
                                           aside={anchoredAside}
                                           isScoped={scopedAsideId === anchoredAside.id}
+                                          projectSealed={projectSealed}
+                                          highlightAsideMessageId={highlightAsideMsgId}
+                                          expandSignalRev={
+                                            asideExpandSignal?.asideId === anchoredAside.id
+                                              ? asideExpandSignal.rev
+                                              : 0
+                                          }
                                           onEnterScope={handleEnterAsideScope}
                                           onExitScope={draftStore.exitAsideScope}
                                           onQuoteSingle={handleQuoteAsideSingle}
@@ -1122,6 +1176,8 @@ export const WorkspaceView = memo(function WorkspaceView({
               showJumpToLatest={showJumpToLatest}
               onJumpToLatest={jumpToLatest}
               onJumpToMessage={jumpToMessageInActiveWs}
+              onJumpToAside={jumpToAside}
+              onCreateWorkspace={onCreateWorkspace}
               onOpenSchedule={openScheduleDialog}
               dismissSuggestionsRef={dismissSuggestionsRef}
               toasts={toasts}

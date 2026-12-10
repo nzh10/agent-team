@@ -16,13 +16,13 @@ import type { HistoryResidency } from "../workspace/history-residency";
 import type { ScheduleStore } from "../workspace/schedule-store";
 import { wireMessage } from "../workspace/summary";
 import type { Message, MessageQuote } from "../workspace/types";
-import type { Workspace } from "../workspace/workspace";
 import type { AsideHub } from "./aside-hub";
 import { DEPLOY_RETRY } from "./deploy-control";
 import type { ModelCatalog } from "./model-discovery";
 import type { ServerQuotaService } from "./quota-service";
 import type { TranscriptWire } from "./transcript-wire";
 import type { WorkspaceHub } from "./workspace-hub";
+import type { WorkspaceRegistry } from "./workspace-registry";
 import type { WsClientHub } from "./ws-hub";
 
 const execFileAsync = promisify(execFile);
@@ -56,7 +56,6 @@ const SEALED_BLOCKED_WS_TYPES = new Set([
   "cancel_wakeup",
   "aside_send",
   "aside_invite",
-  "aside_set_collapsed",
   "aside_promote",
 ]);
 
@@ -113,8 +112,7 @@ export async function fetchRemoteImages(
 
 export interface WsRouterDeps {
   uploadsDir: string;
-  workspaces: ReadonlyMap<string, Workspace>;
-  asides?: ReadonlyMap<string, Workspace>;
+  registry: WorkspaceRegistry;
   asideHub?: AsideHub;
   wsHub: WsClientHub;
   workspaceHub: WorkspaceHub;
@@ -141,6 +139,7 @@ export class WsMessageRouter {
 
   handleMessage(ws: WebSocket, msg: Record<string, unknown>): void {
     const {
+      registry,
       wsHub,
       workspaceHub,
       transcript,
@@ -151,21 +150,19 @@ export class WsMessageRouter {
       quotaService,
     } = this.deps;
     const workspaceId = msg.workspaceId as string;
-    const workspace = this.deps.workspaces.get(workspaceId);
-    const aside = this.deps.asides?.get(workspaceId);
+    const workspace = registry.root(workspaceId);
+    const aside = registry.aside(workspaceId);
     const anyWorkspace = workspace ?? aside;
-    const asideTargetId = typeof msg.asideId === "string" ? msg.asideId : workspaceId;
-    const asideForSealed = aside ?? this.deps.asides?.get(asideTargetId);
-    const parentWorkspace =
-      typeof msg.parentWorkspaceId === "string"
-        ? this.deps.workspaces.get(msg.parentWorkspaceId)
-        : asideForSealed?.aside?.parentWorkspaceId
-          ? this.deps.workspaces.get(asideForSealed.aside.parentWorkspaceId)
-          : undefined;
-    const sealedSubject = workspace ?? parentWorkspace;
+    const sealedSubject =
+      registry.sealSubject(anyWorkspace) ??
+      (typeof msg.parentWorkspaceId === "string"
+        ? registry.sealSubject(msg.parentWorkspaceId)
+        : undefined) ??
+      (typeof msg.asideId === "string" ? registry.sealSubject(msg.asideId) : undefined);
     const asideResult = (payload: {
       ok: boolean;
       asideId?: string;
+      failedAgentIds?: string[];
       newAgentId?: string;
       newAgentName?: string;
       error?: string;
@@ -340,7 +337,7 @@ export class WsMessageRouter {
           typeof requestId !== "string"
         )
           return;
-        const result = workspace?.respondToUiDialog(agentId, processGeneration, requestId, {
+        const result = anyWorkspace?.respondToUiDialog(agentId, processGeneration, requestId, {
           requestId,
           answers: Array.isArray(msg.answers) ? msg.answers : undefined,
           value: typeof value === "string" ? value : undefined,
@@ -403,6 +400,58 @@ export class WsMessageRouter {
         return;
       }
 
+      case "set_effort": {
+        const agentId = msg.agentId;
+        const effort = msg.effort;
+        const fail = (message: string) => {
+          if (typeof msg.requestId === "string") {
+            wsHub.sendJson(ws, {
+              type: "set_effort_result",
+              workspaceId,
+              agentId: typeof agentId === "string" ? agentId : undefined,
+              effort: typeof effort === "string" ? effort : undefined,
+              requestId: msg.requestId,
+              ok: false,
+              error: message,
+            });
+          } else {
+            wsHub.sendError(ws, message);
+          }
+        };
+        if (!anyWorkspace) return fail("Workspace not found");
+        if (typeof agentId !== "string" || typeof effort !== "string" || !effort.trim()) {
+          return fail("Invalid set_effort payload");
+        }
+        if (sealedSubject && workspaceHub.isProjectSealed(sealedSubject)) {
+          return fail("Project is sealed");
+        }
+        if (anyWorkspace.isArchived) return fail("Workspace is archived");
+        if (anyWorkspace.aside?.promoted) {
+          return fail("Aside is frozen after handoff promotion");
+        }
+        try {
+          anyWorkspace.setAgentEffort(agentId, effort);
+        } catch (e) {
+          return fail(errorMessage(e));
+        }
+        residency.flush(anyWorkspace.id);
+        wsHub.broadcastUI({
+          type: "workspace_updated",
+          workspace: workspaceHub.listInfo(anyWorkspace),
+        });
+        if (typeof msg.requestId === "string") {
+          wsHub.sendJson(ws, {
+            type: "set_effort_result",
+            workspaceId: anyWorkspace.id,
+            agentId,
+            effort: anyWorkspace.agents.get(agentId)?.session.getState().config.effort ?? effort,
+            requestId: msg.requestId,
+            ok: true,
+          });
+        }
+        return;
+      }
+
       case "remove_agent": {
         const workspaceId = msg.workspaceId as string;
         const agentId = msg.agentId as string;
@@ -411,6 +460,15 @@ export class WsMessageRouter {
           schedules.invalidate(workspaceId, workspace.agents.size === 1 ? undefined : agentId);
         const dropped = workspace.removeAgent(agentId);
         if (!dropped) return;
+        for (const child of registry.childrenOf(workspace.id)) {
+          if (child.aside?.promoted?.agentId !== agentId) continue;
+          child.aside.promoted = undefined;
+          residency.flush(child.id);
+          wsHub.broadcastUI({
+            type: "workspace_updated",
+            workspace: workspaceHub.listInfo(child),
+          });
+        }
         residency.flush(workspaceId);
         for (const messageId of dropped)
           wsHub.broadcastMessageRemoved(workspaceId, messageId, workspace.hasQueuedInput);
@@ -472,7 +530,7 @@ export class WsMessageRouter {
         if (!workspace || workspace.isArchived) return;
         if (workspace.projectLink?.role === "lead")
           return wsHub.broadcastError("A lead goes with its project: archive the project");
-        if (!workspace.isIdle) return wsHub.broadcastError("Workspace is still busy");
+        if (!registry.familyIdle(workspace)) return wsHub.broadcastError("Workspace is still busy");
         return workspaceHub.archive(workspace);
 
       case "unarchive_workspace": {
@@ -491,7 +549,7 @@ export class WsMessageRouter {
         // every one (no projectId). A project goes with its lead: only an
         // explicit delete does that.
         const scope = msg.projectId as string | null | undefined;
-        for (const w of [...this.deps.workspaces.values()]) {
+        for (const w of [...registry.roots()]) {
           if (!w.isArchived) continue;
           const link = w.projectLink && projects.get(w.projectLink.projectId) && w.projectLink;
           if (scope === null && link) continue;
@@ -551,7 +609,24 @@ export class WsMessageRouter {
         if (cancelled) {
           residency.flush(anyWorkspace.id);
           wsHub.broadcastMessageRemoved(anyWorkspace.id, messageId, anyWorkspace.hasQueuedInput);
-          if (!anyWorkspace.aside) workspaceHub.flushPendingLeadTools(anyWorkspace);
+          if (anyWorkspace.aside) {
+            wsHub.broadcastUI({
+              type: "workspace_updated",
+              workspace: workspaceHub.listInfo(anyWorkspace),
+            });
+          } else {
+            workspaceHub.flushPendingLeadTools(anyWorkspace);
+            // Removing the queued row can restore the agent's forkable
+            // reply; connected browsers must regain it without a fresh
+            // snapshot, exactly as agent idle would have told them.
+            const affected = queued?.queuedFor
+              ? anyWorkspace.agents.get(queued.queuedFor)
+              : undefined;
+            const targets = affected ? [affected] : [...anyWorkspace.agents.values()];
+            for (const entry of targets) {
+              wsHub.broadcastAgentUpdated(anyWorkspace.id, anyWorkspace.agentInfo(entry));
+            }
+          }
         }
         return reply(
           cancelled,
@@ -570,11 +645,11 @@ export class WsMessageRouter {
       }
 
       case "cancel_subagent": {
-        if (!workspace) return wsHub.sendError(ws, "Workspace not found");
+        if (!anyWorkspace) return wsHub.sendError(ws, "Workspace not found");
         const failed = (e: unknown) => wsHub.sendError(ws, errorMessage(e));
         try {
           void this.deps
-            .track(workspace.cancelSubagent(msg.agentId as string, msg.taskId as string))
+            .track(anyWorkspace.cancelSubagent(msg.agentId as string, msg.taskId as string))
             .catch(failed);
         } catch (e) {
           failed(e);
@@ -606,10 +681,19 @@ export class WsMessageRouter {
         const advisors = Array.isArray(msg.advisors)
           ? (msg.advisors as AsideAdvisorSpec[])
           : undefined;
+        if (
+          advisors?.some(
+            (s) =>
+              s?.contextMode !== undefined && s.contextMode !== "fresh" && s.contextMode !== "fork",
+          )
+        ) {
+          return asideResult({ ok: false, error: "Invalid aside contextMode" });
+        }
         const targetAgentIds = Array.isArray(msg.targetAgentIds)
           ? msg.targetAgentIds.filter((v): v is string => typeof v === "string")
           : undefined;
-        return void this.deps.track(
+        const retryTargetsOnly = msg.retryTargetsOnly === true;
+        const run = () =>
           hub
             .sendAside({
               parentWorkspaceId,
@@ -617,10 +701,31 @@ export class WsMessageRouter {
               content,
               advisors,
               targetAgentIds,
+              ...(retryTargetsOnly ? { retryTargetsOnly: true } : undefined),
             })
-            .then(({ aside: targetAside }) => asideResult({ ok: true, asideId: targetAside.id }))
-            .catch((e: unknown) => asideResult({ ok: false, error: errorMessage(e) })),
-        );
+            .then((res) => {
+              if (res.failedTargets?.length) {
+                const failedNames = res.failedTargets
+                  .map((t) => res.aside.agents.get(t.agentId)?.info.name ?? t.agentId)
+                  .join(", ");
+                return asideResult({
+                  ok: false,
+                  asideId: res.aside.id,
+                  failedAgentIds: res.failedAgentIds,
+                  error: `Failed to deliver to ${failedNames}: ${res.failedTargets[0].error}`,
+                });
+              }
+              return asideResult({ ok: true, asideId: res.aside.id });
+            })
+            .catch((e: unknown) => asideResult({ ok: false, error: errorMessage(e) }));
+        const key = `aside:${parentWorkspaceId}:${anchorMessageId}`;
+        const prev = this.sendOrder.get(key);
+        const next = prev ? prev.then(run) : run();
+        this.sendOrder.set(key, next);
+        void next.finally(() => {
+          if (this.sendOrder.get(key) === next) this.sendOrder.delete(key);
+        });
+        return void this.deps.track(next);
       }
 
       case "aside_invite": {
@@ -637,7 +742,10 @@ export class WsMessageRouter {
           !targetAsideId ||
           !advisor ||
           typeof advisor.name !== "string" ||
-          typeof advisor.model !== "string"
+          typeof advisor.model !== "string" ||
+          (advisor.contextMode !== undefined &&
+            advisor.contextMode !== "fresh" &&
+            advisor.contextMode !== "fork")
         ) {
           return asideResult({ ok: false, error: "Invalid aside_invite payload" });
         }
@@ -654,23 +762,6 @@ export class WsMessageRouter {
             )
             .catch((e: unknown) => asideResult({ ok: false, error: errorMessage(e) })),
         );
-      }
-
-      case "aside_set_collapsed": {
-        const hub = this.deps.asideHub;
-        if (!hub) return asideResult({ ok: false, error: "Aside hub unavailable" });
-        const targetAsideId =
-          typeof msg.asideId === "string"
-            ? msg.asideId
-            : typeof msg.workspaceId === "string"
-              ? msg.workspaceId
-              : "";
-        if (!targetAsideId) {
-          return asideResult({ ok: false, error: "Invalid aside_set_collapsed payload" });
-        }
-        const updated = hub.setCollapsed(targetAsideId, Boolean(msg.collapsed));
-        if (!updated) return asideResult({ ok: false, error: "Aside not found" });
-        return asideResult({ ok: true, asideId: updated.id });
       }
 
       case "aside_promote": {

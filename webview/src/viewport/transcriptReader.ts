@@ -1,5 +1,5 @@
 import type { KeyboardEvent, RefObject } from "react";
-import type { Message, Workspace } from "../domain/client";
+import type { AsideJumpTarget, Message, Workspace } from "../domain/client";
 import { isLatestMessageVisible } from "./jumpLatest";
 import {
   classifyResizeAction,
@@ -20,7 +20,21 @@ const JUMP_MAX_PAGES = 10;
 const NO_MESSAGES: Message[] = [];
 
 type ColdPage = { id: string; epoch: number; pending: boolean };
-type PendingJump = { wsId: string; msgId: string; pages: number; fromSearch: boolean };
+type PendingJump = {
+  wsId: string;
+  // Anchor (parent) message: the window anchor and fallback landing row.
+  msgId: string;
+  asideId?: string;
+  asideMessageId?: string;
+  pages: number;
+  asidePages: number;
+  asideWaits: number;
+  asideLoadEpoch?: number;
+  // Root workspace id the aside was last expanded for; a workspace switch
+  // discards the local fold choices, so expansion must repeat after it.
+  expandedFor?: string;
+  fromSearch: boolean;
+};
 type TailSlack = ReturnType<typeof attachTranscriptTailSlack>;
 
 export interface TranscriptReadingContext {
@@ -33,6 +47,11 @@ export interface TranscriptReadingContext {
   hasError: boolean;
   loadMessages: (wsId: string, before?: number, pageSize?: number) => boolean;
   setNotice: (notice: string) => void;
+  // Aside targets live outside the root transcript: the shell owns their
+  // local fold choices and the aside records, the reader owns the seek.
+  getAside?: (asideId: string) => Workspace | undefined;
+  expandAside?: (asideId: string) => void;
+  asides?: readonly Workspace[];
 }
 
 // Arbitrates per-workspace reading anchors, tail-following, history paging,
@@ -46,6 +65,7 @@ export class TranscriptReader {
     following: true,
     latestVisible: true,
     highlightMsgId: null as string | null,
+    highlightAsideMsgId: null as string | null,
     coldPage: null as ColdPage | null,
     pendingJump: null as PendingJump | null,
     windowRev: 0,
@@ -204,6 +224,7 @@ export class TranscriptReader {
     if (prev.id !== activeWsId) {
       clearTimeout(this.highlightTimer);
       patch.highlightMsgId = null;
+      patch.highlightAsideMsgId = null;
     }
     const needFresh =
       ready && (prev.id !== activeWsId || prev.epoch !== connectionEpoch || !prev.ready);
@@ -405,42 +426,133 @@ export class TranscriptReader {
     this.syncLatest();
   }
 
+  private asideById(asideId: string): Workspace | undefined {
+    return this.ctx.getAside?.(asideId) ?? this.ctx.asides?.find((a) => a.id === asideId);
+  }
+
+  // Land on `el` (a root message row, or an aside turn inside the anchor
+  // row). The window keeps the anchor row mounted either way, so an aside
+  // landing restores through the anchor message alignment, not the turn's.
+  private settleJump(
+    el: HTMLElement,
+    opts: {
+      focus: boolean;
+      anchorEl?: HTMLElement;
+      highlightMsgId: string | null;
+      highlightAsideMsgId: string | null;
+    },
+  ) {
+    const ws = this.ctx.activeWs;
+    const scroller = this.messagesContainerRef.current;
+    if (!ws || !scroller?.contains(el)) return;
+    this.tailSlack?.finishMotions();
+    this.tailSlack?.clear();
+    const before = scroller.scrollTop;
+    if (opts.focus) el.focus({ preventScroll: true });
+    el.scrollIntoView({ behavior: "instant", block: "center" });
+    const after = scroller.scrollTop;
+    this.lastTop = after;
+    const anchorEl = opts.anchorEl ?? el;
+    // Keep the target and its measured alignment when the next window replaces the jump window.
+    this.win.moveTo(ws.id, {
+      following: false,
+      id: anchorEl.id,
+      offset: anchorEl.getBoundingClientRect().top - scroller.getBoundingClientRect().top,
+      top: after,
+    });
+    this.savePosition(false);
+    if (after !== before) this.echoTop = after;
+    this.setState({
+      pendingJump: null,
+      highlightMsgId: opts.highlightMsgId,
+      highlightAsideMsgId: opts.highlightAsideMsgId,
+      following: false,
+      latestVisible: this.latestVisibleNow(),
+    });
+    this.highlightTimer = setTimeout(
+      () => this.setState({ highlightMsgId: null, highlightAsideMsgId: null }),
+      2000,
+    );
+  }
+
   private resolvePendingJump() {
     const jump = this.state.pendingJump;
     if (!jump) return;
     if (this.ctx.activeWsId !== jump.wsId) return this.setState({ pendingJump: null });
     const ws = this.ctx.activeWs;
     if (!ws?.messagesLoaded) return;
+    // Aside landing first: only the mounted, expanded turn settles. A turn
+    // that exists in loaded messages but is not mounted yet keeps waiting
+    // (bounded) while the anchor row mounts; a turn absent from loaded
+    // messages pages the aside's own history before any anchor fallback.
+    if (jump.asideId && jump.asideMessageId) {
+      const scroller = this.messagesContainerRef.current;
+      const el = document.getElementById(`aside-msg:${jump.asideMessageId}`);
+      const expandedForRoot = jump.expandedFor === jump.wsId;
+      if (el && scroller?.contains(el) && expandedForRoot) {
+        const anchorEl = document.getElementById(`msg-${jump.msgId}`) ?? undefined;
+        return this.settleJump(el, {
+          focus: true,
+          anchorEl,
+          highlightMsgId: null,
+          highlightAsideMsgId: jump.asideMessageId,
+        });
+      }
+      const aside = this.asideById(jump.asideId);
+      if (!aside) {
+        // Fall through to the anchor landing below.
+      } else if (!expandedForRoot) {
+        this.ctx.expandAside?.(jump.asideId);
+        this.setState({ pendingJump: { ...jump, expandedFor: jump.wsId } });
+        return;
+      } else if (!aside.messagesLoaded) {
+        if (!this.ctx.connected || !this.ctx.snapshotReady) return;
+        if (jump.asideLoadEpoch !== this.ctx.connectionEpoch && this.ctx.loadMessages(aside.id)) {
+          this.setState({
+            pendingJump: { ...jump, asideLoadEpoch: this.ctx.connectionEpoch },
+          });
+        }
+        return;
+      } else if (aside.loadingOlder) {
+        return;
+      } else if (aside.messages.some((m) => m.id === jump.asideMessageId)) {
+        if (jump.asideWaits < 3 && this.win.geometry.indexById.has(`msg-${jump.msgId}`)) {
+          this.setState({ pendingJump: { ...jump, asideWaits: jump.asideWaits + 1 } });
+          return;
+        }
+        if (!this.win.geometry.indexById.has(`msg-${jump.msgId}`)) return this.pageRootJump(jump);
+        // Loaded but never mounted: fall through to the anchor landing.
+      } else if (aside.hasMore && aside.messages[0] && jump.asidePages < JUMP_MAX_PAGES) {
+        if (!this.ctx.connected || !this.ctx.snapshotReady) return;
+        if (this.ctx.loadMessages(aside.id, aside.messages[0].timestamp, JUMP_PAGE)) {
+          this.setState({ pendingJump: { ...jump, asidePages: jump.asidePages + 1 } });
+        }
+        return;
+      } else if (aside.hasMore && jump.asidePages >= JUMP_MAX_PAGES) {
+        // The reply exists beyond the bounded lookup: say so instead of
+        // silently highlighting the parent anchor as if the jump landed.
+        this.ctx.setNotice("That aside reply is older than the jump lookup limit.");
+        return this.setState({ pendingJump: null });
+      }
+      // Exhausted aside history: fall through to the anchor landing below.
+    }
     const targetId = `msg-${jump.msgId}`;
     if (this.win.geometry.indexById.has(targetId)) {
       const target = document.getElementById(targetId);
       const scroller = this.messagesContainerRef.current;
       if (!target || !scroller?.contains(target)) return;
-      this.tailSlack?.finishMotions();
-      this.tailSlack?.clear();
-      const before = scroller.scrollTop;
-      if (!jump.fromSearch) target.focus({ preventScroll: true });
-      target.scrollIntoView({ behavior: "instant", block: "center" });
-      const after = scroller.scrollTop;
-      this.lastTop = after;
-      // Keep the target and its measured alignment when the next window replaces the jump window.
-      this.win.moveTo(ws.id, {
-        following: false,
-        id: target.id,
-        offset: target.getBoundingClientRect().top - scroller.getBoundingClientRect().top,
-        top: after,
-      });
-      this.savePosition(false);
-      if (after !== before) this.echoTop = after;
-      this.setState({
-        pendingJump: null,
+      return this.settleJump(target, {
+        focus: !jump.fromSearch,
         highlightMsgId: jump.msgId,
-        following: false,
-        latestVisible: this.latestVisibleNow(),
+        highlightAsideMsgId: null,
       });
-      this.highlightTimer = setTimeout(() => this.setState({ highlightMsgId: null }), 2000);
-      return;
     }
+    return this.pageRootJump(jump);
+  }
+
+  private pageRootJump(jump: PendingJump) {
+    const ws = this.ctx.activeWs;
+    if (!ws?.messagesLoaded) return;
     if (!this.ctx.connected || !this.ctx.snapshotReady || ws.loadingOlder) return;
     const oldest = ws.messages[0];
     if (ws.hasMore && oldest && jump.pages < JUMP_MAX_PAGES) {
@@ -503,15 +615,47 @@ export class TranscriptReader {
     this.syncLatest();
   };
 
-  startJump = (wsId: string, msgId: string, fromSearch: boolean) => {
+  startJump = (
+    wsId: string,
+    msgId: string,
+    fromSearch: boolean,
+    aside?: { asideId?: string; asideMessageId?: string },
+  ) => {
     const el = this.messagesContainerRef.current;
     this.tailSlack?.finishMotions();
     if (el && wsId === this.sessionId && this.tailSlack?.active) {
       this.tailSlack.clear();
       this.commitScroll(el, null, true);
     }
+    // Synchronously expand/unfold the target aside (and load it when
+    // unloaded) before the pending jump's first layout pass. When the
+    // root switch has not committed yet this writes the old workspace's
+    // choices; `expandedFor` records the workspace active at expansion,
+    // so a mismatch with the root makes the first pass there re-expand.
+    if (aside?.asideId) this.ctx.expandAside?.(aside.asideId);
     clearTimeout(this.highlightTimer);
-    this.setState({ highlightMsgId: null, pendingJump: { wsId, msgId, pages: 0, fromSearch } });
+    this.setState({
+      highlightMsgId: null,
+      highlightAsideMsgId: null,
+      pendingJump: {
+        wsId,
+        msgId,
+        asideId: aside?.asideId,
+        asideMessageId: aside?.asideMessageId,
+        pages: 0,
+        asidePages: 0,
+        asideWaits: 0,
+        expandedFor: aside?.asideId ? (this.ctx.activeWsId ?? undefined) : undefined,
+        fromSearch,
+      },
+    });
+  };
+
+  startAsideJump = (target: AsideJumpTarget) => {
+    this.startJump(target.rootWorkspaceId, target.messageId, true, {
+      asideId: target.asideId,
+      asideMessageId: target.asideMessageId,
+    });
   };
 
   jumpToMessageInActiveWs = (msgId: string) => {
@@ -532,6 +676,7 @@ export class TranscriptReader {
     this.setState({
       pendingJump: null,
       highlightMsgId: null,
+      highlightAsideMsgId: null,
       following: true,
       latestVisible: true,
     });

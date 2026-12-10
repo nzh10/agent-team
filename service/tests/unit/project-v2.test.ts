@@ -622,7 +622,7 @@ export default (pi) => {
         await server.listening;
         expect(send).not.toHaveBeenCalled();
         send.mockRestore();
-        const recovered = server["workspaces"].get(staged.lead.id)!;
+        const recovered = server["registry"].root(staged.lead.id)!;
         const pi = recovered.resolveAgent()!.session as PiSession;
         expect(pi.sessionId).toBe(sessionBefore.sessionId);
         expect(f.firstReport().leadDelivery.state).toBe(

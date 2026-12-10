@@ -812,7 +812,7 @@ it("publishes and persists an interrupted stream before continuing on a fresh pr
   saveIndex(base, [state.id]);
   closeHistory(base);
   await using live = await startSeededServer(base);
-  const ws = live.server["workspaces"].get(state.id)!;
+  const ws = live.server["registry"].root(state.id)!;
   live.send({ type: "open_workspace", workspaceId: ws.id });
   await live.next("workspace_messages");
   await ws.sendMessage("A");

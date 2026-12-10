@@ -239,7 +239,9 @@ export class ProjectManager {
   setArchived(id: string, archived: boolean): void {
     const project = this.requireActive(id);
     const live = this.members(id).filter((w) => !w.isArchived);
-    const busy = live.filter((w) => !w.isIdle);
+    const busy = live.filter(
+      (w) => !(this.host.isFamilyIdle ? this.host.isFamilyIdle(w) : w.isIdle),
+    );
     if (archived && busy.length) {
       throw new Error(`Still busy: ${busy.map((w) => `"${w.name}"`).join(", ")}; stop them first`);
     }
@@ -354,6 +356,7 @@ export class ProjectManager {
       for (const w of members) {
         this.host.cancelWorkspaceTimers?.(w);
         this.host.loadWorkspace(w);
+        await this.host.sealWorkspaceChildren?.(w);
         if (w.projectLink?.role === "lead") this.recovery.stop(w);
       }
       await Promise.all(members.map((w) => w.seal()));

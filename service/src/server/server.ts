@@ -36,6 +36,7 @@ import { RateLimitRetryScheduler } from "./retry-scheduler";
 import { SystemMonitor } from "./system";
 import { TranscriptWire } from "./transcript-wire";
 import { WorkspaceHub } from "./workspace-hub";
+import { WorkspaceRegistry } from "./workspace-registry";
 import { WsClientHub } from "./ws-hub";
 import { WsMessageRouter, fetchRemoteImages, type RemoteImage } from "./ws-router";
 
@@ -44,8 +45,7 @@ export class Server {
   // The port it listens on, once it does: the one the system chose for 0.
   readonly listening: Promise<number>;
   private wss: WebSocketServer;
-  private workspaces = new Map<string, Workspace>();
-  private asides = new Map<string, Workspace>();
+  private readonly registry = new WorkspaceRegistry();
   private config: AppConfig;
   private readonly telemetry: TelemetryStore;
   private baseDir: string;
@@ -112,7 +112,7 @@ export class Server {
     );
     this.schedules = new ScheduleStore(baseDir, {
       onWake: (id) => {
-        const workspace = this.workspaces.get(id);
+        const workspace = this.registry.root(id);
         if (!workspace || this.closing) return;
         this.wsHub.broadcastUI({
           type: "workspace_updated",
@@ -122,20 +122,21 @@ export class Server {
         if (this.restored) queueMicrotask(() => this.workspaceHub.wakeDueSchedules(workspace));
       },
     });
-    this.residency = new HistoryResidency(
-      baseDir,
-      this.workspaces,
-      (message) => this.wsHub.broadcastError(message),
-      this.asides,
+    this.residency = new HistoryResidency(baseDir, this.registry, (message) =>
+      this.wsHub.broadcastError(message),
     );
-    this.transcript = new TranscriptWire(baseDir, this.workspaces, this.residency, this.asides);
+    this.transcript = new TranscriptWire(baseDir, this.registry, this.residency);
     this.catalog = new ModelCatalog({
       sessionModels: () =>
-        [...this.workspaces.values()].flatMap((w) =>
-          this.isProjectSealed(w)
-            ? []
-            : [...w.agents.values()].flatMap(({ session }) => session.getAvailableModels?.() ?? []),
-        ),
+        this.registry
+          .all()
+          .flatMap((w) =>
+            this.isProjectSealed(w)
+              ? []
+              : [...w.agents.values()].flatMap(
+                  ({ session }) => session.getAvailableModels?.() ?? [],
+                ),
+          ),
       modelsChanged: (previous, current) => this.workspaceHub.modelsChanged(previous, current),
       codexQuotaChanged: (wasConfigured, notify) =>
         this.quotaService.onCodexQuotaChanged(wasConfigured, notify),
@@ -153,7 +154,7 @@ export class Server {
     this.hostRegistry = this.initHosts();
     this.auth = new Auth(() => this.config.auth);
     this.git = new GitScanner(
-      () => [...this.workspaces.values()].filter((w) => !w.isArchived),
+      () => [...this.registry.roots()].filter((w) => !w.isArchived),
       (w) =>
         this.wsHub.broadcastUI({
           type: "workspace_git_update",
@@ -163,7 +164,7 @@ export class Server {
         }),
     );
     this.retries = new RateLimitRetryScheduler({
-      workspace: (id) => this.workspaces.get(id) ?? this.asides.get(id),
+      workspace: (id) => this.registry.any(id),
       loadWorkspace: (w) => this.residency.load(w),
       schedulePersist: (wsId) => this.residency.schedule(wsId),
       takeStartSlot: (delay) => this.projects.takeStartSlot(delay),
@@ -174,8 +175,7 @@ export class Server {
     this.workspaceHub = new WorkspaceHub({
       baseDir,
       uploadsDir: this.uploadsDir,
-      workspaces: this.workspaces,
-      asides: this.asides,
+      registry: this.registry,
       asideHub: () => this.asideHub,
       config: () => this.config,
       startupPiAcp: this.startupPiAcp,
@@ -200,11 +200,10 @@ export class Server {
     this.asideHub = new AsideHub({
       baseDir,
       uploadsDir: this.uploadsDir,
-      workspaces: this.workspaces,
-      asides: this.asides,
+      registry: this.registry,
       config: () => this.config,
       piConfig: () => this.workspaceHub.piConfig(),
-      modelIds: () => this.catalog.models.map((m) => m.id),
+      models: () => this.catalog.models,
       hostRegistry: this.hostRegistry,
       residency: this.residency,
       wsHub: this.wsHub,
@@ -214,11 +213,12 @@ export class Server {
       listInfo: (w) => this.workspaceHub.listInfo(w),
       unarchiveWorkspace: (w) => this.workspaceHub.unarchiveWorkspace(w),
       onPromotedAgentAdded: (parent, agent) => this.workspaceHub.finishAgentAdded(parent, agent),
+      cancelRetries: (w) => this.retries.cancelWorkspace(w),
+      clearRuntimeCaches: (w) => this.workspaceHub.clearRuntimeCaches(w),
     });
     this.wsRouter = new WsMessageRouter({
       uploadsDir: this.uploadsDir,
-      workspaces: this.workspaces,
-      asides: this.asides,
+      registry: this.registry,
       asideHub: this.asideHub,
       wsHub: this.wsHub,
       workspaceHub: this.workspaceHub,
@@ -233,14 +233,13 @@ export class Server {
       fetchRemoteImages: (images) => this.fetchRemoteImages(images),
       restartServer: () => this.restartServer(),
     });
-    const allWorkspaces = () => [...this.workspaces.values(), ...(this.asides?.values() ?? [])];
     if (deployTarget)
       this.deploy = new DeployControl(
         deployTarget,
         () => ({
           ...this.projects.deployBlockers(),
           bootstrap: this.restored ? 0 : 1,
-          workspaces: allWorkspaces().filter((w) => w.deployBusy).length,
+          workspaces: this.registry.all().filter((w) => w.deployBusy).length,
           requests: this.pendingWork + this.wsRouter.pendingSendCount,
           backendCleanup: this.hostRegistry
             .getAll()
@@ -251,7 +250,7 @@ export class Server {
         }),
         async (signal) => {
           const results = await Promise.allSettled(
-            allWorkspaces().map((w) => w.retireIdleProcesses(signal)),
+            this.registry.all().map((w) => w.retireIdleProcesses(signal)),
           );
           if (results.some((result) => result.status === "rejected"))
             throw new Error("Backend retirement failed");
@@ -259,12 +258,13 @@ export class Server {
         () => {
           if (!this.dispatchAllowed) return;
           this.projects.resumeDispatch();
-          for (const w of allWorkspaces())
+          for (const w of this.registry.all())
             if (!w.isArchived) for (const id of w.agents.keys()) w.dequeueNext(id);
         },
         undefined,
         () =>
-          allWorkspaces()
+          this.registry
+            .all()
             .flatMap((w) => {
               const reason = w.deployBusyReason;
               if (!reason) return [];
@@ -283,12 +283,12 @@ export class Server {
       webDir,
       this.uploadsDir,
       baseDir,
-      (id) => this.workspaces.get(id)?.cwd,
-      (id) => this.workspaces.get(id)?.pr?.base,
+      (id) => this.registry.root(id)?.cwd,
+      (id) => this.registry.root(id)?.pr?.base,
       (id) => this.projects.paths(id),
       undefined,
       (id) => {
-        const project = this.workspaces.get(id)?.projectLink?.projectId;
+        const project = this.registry.root(id)?.projectLink?.projectId;
         return project && this.projects.paths(project)?.notesDir;
       },
       () =>
@@ -319,7 +319,7 @@ export class Server {
     });
     void this.restoring.then(
       () => {
-        for (const w of this.workspaces.values()) this.workspaceHub.wakeDueSchedules(w);
+        for (const w of this.registry.roots()) this.workspaceHub.wakeDueSchedules(w);
       },
       () => {},
     );
@@ -486,7 +486,7 @@ export class Server {
       const quotaDetailsChanged =
         this.config.projects.quota_details_in_context !== previousQuotaDetails;
       if (presetsChanged || languageChanged || scheduleAccessChanged || quotaDetailsChanged) {
-        for (const workspace of this.workspaces.values()) {
+        for (const workspace of this.registry.roots()) {
           if (workspace.projectLink?.role === "lead") this.workspaceHub.refreshLeadTools(workspace);
           else if (languageChanged || scheduleAccessChanged)
             this.workspaceHub.applyPanelTools(workspace);
@@ -505,7 +505,7 @@ export class Server {
         });
       }
       const piConfig = this.workspaceHub.piConfig();
-      for (const workspace of [...this.workspaces.values(), ...(this.asides?.values() ?? [])]) {
+      for (const workspace of this.registry.all()) {
         for (const agent of workspace.agents.values()) agent.session.setPiConfig?.(piConfig);
       }
       if (this.dispatchAllowed) void this.track(this.refreshPiCatalog());
@@ -546,17 +546,25 @@ export class Server {
         this.workspaceHub.makeCallbacks(wsState.id),
         { dataDir: this.baseDir, uploadsDir: this.uploadsDir },
       );
-      if (workspace.aside) {
-        this.asides.set(workspace.id, workspace);
-      } else {
-        this.workspaces.set(workspace.id, workspace);
-      }
+      this.registry.add(workspace);
       // Turns the stop cut short are written (and searchable) right away.
       if (workspace.hasChanges()) this.residency.flush(workspace.id);
       if (!workspace.aside) this.workspaceHub.applyPanelTools(workspace);
     }
+    const orphans = [...this.registry.asides()].filter(
+      (w) => !this.registry.hasRoot(w.aside!.parentWorkspaceId),
+    );
+    for (const orphan of orphans) {
+      this.registry.delete(orphan.id);
+      this.residency.removeState(orphan.id);
+      void orphan.dispose();
+      console.log(
+        `[aside] removed orphan ${orphan.id} (missing parent ${orphan.aside!.parentWorkspaceId})`,
+      );
+    }
+    if (orphans.length) this.residency.saveIndex();
     this.workspaceStateLoaded = true;
-    for (const w of this.workspaces.values()) if (w.isArchived) this.schedules.invalidate(w.id);
+    for (const w of this.registry.roots()) if (w.isArchived) this.schedules.invalidate(w.id);
     this.residency.settleOnRestore((workspace) => {
       workspace.settleStartingOnRestore();
       workspace.settlePlainDispatchingOnRestore();
@@ -586,11 +594,8 @@ export class Server {
     // Messages still queued when the server went down, and retries of turns
     // a rate limit paused; spaced out so a restart does not start many CLI
     // sessions at once.
-    for (const workspace of [...this.workspaces.values(), ...(this.asides?.values() ?? [])]) {
-      const parent = workspace.aside
-        ? this.workspaces.get(workspace.aside.parentWorkspaceId)
-        : workspace;
-      if (workspace.isArchived || (parent && this.isProjectSealed(parent))) continue;
+    for (const workspace of this.registry.all()) {
+      if (workspace.isArchived || this.isProjectSealed(workspace)) continue;
       for (const [agentId] of workspace.agents) {
         if (workspace.isRetryPending(agentId)) {
           this.retries.scheduleRetry(
@@ -609,11 +614,11 @@ export class Server {
     this.projects.archiveShelved();
     this.projects.recheckWorkers();
     this.recoveryReady = true;
-    for (const w of this.workspaces.values()) {
+    for (const w of this.registry.roots()) {
       this.projects.recovery.restore(w);
     }
-    const archived = [...this.workspaces.values()].filter((w) => w.isArchived).length;
-    console.log(`Restored ${this.workspaces.size} workspace(s), ${archived} archived`);
+    const archived = [...this.registry.roots()].filter((w) => w.isArchived).length;
+    console.log(`Restored ${this.registry.rootCount} workspace(s), ${archived} archived`);
   }
 
   close(): Promise<void> {
@@ -638,7 +643,7 @@ export class Server {
     if (this.branchTimer) clearInterval(this.branchTimer);
     await this.git.pending; // git retains its Windows cwd until the scan process exits.
     if (this.archiveTimer) clearInterval(this.archiveTimer);
-    const allWorkspaces = [...this.workspaces.values(), ...(this.asides?.values() ?? [])];
+    const allWorkspaces = this.registry.all();
     for (const ws of allWorkspaces) {
       try {
         ws.abortAll("restart");

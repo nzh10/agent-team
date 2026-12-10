@@ -1,7 +1,17 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { START_SPACING_MS } from "../../src/project/manager";
 import { Server } from "../../src/server/server";
+import { WorkspaceRegistry } from "../../src/server/workspace-registry";
+import type { Workspace } from "../../src/workspace/workspace";
 import { failNetwork, setupProjects, useRecoveryClock } from "./projectHarness";
+
+// The real registry over the harness workspaces: partial registry fakes
+// drift from WorkspaceRegistry (as the old `workspaces` mock did).
+function registryOf(workspaces: ReadonlyMap<string, Workspace>): WorkspaceRegistry {
+  const registry = new WorkspaceRegistry();
+  for (const workspace of workspaces.values()) registry.add(workspace);
+  return registry;
+}
 
 async function waitingLead() {
   useRecoveryClock();
@@ -59,7 +69,7 @@ it("server close cancels recovery before waiting for deploy retirement", async (
     schedules: { close: vi.fn() },
     telemetry: { close: () => {} },
     wsHub: { stopHeartbeat: () => {}, terminateAll: () => {} },
-    workspaces,
+    registry: registryOf(workspaces),
     wss: socket,
   };
   host.dispatchAllowed = () => !server.closing;
@@ -119,7 +129,7 @@ it("does not arm an overdue restored wake until the server finishes inbox restor
     closing: false,
     recoveryReady: false,
     projects: manager,
-    workspaces,
+    registry: registryOf(workspaces),
     isProjectSealed: () => false,
   };
   host.recoveryReady = () => server.recoveryReady;

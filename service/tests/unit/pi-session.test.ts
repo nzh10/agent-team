@@ -12,6 +12,12 @@ import { ACP_PREPARE_STEP } from "../../src/session/acp/auth";
 import { Workspace, type WorkspaceCallbacks } from "../../src/workspace/workspace";
 import { closeHistory, loadAll, saveIndex, saveWorkspace } from "../../src/workspace/state";
 import { PiSession } from "../../src/session/pi";
+import {
+  createPiBranchedSession,
+  readSessionLeafId,
+  readSessionLeafIdCached,
+} from "../../src/session/pi-storage";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { SessionConfig, SessionState, StreamEvent } from "../../src/session/types";
 
 import { piFrame, piReply } from "../snap/pi-wire";
@@ -1117,4 +1123,208 @@ describe("PiSession interrupt recovery", () => {
       expect(h.done).toHaveBeenCalledTimes(3);
     },
   );
+});
+
+describe("aside fork Pi session anchoring", { tags: ["fast"] }, () => {
+  const U = { role: "user", content: [{ type: "text", text: "question" }] };
+  const A = { role: "assistant", content: [{ type: "text", text: "answer" }] };
+  const U1 = sessionMessage("u1", null, U);
+  const A1 = sessionMessage("a1", "u1", A);
+  const U2 = sessionMessage("u2", "c1", U);
+  const E = (type: string, id: string, parentId: string, extra: object = {}) => ({
+    type,
+    id,
+    parentId,
+    ...extra,
+  });
+  function branchedHarness(over: PiHarnessOverrides = {}) {
+    const dir = temp();
+    const file = path.join(dir, "branched.jsonl");
+    writeSession(file, "branched-session", dir, [U1, A1]);
+    const initial = { sessionId: "branched-session", sessionFile: file };
+    const config = { cwd: dir, effort: "high", initialSession: initial, ...over.config };
+    return { dir, file, h: harness({ ...over, config }) };
+  }
+  function repairHarnessEntry(file: string): string | null {
+    const lines = fs.readFileSync(file, "utf8").trim().split("\n");
+    let previousId: string | null = null;
+    const repaired = lines.map((line, index) => {
+      if (index === 0) return line;
+      const entry = JSON.parse(line) as Record<string, unknown>;
+      entry.id = typeof entry.id === "string" && entry.id ? entry.id : `harness-user-${index}`;
+      if (!(entry.parentId === null || (typeof entry.parentId === "string" && entry.parentId)))
+        entry.parentId = previousId;
+      previousId = String(entry.id);
+      return JSON.stringify(entry);
+    });
+    fs.writeFileSync(file, repaired.join("\n") + "\n");
+    return previousId;
+  }
+  const appendEntries = (h: SessionHarness, entries: object[]) => {
+    const body = entries.map((e) => JSON.stringify(e)).join("\n") + "\n";
+    fs.appendFileSync(h.clients[0].sessionFile, body);
+  };
+  async function settledTurn(append: (parentId: string | null) => object[], aborted = false) {
+    const h = harness({ state: confirmed });
+    await h.session.send("second question");
+    h.emit(piFrame("agent_start"));
+    h.emit(capturedUserEnd("second question"));
+    appendEntries(h, append(repairHarnessEntry(h.clients[0].sessionFile)));
+    h.emit(assistantEnd([{ type: "text", text: "answer" }]));
+    h.emit({ type: "agent_settled", ...(aborted ? { aborted: true } : {}) });
+    return h;
+  }
+  const lastResult = (h: SessionHarness) => h.done.mock.calls.at(-1)![0];
+  function branchTo(dir: string, file: string, id: string, leafId: string, out: string) {
+    return createPiBranchedSession({
+      source: { file, id },
+      cwd: dir,
+      leafId,
+      targetDir: path.join(dir, out),
+    });
+  }
+  it("resumes an initial branched session without spawning until first use, applying effort", async () => {
+    const { file, h } = branchedHarness();
+    expect(h.factory).not.toHaveBeenCalled();
+    const state = h.session.getState();
+    expect(state).toMatchObject({ sessionId: "branched-session", sessionFile: file });
+    await h.session.ensureStarted();
+    expect(h.factory.mock.calls[0][0].args).toContain(file);
+    expect(h.clients[0].wire).toContainEqual(
+      expect.objectContaining({ type: "set_thinking_level", level: "high" }),
+    );
+  });
+  it("attaches piForkAnchor to a clean result; interrupted or broken chain attaches none", async () => {
+    const clean = await settledTurn((p) => [sessionMessage("leaf-1", p, A)]);
+    expect(lastResult(clean).piForkAnchor).toEqual({
+      sessionId: "saved",
+      sessionFile: clean.clients[0].sessionFile,
+      leafId: "leaf-1",
+    });
+    const interrupted = await settledTurn((p) => [sessionMessage("leaf-1", p, A)], true);
+    const broken = await settledTurn(() => [E("message", "leaf-1", "ghost", { message: A })]);
+    for (const turned of [interrupted, broken])
+      expect(lastResult(turned).piForkAnchor).toBeUndefined();
+  });
+  it("publishes forkableMessageId on idle when terminal session stats fail", async () => {
+    const h = harness();
+    const idleEvents: Array<Record<string, unknown>> = [];
+    const { ws, agent } = workspaceWithPi(h, {
+      onAgentIdle: (w, a, f) =>
+        idleEvents.push({ workspaceId: w, agentId: a, forkableMessageId: f }),
+    });
+    await h.session.ensureStarted();
+    const rpc = h.clients[0].rpc;
+    const stats = vi.spyOn(rpc, "getSessionStats").mockRejectedValue(new Error("no stats"));
+    await ws.sendMessage("second question", agent.id);
+    h.emit(piFrame("agent_start"));
+    h.emit(capturedUserEnd("second question"));
+    appendEntries(h, [sessionMessage("leaf-1", repairHarnessEntry(h.clients[0].sessionFile), A)]);
+    h.emit(assistantEnd([{ type: "text", text: "answer" }]));
+    h.emit({ type: "agent_settled" });
+    expect(stats).toHaveBeenCalled();
+    const reply = ws.getMessages().at(-1)!;
+    expect(reply).toMatchObject({ kind: "agent", status: "done" });
+    expect(reply.piForkAnchor?.leafId).toBe("leaf-1");
+    expect(idleEvents.at(-1)).toMatchObject({
+      workspaceId: ws.id,
+      agentId: agent.id,
+      forkableMessageId: reply.id,
+    });
+    expect(ws.agentInfo(ws.agents.get(agent.id)!).forkableMessageId).toBe(reply.id);
+  });
+  async function awaitHeldFrame(h: SessionHarness, client: number, match: object, type: string) {
+    await vi.waitFor(() =>
+      expect(h.clients[client]?.wire).toContainEqual(expect.objectContaining(match)),
+    );
+    return h.clients[client].wire.find((f) => f.type === type)!;
+  }
+  it("aborts startup when Stop races catalog.apply and never installs the ready engine", async () => {
+    const { h } = branchedHarness({ holdCommand: "set_thinking_level" });
+    const boot = h.session.ensureStarted();
+    const bootRejection = expect(boot).rejects.toThrow("Pi startup identity mismatch");
+    const held = await awaitHeldFrame(h, 0, { type: "set_thinking_level" }, "set_thinking_level");
+    const shutdown = vi.spyOn(h.clients[0].rpc, "shutdown");
+    h.session.abort();
+    h.clients[0].respond(held);
+    await bootRejection;
+    expect(shutdown).toHaveBeenCalled();
+    expect((h.session as unknown as { engine?: unknown }).engine).toBeUndefined();
+  });
+  it("requireLatestLeaf rejects a leaf the session advanced past; unrequired branches it", () => {
+    const dir = temp();
+    const file = path.join(dir, "advanced.jsonl");
+    writeSession(file, "advanced-session", dir, [U1, A1, sessionMessage("u2", "a1", U)]);
+    const call = (required: boolean) => () =>
+      createPiBranchedSession({
+        source: { file, id: "advanced-session" },
+        cwd: dir,
+        leafId: "a1",
+        targetDir: path.join(dir, "required-out"),
+        requireLatestLeaf: required,
+      });
+    expect(call(true)).toThrow("Pi session has advanced past fork leaf a1");
+    expect(readSessionLeafId(call(false)(), dir)).toBe("a1");
+  });
+  it("compaction firstKeptEntryId must be itself or an ancestor on the chain", () => {
+    const dir = temp();
+    for (const firstKeptEntryId of ["a1", "c1"]) {
+      const file = path.join(dir, `${firstKeptEntryId}-compaction.jsonl`);
+      const sessionId = `${firstKeptEntryId}-session`;
+      const compaction = E("compaction", "c1", "a1", { firstKeptEntryId });
+      writeSession(file, sessionId, dir, [U1, A1, compaction, U2]);
+      const branched = branchTo(dir, file, sessionId, "u2", `${firstKeptEntryId}-out`);
+      expect(readSessionLeafId(branched, dir)).toBe("u2");
+    }
+    const file = path.join(dir, "dangling-compaction.jsonl");
+    const dangling = E("compaction", "c1", "a1", { firstKeptEntryId: "missing" });
+    writeSession(file, "dangling-session", dir, [U1, A1, dangling, U2]);
+    expect(readSessionLeafId({ file, id: "dangling-session" }, dir)).toBeNull();
+    expect(() => branchTo(dir, file, "dangling-session", "u2", "out")).toThrow("firstKeptEntryId");
+  });
+  it("branching accepts context_edit replacements and Pi builds the branched context", () => {
+    const cases: Array<[unknown, unknown]> = [
+      [null, [[{ type: "text", text: "question" }]]],
+      [
+        { content: "edited" },
+        [[{ type: "text", text: "question" }], [{ type: "text", text: "edited" }]],
+      ],
+    ];
+    const dir = temp();
+    for (const [replacement, expected] of cases) {
+      const file = path.join(dir, "context-edit.jsonl");
+      const edit = E("context_edit", "edit1", "a1", { targetId: "a1", replacement });
+      writeSession(file, "context-edit-session", dir, [U1, A1, edit]);
+      const branched = branchTo(dir, file, "context-edit-session", "edit1", "out");
+      expect(readSessionLeafId(branched, dir)).toBe("edit1");
+      const context = SessionManager.open(branched.file).buildSessionContext();
+      expect(context.messages.map((m) => ("content" in m ? m.content : undefined))).toEqual(
+        expected,
+      );
+    }
+  });
+  it("readSessionLeafIdCached reflects appends and replacement; missing fails closed", () => {
+    const dir = temp();
+    const file = path.join(dir, "cached-leaf.jsonl");
+    const native = { file, id: "cached-leaf-session" };
+    writeSession(file, native.id, dir, [U1, A1]);
+    expect(readSessionLeafIdCached(native, dir)).toBe("a1");
+    fs.appendFileSync(file, JSON.stringify(sessionMessage("u2", "a1", U)) + "\n");
+    expect(readSessionLeafIdCached(native, dir)).toBe("u2");
+    writeSession(file, native.id, dir, [U1]);
+    expect(readSessionLeafIdCached(native, dir)).toBe("u1");
+    const missing = { file: path.join(dir, "missing.jsonl"), id: native.id };
+    expect(readSessionLeafIdCached(missing, dir)).toBeNull();
+  });
+  it("emits config_applied only after a held setEffort RPC settles", async () => {
+    const h = harness({ holdCommand: "set_thinking_level" });
+    await h.session.ensureStarted();
+    const applied = vi.fn();
+    h.session.on("config_applied", applied);
+    h.session.setEffort("high");
+    const frame = await awaitHeldFrame(h, 0, { type: "set_thinking_level" }, "set_thinking_level");
+    expect(applied).not.toHaveBeenCalled();
+    h.clients[0].respond(frame);
+    await vi.waitFor(() => expect(applied).toHaveBeenCalledTimes(1));
+  });
 });

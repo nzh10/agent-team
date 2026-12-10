@@ -396,6 +396,65 @@ describe("composer draft isolation", () => {
     expect(input.value).toBe("");
   });
 
+  it("reconciles aside scope against snapshots and preserves draft picks for the same anchor", () => {
+    const asideIds = new Set(["aside-1"]);
+    const byAnchor = new Map<string, string>();
+    const ctx = draftContext({
+      hasAside: (id) => asideIds.has(id),
+      findAsideIdByAnchor: (parentWorkspaceId, anchorMessageId) =>
+        byAnchor.get(`${parentWorkspaceId}:${anchorMessageId}`),
+    });
+    const store = new ComposerDraftStore(ctx);
+    const input = document.createElement("textarea");
+    store.textareaRef.current = input;
+    store.replaceComposerText("main draft");
+
+    // A live aside that disappears exits the scope cleanly.
+    store.enterAsideScope("workspace", "aside-1", "adv-1");
+    store.reconcileAsideScope();
+    expect(store.getSnapshot().asideScope?.kind).toBe("live");
+    asideIds.delete("aside-1");
+    store.reconcileAsideScope();
+    expect(store.getSnapshot().asideScope).toBeNull();
+    expect(input.value).toBe("main draft");
+
+    // Draft picks for an anchor survive exit and re-entry, and re-entering
+    // the same draft scope does not wipe them either.
+    store.enterDraftAsideScope("workspace", "anchor-2");
+    store.toggleDraftPick({
+      model: "gemini-4-carbon",
+      name: "Ayanami",
+      avatar: "avatars/Ayanami.jpg",
+      color: "#A5B4FC",
+      carryForward: true,
+    });
+    store.replaceComposerText("draft question");
+    store.exitAsideScope();
+    store.enterDraftAsideScope("workspace", "anchor-2");
+    expect(store.getSnapshot().asideScope).toMatchObject({
+      kind: "draft",
+      picks: [expect.objectContaining({ model: "gemini-4-carbon" })],
+    });
+    store.enterDraftAsideScope("workspace", "anchor-2");
+    const rescoped = store.getSnapshot().asideScope;
+    expect(rescoped?.kind === "draft" ? rescoped.picks : []).toHaveLength(1);
+    expect(input.value).toBe("draft question");
+
+    // When a live aside appears for the draft anchor, reconcile transitions
+    // to the live scope and carries the typed draft along.
+    asideIds.add("aside-new");
+    byAnchor.set("workspace:anchor-2", "aside-new");
+    store.reconcileAsideScope();
+    expect(store.getSnapshot().asideScope).toEqual({
+      kind: "live",
+      parentWorkspaceId: "workspace",
+      asideId: "aside-new",
+      targetAgentId: null,
+      pickerOpen: false,
+    });
+    expect(input.value).toBe("draft question");
+  });
+
   it("stashes main draft on aside scope, dispatches aside_send cleanly, and handles bundled quotes", async () => {
     const sendMessage = vi.fn<ComposerDraftContext["sendMessage"]>(() =>
       Promise.resolve("accepted"),
@@ -497,13 +556,23 @@ describe("composer draft isolation", () => {
     });
     expect(input.value).toBe("");
 
-    // With @mention in text, targetAgentIds is omitted so server handles @mention routing.
+    // The client always sends its chip selection; the server resolves mentions.
     store.replaceComposerText("ask @Perseus about this");
     await store.handleSend();
     expect(sendAside).toHaveBeenLastCalledWith({
       parentWorkspaceId: "workspace",
       anchorMessageId: "anchor-1",
       content: "ask @Perseus about this",
+      targetAgentIds: ["adv-1"],
+    });
+    // Literal tokens like @types/react do not drop the chip selection either.
+    store.replaceComposerText("@types/react broke the build");
+    await store.handleSend();
+    expect(sendAside).toHaveBeenLastCalledWith({
+      parentWorkspaceId: "workspace",
+      anchorMessageId: "anchor-1",
+      content: "@types/react broke the build",
+      targetAgentIds: ["adv-1"],
     });
 
     // Switching to another workspace clears asideScope; same workspace keeps it.

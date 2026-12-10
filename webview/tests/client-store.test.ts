@@ -230,13 +230,12 @@ describe("ClientStore", () => {
     expect(pick("background", undefined)).toBe(global);
   });
 
-  it("keeps asides isolated from workspaces, handles atomic workspace_messages bundles, and syncs live aside summaries", () => {
+  it("keeps asides isolated from workspaces, handles atomic workspace_messages bundles, and keeps server-owned aside summaries", () => {
     const store = new ClientStore({ retainInactive: false });
     const asideInfo = (parentWorkspaceId: string, anchorMessageId: string): AsideInfo => ({
       parentWorkspaceId,
       anchorMessageId,
       anchor: { messageId: anchorMessageId, author: "Alice", content: "Anchor" },
-      collapsed: false,
       advisors: {
         adv1: { agentId: "adv1", presetName: "Perseus", readOnlyEnforcement: "hard" },
       },
@@ -310,10 +309,36 @@ describe("ClientStore", () => {
     const aside1After = store.getState().asides.find((a) => a.id === "aside-1")!;
     expect(parentAfter.messages.map((m) => m.id)).toEqual(["m1"]);
     expect(aside1After.messages.map((m) => m.id)).toEqual(["u1", "r1"]);
-    expect(aside1After.aside?.turnCount).toBe(2);
-    expect(aside1After.aside?.latestPreview).toBe("Looks solid");
-    expect(aside1After.aside?.lastReplyByAdvisor.Perseus?.messageId).toBe("r1");
-    expect(aside1After.aside?.lastReplyByModel["claude-opus-5-5"]?.messageId).toBe("r1");
+    // The client never recomputes summaries from loaded messages: the
+    // server-owned fixture summary stands until workspace_updated arrives.
+    expect(aside1After.aside?.turnCount).toBe(0);
+    expect(aside1After.aside?.latestPreview).toBe("");
+    const asideReply: AsideInfo["lastReplyByAdvisor"][string] = {
+      messageId: "r1",
+      agentId: "adv1",
+      agentName: "Perseus",
+      model: "claude-opus-5-5",
+      timestamp: 21,
+      preview: "Looks solid",
+    };
+    store.applyFrame({
+      type: "workspace_updated",
+      workspace: {
+        ...aside1After,
+        aside: {
+          ...aside1After.aside!,
+          turnCount: 2,
+          latestPreview: "Looks solid",
+          lastReplyByAdvisor: { Perseus: asideReply },
+          lastReplyByModel: { "claude-opus-5-5": asideReply },
+        },
+      },
+    });
+    const aside1Updated = store.getState().asides.find((a) => a.id === "aside-1")!;
+    expect(aside1Updated.aside?.turnCount).toBe(2);
+    expect(aside1Updated.aside?.latestPreview).toBe("Looks solid");
+    expect(aside1Updated.aside?.lastReplyByAdvisor.Perseus?.messageId).toBe("r1");
+    expect(aside1Updated.aside?.lastReplyByModel["claude-opus-5-5"]?.messageId).toBe("r1");
 
     // Stream events, new_message, message_done, agent_busy/idle route to asides and keep summary live.
     store.applyFrame({
@@ -353,10 +378,34 @@ describe("ClientStore", () => {
     store.applyFrame({ type: "agent_idle", workspaceId: "aside-2", agentId: "adv1" });
     const aside2After = store.getState().asides.find((a) => a.id === "aside-2")!;
     expect(aside2After.agents[0].busy).toBe(false);
-    expect(aside2After.aside?.turnCount).toBe(2);
-    expect(aside2After.aside?.latestPreview).toBe("Final aside answer");
-    expect(aside2After.aside?.lastReplyByAdvisor.Perseus?.preview).toBe("Final aside answer");
-    expect(aside2After.aside?.lastReplyByModel["claude-opus-5-5"]?.preview).toBe(
+    // Not recomputed client-side from streamed messages.
+    expect(aside2After.aside?.turnCount).toBe(0);
+    const finalReply: AsideInfo["lastReplyByAdvisor"][string] = {
+      messageId: "r2",
+      agentId: "adv1",
+      agentName: "Perseus",
+      model: "claude-opus-5-5",
+      timestamp: 31,
+      preview: "Final aside answer",
+    };
+    store.applyFrame({
+      type: "workspace_updated",
+      workspace: {
+        ...aside2After,
+        aside: {
+          ...aside2After.aside!,
+          turnCount: 2,
+          latestPreview: "Final aside answer",
+          lastReplyByAdvisor: { Perseus: finalReply },
+          lastReplyByModel: { "claude-opus-5-5": finalReply },
+        },
+      },
+    });
+    const aside2Updated = store.getState().asides.find((a) => a.id === "aside-2")!;
+    expect(aside2Updated.aside?.turnCount).toBe(2);
+    expect(aside2Updated.aside?.latestPreview).toBe("Final aside answer");
+    expect(aside2Updated.aside?.lastReplyByAdvisor.Perseus?.preview).toBe("Final aside answer");
+    expect(aside2Updated.aside?.lastReplyByModel["claude-opus-5-5"]?.preview).toBe(
       "Final aside answer",
     );
 
@@ -364,24 +413,141 @@ describe("ClientStore", () => {
     store.applyFrame({
       type: "init",
       workspaces: [parent],
-      asides: [{ ...createdAside, aside: { ...createdAside.aside!, collapsed: true } }],
+      asides: [{ ...createdAside, aside: { ...createdAside.aside!, turnCount: 2 } }],
       config: { models: [] },
     });
     const reconnectedAside2 = store.getState().asides.find((a) => a.id === "aside-2")!;
     expect(reconnectedAside2.messagesLoaded).toBe(true);
     expect(reconnectedAside2.messages.map((m) => m.id)).toEqual(["u2", "r2"]);
-    expect(reconnectedAside2.aside?.collapsed).toBe(true);
+    expect(reconnectedAside2.aside?.turnCount).toBe(2);
 
     // workspace_updated routes to asides; workspace_deleted cleans parent + child asides.
     store.applyFrame({
       type: "workspace_updated",
-      workspace: { ...reconnectedAside2, aside: { ...reconnectedAside2.aside!, collapsed: false } },
+      workspace: { ...reconnectedAside2, aside: { ...reconnectedAside2.aside!, turnCount: 4 } },
     });
-    expect(store.getState().asides.find((a) => a.id === "aside-2")?.aside?.collapsed).toBe(false);
+    expect(store.getState().asides.find((a) => a.id === "aside-2")?.aside?.turnCount).toBe(4);
     store.applyFrame({ type: "workspace_deleted", workspaceId: "parent" });
     expect(store.getState().workspaces).toEqual([]);
     expect(store.getState().asides).toEqual([]);
     unsubscribe();
+  });
+
+  it("does not overwrite a server aside summary from a partial page or retention trimming", () => {
+    const store = new ClientStore();
+    const reply = {
+      messageId: "r-old",
+      agentId: "adv1",
+      agentName: "Perseus",
+      model: "claude-opus-5-5",
+      timestamp: 5,
+      preview: "Off-page conclusion",
+    };
+    const big = "x".repeat(600_000);
+    const aside = workspace("aside-1", {
+      agents: [agent("adv1", { name: "Perseus", model: "claude-opus-5-5" })],
+      messagesLoaded: true,
+      hasMore: true,
+      messages: [
+        message("u-old", { kind: "user", agentId: null, content: big, timestamp: 1 }),
+        message("r-old", {
+          agentId: "adv1",
+          replyTo: "u-old",
+          content: "Off-page conclusion",
+          timestamp: 5,
+        }),
+        message("u1", { kind: "user", agentId: null, content: "Turn", timestamp: 20 }),
+      ],
+      aside: {
+        parentWorkspaceId: "w2",
+        anchorMessageId: "m1",
+        anchor: { messageId: "m1", author: "Alice", content: "Anchor" },
+        advisors: {},
+        turnCount: 10,
+        latestPreview: "Authoritative preview",
+        advisoryReadOnly: false,
+        lastReplyByAdvisor: { Perseus: reply },
+        lastReplyByModel: { "claude-opus-5-5": reply },
+      },
+    });
+    store.applyFrame({
+      type: "init",
+      workspaces: [workspace("w1"), workspace("w2")],
+      asides: [aside],
+      config: { models: [] },
+    });
+    store.setActiveTranscript("w1");
+    // A new reply applied to the partial page must not recompute the summary.
+    store.applyFrame({
+      type: "new_message",
+      workspaceId: "aside-1",
+      message: message("r1", {
+        agentId: "adv1",
+        replyTo: "u1",
+        content: "Newest on-page reply",
+        timestamp: 21,
+      }),
+    });
+    const after = store.getState().asides.find((a) => a.id === "aside-1")!;
+    expect(after.aside?.turnCount).toBe(10);
+    expect(after.aside?.latestPreview).toBe("Authoritative preview");
+    expect(after.aside?.lastReplyByAdvisor.Perseus?.messageId).toBe("r-old");
+
+    // Retention-trimmed inactive aside messages also keep the summary.
+    const retained = retainInactiveTranscripts(
+      [...store.getState().workspaces, after],
+      "w1",
+      ["w1"],
+      1,
+    );
+    const trimmed = retained.find((w) => w.id === "aside-1")!;
+    expect(trimmed.messages).toEqual([]);
+    expect(trimmed.aside?.turnCount).toBe(10);
+    expect(trimmed.aside?.lastReplyByAdvisor.Perseus?.preview).toBe("Off-page conclusion");
+  });
+
+  it("shares one inactive transcript budget across workspaces and asides", () => {
+    const store = new ClientStore();
+    const big = "x".repeat(600_000);
+    const inactiveWs = workspace("w2", {
+      messagesLoaded: true,
+      messages: [message("w2-m", { content: big, timestamp: 1 })],
+    });
+    const inactiveAside = workspace("aside-w2", {
+      messagesLoaded: true,
+      messages: [message("aside-m", { content: big, timestamp: 1 })],
+      aside: {
+        parentWorkspaceId: "w2",
+        anchorMessageId: "a",
+        anchor: { messageId: "a", author: "You", content: "Anchor" },
+        advisors: {},
+        turnCount: 1,
+        latestPreview: "x",
+        advisoryReadOnly: false,
+        lastReplyByAdvisor: {},
+        lastReplyByModel: {},
+      },
+    });
+    store.applyFrame({
+      type: "init",
+      workspaces: [workspace("w1"), inactiveWs],
+      asides: [inactiveAside],
+      config: { models: [] },
+    });
+    store.setActiveTranscript("w1");
+    const state = store.getState();
+    // Each collection alone fits the 1 MiB budget, but together they exceed
+    // it, so the store trims until the combined inactive bytes fit again.
+    expect(
+      inactiveTranscriptBytes([...state.workspaces, ...state.asides], "w1"),
+    ).toBeLessThanOrEqual(INACTIVE_TRANSCRIPT_BUDGET);
+    const trimmedCount = [inactiveWs, inactiveAside].filter((original) => {
+      const current =
+        state.workspaces.find((w) => w.id === original.id) ??
+        state.asides.find((a) => a.id === original.id);
+      return current !== undefined && current.messages.length === 0;
+    }).length;
+    expect(trimmedCount).toBeGreaterThanOrEqual(1);
   });
 
   it("exempts active parent's asides from transcript eviction while budgeting inactive asides", () => {

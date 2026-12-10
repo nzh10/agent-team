@@ -1,6 +1,6 @@
-import { memo, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
-  DEFAULT_USER,
+  isAcceptedAsideReply,
   projectAsideDisplayItems,
   type AgentInfo,
   type AsideDisplayItem,
@@ -8,39 +8,19 @@ import {
   type Message,
   type Workspace,
 } from "../domain/client";
-import type { RawBlock, RawViewRequest } from "../ui/planSource";
-import { copySelectionAsMarkdown, copyText } from "../ui/clipboard";
-import { formatFullDateTime, formatMessageTime } from "../ui/format";
-import { useServerClient, useServerSelector } from "../state/serverContext";
-import { agentNameColor, agentQueues } from "../workspace/agents";
-import { AgentAvatar, Avatar, isImageAvatar } from "../workspace/avatar";
-import { shortModel } from "../workspace/models";
-import { MessageStatus } from "./AgentMessageHeader";
-import { TurnRunningContext } from "./EventItem";
-import { StepTimeline } from "./StepTimeline";
-import { TurnFooter } from "./TurnStatus";
-import { timelineBlocks } from "./events";
-import { LocalDayContext, parseLocalDayKey } from "./localDay";
-import { CopyButton, MdBlock, StreamingMdBlock } from "./markdown";
-import { messageSegments } from "./messageSegments";
-import { renderMentionContent } from "./messages";
-import { TranscriptChoiceScope } from "./transcriptChoices";
+import type { RawViewRequest } from "../ui/planSource";
+import { useConnectionStatus, useServerClient, useServerSelector } from "../state/serverContext";
+import { AgentAvatar } from "../workspace/avatar";
+import { AsideTurnRow, isAdvisorStreaming } from "./AsideTurnRow";
+import { TranscriptChoiceScope, useTranscriptChoice } from "./transcriptChoices";
 import { ChatFoldBody, useChatFold } from "./useChatFold";
 
-const SETTLED_STATUSES = new Set(["done", "error", "outcome_unknown"]);
 const FOLD_THRESHOLD = 4;
-
-function isAdvisorStreaming(agent: AgentInfo, messages: readonly Message[]): boolean {
-  if (agentQueues(agent) || (agent.busy && agent.lastStreamAt != null)) return true;
-  return messages.some(
-    (m) => m.kind === "agent" && m.agentId === agent.id && m.status === "streaming",
-  );
-}
 
 function collectBundleSources(aside: Workspace): AsideQuoteSource[] {
   const latestByAgent = new Map<string, Message>();
   for (const m of aside.messages) {
-    if (m.kind === "agent" && m.agentId && SETTLED_STATUSES.has(m.status) && m.content.trim()) {
+    if (m.agentId && isAcceptedAsideReply(m)) {
       latestByAgent.set(m.agentId, m);
     }
   }
@@ -62,7 +42,7 @@ function collectBundleSources(aside: Workspace): AsideQuoteSource[] {
       });
       continue;
     }
-    const reply = lastReplies.find((r) => r.agentId === agent.id || r.agentName === agent.name);
+    const reply = lastReplies.find((r) => r.agentId === agent.id);
     if (reply?.preview) {
       seenAgentIds.add(agent.id);
       seenAgentIds.add(reply.agentId);
@@ -85,6 +65,8 @@ function collectBundleSources(aside: Workspace): AsideQuoteSource[] {
       messageId: reply.messageId,
       agentId: reply.agentId,
       agentName: reply.agentName,
+      ...(reply.agentAvatar && { agentAvatar: reply.agentAvatar }),
+      ...(reply.agentColor && { agentColor: reply.agentColor }),
       content: reply.preview,
     });
   }
@@ -101,316 +83,31 @@ function AsideAvatars({ agents }: { agents: readonly AgentInfo[] }) {
   );
 }
 
-function AsideTurnRow({
-  item,
-  aside,
-  user,
-  openMenuKey,
-  onToggleMenu,
-  onCloseMenu,
-  onQuoteSingle,
-  onPromoteRequest,
-  onOpenRaw,
-  onLoadDetails,
-  onCancelSubagent,
-}: {
-  item: AsideDisplayItem<Message>;
-  aside: Workspace;
-  user: typeof DEFAULT_USER;
-  openMenuKey: { id: string; align: "left" | "right" } | null;
-  onToggleMenu: (id: string, align: "left" | "right") => void;
-  onCloseMenu: () => void;
-  onQuoteSingle: (aside: Workspace, msg: Message) => void;
-  onPromoteRequest: (aside: Workspace, advisor: AgentInfo) => void;
-  onOpenRaw?: (request: RawViewRequest) => void;
-  onLoadDetails?: (asideId: string, messageId: string) => void;
-  onCancelSubagent?: (asideId: string, agentId: string, taskId: string) => void;
-}) {
-  const client = useServerClient();
-  const localDayKey = useContext(LocalDayContext);
-  const now = localDayKey ? parseLocalDayKey(localDayKey) : Date.now();
-
-  if (item.kind === "divider") {
-    const { divider } = item;
-    const label =
-      divider.kind === "parallel"
-        ? `${divider.advisorNames.join(" · ")} · blind parallel`
-        : `${divider.advisorNames.join(" · ")} joined · read ${divider.priorCount ?? 0} above`;
-    return (
-      <div className="aside-divider" role="separator">
-        <span>{label}</span>
-      </div>
-    );
-  }
-
-  if (item.kind === "user") {
-    const msg = item.primary;
-    const time = formatMessageTime(msg.timestamp, now);
-    const timeTitle = formatFullDateTime(msg.timestamp);
-    return (
-      <div
-        className={`aside-turn aside-turn-user${msg.status === "error" ? " message-error" : ""}`}
-      >
-        <div className="aside-turn-gutter">
-          <div className="aside-avatar-user">
-            {isImageAvatar(user.avatar) ? <img src={user.avatar} alt={user.name} /> : user.avatar}
-          </div>
-        </div>
-        <div className="aside-turn-body">
-          <div className="aside-turn-header">
-            <span className="aside-turn-author user-author">{user.name}</span>
-            <span className="aside-turn-time" title={timeTitle}>
-              {time}
-            </span>
-            {msg.status === "queued" && <span className="aside-turn-queued">Queued</span>}
-          </div>
-          {msg.content && (
-            <div className="aside-turn-content message-content" onCopy={copySelectionAsMarkdown}>
-              {renderMentionContent(msg.content, aside.agents)}
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  const msg = item.message;
-  const advisor = aside.agents.find((a) => a.id === msg.agentId);
-  const streaming = msg.status === "streaming";
-  const advisorBusy = advisor ? isAdvisorStreaming(advisor, aside.messages) : streaming;
-  const body = msg.content ?? "";
-  const time = formatMessageTime(msg.timestamp, now);
-  const timeTitle = formatFullDateTime(msg.timestamp);
-  const events = msg.events ?? [];
-  const detailEvents = events.filter(
-    (e) => e.kind !== "text" && e.kind !== "text_delta" && e.kind !== "thinking_delta",
-  );
-  const { segments, tailAt } = messageSegments(body, detailEvents, streaming);
-  const liveSince = msg.liveThinkingSince;
-  const headerLiveSince = advisor?.activity ? undefined : liveSince;
-  const liveBlock = headerLiveSince != null ? (msg.liveThinking ?? "") : msg.closingThinking;
-  const tailBlocks = tailAt >= 0 ? timelineBlocks(segments[tailAt].events) : [];
-  const modelLabel = advisor && shortModel(msg.model ?? advisor.model);
-  const menuOpen = openMenuKey?.id === msg.id ? openMenuKey.align : null;
-  const promoted = Boolean(aside.aside?.promoted);
-
-  const openMessageRaw = onOpenRaw
-    ? (block: RawBlock, opener: HTMLElement) =>
-        onOpenRaw({
-          block,
-          messageId: msg.id,
-          sender: advisor?.name ?? "Advisor",
-          time,
-          opener,
-        })
-    : undefined;
-
-  const menuEl = (align: "left" | "right") => (
-    <div
-      className={`aside-advisor-menu${align === "left" ? " left-aligned" : ""}`}
-      role="menu"
-      aria-label={`${advisor?.name ?? "Advisor"} actions`}
-      onClick={(e) => e.stopPropagation()}
-    >
-      <button
-        type="button"
-        role="menuitem"
-        className="aside-advisor-menu-item"
-        onClick={() => {
-          onCloseMenu();
-          onQuoteSingle(aside, msg);
-        }}
-      >
-        Quote this reply
-      </button>
-      <button
-        type="button"
-        role="menuitem"
-        className="aside-advisor-menu-item"
-        disabled={!body.trim()}
-        onClick={() => {
-          onCloseMenu();
-          void copyText(body);
-        }}
-      >
-        Copy
-      </button>
-      {!promoted && advisor && (
-        <>
-          <div className="aside-advisor-menu-sep" role="separator" />
-          <button
-            type="button"
-            role="menuitem"
-            className="aside-advisor-menu-item promote"
-            disabled={advisorBusy}
-            title={advisorBusy ? "Wait until this advisor finishes replying" : undefined}
-            onClick={() => {
-              onCloseMenu();
-              onPromoteRequest(aside, advisor);
-            }}
-          >
-            Hand off to {advisor.name}…
-          </button>
-        </>
-      )}
-    </div>
-  );
-
-  return (
-    <TurnRunningContext.Provider value={streaming}>
-      <TranscriptChoiceScope id={`aside-msg:${msg.id}`}>
-        <div
-          className={`aside-turn aside-turn-agent${msg.status === "error" ? " message-error" : ""}`}
-        >
-          <div className="aside-turn-gutter">
-            {advisor ? (
-              <AgentAvatar agent={advisor} size={22} />
-            ) : (
-              <Avatar avatar="?" color="var(--border-strong)" name="Advisor" size={22} />
-            )}
-          </div>
-          <div className="aside-turn-body">
-            <div className="aside-turn-header">
-              <div className="aside-advisor-menu-wrap">
-                <button
-                  type="button"
-                  className="aside-advisor-trigger"
-                  style={advisor ? { color: agentNameColor(advisor.color) } : undefined}
-                  aria-haspopup="menu"
-                  aria-expanded={menuOpen === "left"}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onToggleMenu(msg.id, "left");
-                  }}
-                >
-                  {advisor?.name ?? "Advisor"}
-                </button>
-                {menuOpen === "left" && menuEl("left")}
-              </div>
-              {modelLabel && (
-                <span className="aside-turn-model" title={modelLabel}>
-                  {modelLabel}
-                </span>
-              )}
-              <span className="aside-turn-time" title={timeTitle}>
-                {time}
-              </span>
-              {streaming && <span className="streaming-dot" aria-hidden="true" />}
-              {streaming && advisor && (
-                <button
-                  type="button"
-                  className="btn-inline aside-stop-btn"
-                  aria-label={`Stop ${advisor.name}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    client.interrupt(aside.id, [advisor.id]);
-                  }}
-                >
-                  Stop
-                </button>
-              )}
-              {!streaming && (
-                <div className="aside-turn-actions">
-                  {segments.length > 0 && (
-                    <button
-                      type="button"
-                      className="btn-quote"
-                      aria-label="Quote this reply"
-                      title="Quote this reply"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onQuoteSingle(aside, msg);
-                      }}
-                    >
-                      ↩
-                    </button>
-                  )}
-                  {SETTLED_STATUSES.has(msg.status) && body.trim() && (
-                    <CopyButton className="btn-copy-message" label="Copy" text={() => body} />
-                  )}
-                  <div className="aside-advisor-menu-wrap">
-                    <button
-                      type="button"
-                      className="btn-inline aside-turn-more"
-                      aria-label={`More actions for ${advisor?.name ?? "Advisor"}`}
-                      aria-haspopup="menu"
-                      aria-expanded={menuOpen === "right"}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleMenu(msg.id, "right");
-                      }}
-                    >
-                      ⋯
-                    </button>
-                    {menuOpen === "right" && menuEl("right")}
-                  </div>
-                </div>
-              )}
-            </div>
-            <MessageStatus msg={msg} />
-            {segments.length > 0 && (
-              <div className="aside-turn-content message-content" onCopy={copySelectionAsMarkdown}>
-                {segments.map((seg, si) => (
-                  <div key={si}>
-                    <TranscriptChoiceScope id={`segment:${si}`}>
-                      {seg.text &&
-                        (streaming ? (
-                          <StreamingMdBlock excerpt>{seg.text}</StreamingMdBlock>
-                        ) : (
-                          <MdBlock onOpenRaw={openMessageRaw}>{seg.text}</MdBlock>
-                        ))}
-                      {(seg.events.length > 0 || si === tailAt) && (
-                        <StepTimeline
-                          blocks={si === tailAt ? tailBlocks : timelineBlocks(seg.events)}
-                          messageId={msg.id}
-                          onCancelSubagent={
-                            onCancelSubagent && advisor
-                              ? (taskId) => onCancelSubagent(aside.id, advisor.id, taskId)
-                              : undefined
-                          }
-                          onLoadDetails={
-                            msg.detail === "summary" && onLoadDetails
-                              ? () => onLoadDetails(aside.id, msg.id)
-                              : undefined
-                          }
-                          live={si === tailAt ? liveBlock : undefined}
-                          liveSince={si === tailAt ? headerLiveSince : undefined}
-                        />
-                      )}
-                    </TranscriptChoiceScope>
-                  </div>
-                ))}
-              </div>
-            )}
-            {streaming && (
-              <TurnFooter
-                compacting={advisor?.compacting}
-                msg={msg}
-                activity={advisor?.activity}
-                detailEvents={detailEvents}
-              />
-            )}
-          </div>
-        </div>
-      </TranscriptChoiceScope>
-    </TurnRunningContext.Provider>
-  );
-}
-
 export interface AsideCardProps {
   aside: Workspace;
   isScoped: boolean;
   onEnterScope: (asideId: string, targetAgentId?: string | null) => void;
-  onExitScope: () => void;
+  onExitScope: () => boolean | void;
   onQuoteSingle: (aside: Workspace, msg: Message) => void;
   onQuoteBundle: (aside: Workspace, sources: AsideQuoteSource[]) => void;
   onPromoteRequest: (aside: Workspace, advisor: AgentInfo) => void;
   onOpenRaw?: (request: RawViewRequest) => void;
   onLoadDetails?: (asideId: string, messageId: string) => void;
   onCancelSubagent?: (asideId: string, agentId: string, taskId: string) => void;
+  projectSealed?: boolean;
+  expandSignalRev?: number;
+  highlightAsideMessageId?: string | null;
 }
 
-export const AsideCard = memo(function AsideCard({
+export const AsideCard = memo(function AsideCard(props: AsideCardProps) {
+  return (
+    <TranscriptChoiceScope id={`aside:${props.aside.id}`}>
+      <AsideCardBody {...props} />
+    </TranscriptChoiceScope>
+  );
+});
+
+function AsideCardBody({
   aside,
   isScoped,
   onEnterScope,
@@ -421,19 +118,62 @@ export const AsideCard = memo(function AsideCard({
   onOpenRaw,
   onLoadDetails,
   onCancelSubagent,
+  projectSealed = false,
+  highlightAsideMessageId = null,
 }: AsideCardProps) {
   const client = useServerClient();
+  const { connected, snapshotReady, connectionEpoch } = useConnectionStatus();
   const user = useServerSelector((s) => s.user);
-  const [foldOpen, setFoldOpen] = useState(false);
+  const parentMessagesEpoch = useServerSelector(
+    (s) => s.workspaces.find((w) => w.id === aside.aside?.parentWorkspaceId)?.messagesEpoch,
+  );
+  const [foldOpen, setFoldOpen] = useTranscriptChoice<boolean>("foldOpen", false);
+  const [collapsed, setCollapsed] = useTranscriptChoice<boolean>(
+    "collapsed",
+    Boolean(aside.aside?.promoted) || aside.archivedAt != null,
+  );
   const [openMenuKey, setOpenMenuKey] = useState<{ id: string; align: "left" | "right" } | null>(
     null,
   );
   const cardRef = useRef<HTMLDivElement>(null);
   const fold = useChatFold(foldOpen);
 
+  // An openly rendered card must never sit blank waiting for history nobody
+  // requested (e.g. it opened via a fresh snapshot with unloaded messages).
+  // This effect owns initial loading: ServerClient.loadMessages dedupes
+  // in-flight first pages, so re-running it after an archive unload or a
+  // reconnect safely re-requests instead of leaving the card blank. Cached
+  // history preserved across a reconnect keeps its older messagesEpoch, so
+  // an open card at an older retained anchor refetches once per epoch while
+  // the cached messages stay rendered for reading continuity. A cached card
+  // waits for its parent workspace's unpaged refresh first: that reply
+  // bundles newest-page asides, so firing sooner would duplicate it. An
+  // unloaded card loads immediately, without waiting for the parent.
+  useEffect(() => {
+    if (!connected || !snapshotReady || collapsed || aside.loadingOlder) return;
+    if (!aside.messagesLoaded) {
+      client.loadMessages(aside.id);
+    } else if (aside.messagesEpoch !== connectionEpoch && parentMessagesEpoch === connectionEpoch) {
+      client.loadMessages(aside.id);
+    }
+  }, [
+    aside.id,
+    aside.loadingOlder,
+    aside.messagesLoaded,
+    aside.messagesEpoch,
+    client,
+    collapsed,
+    connected,
+    connectionEpoch,
+    parentMessagesEpoch,
+    snapshotReady,
+  ]);
+
   const info = aside.aside;
   const promoted = info?.promoted;
-  const collapsed = Boolean(info?.collapsed);
+  const expandAside = useCallback(() => {
+    setCollapsed(false);
+  }, [setCollapsed]);
   const advisoryReadOnly = Boolean(info?.advisoryReadOnly);
   const turnCount = info?.turnCount ?? 0;
   const latestPreview = info?.latestPreview ?? "";
@@ -518,13 +258,24 @@ export const AsideCard = memo(function AsideCard({
               ? ` · ${latestPreview}`
               : ""}
         </span>
-        <button
-          type="button"
-          className="btn-inline aside-expand-btn"
-          onClick={() => void client.setAsideCollapsed(aside.id, false)}
-        >
-          Expand
-        </button>
+        <div className="aside-collapsed-actions">
+          {bundleSources.length > 0 && (
+            <button
+              type="button"
+              className="btn-inline aside-quote-bundle-btn"
+              title="Quote aside conclusions into main composer"
+              onClick={(e) => {
+                e.stopPropagation();
+                onQuoteBundle(aside, bundleSources);
+              }}
+            >
+              {bundleSources.length >= 2 ? "Quote all" : "Quote"}
+            </button>
+          )}
+          <button type="button" className="btn-inline aside-expand-btn" onClick={expandAside}>
+            Expand
+          </button>
+        </div>
       </div>
     );
   }
@@ -547,6 +298,12 @@ export const AsideCard = memo(function AsideCard({
       onOpenRaw={onOpenRaw}
       onLoadDetails={onLoadDetails}
       onCancelSubagent={onCancelSubagent}
+      projectSealed={projectSealed}
+      highlighted={
+        highlightAsideMessageId != null &&
+        ((item.kind === "agent" && item.message.id === highlightAsideMessageId) ||
+          (item.kind === "user" && item.primary.id === highlightAsideMessageId))
+      }
     />
   );
 
@@ -615,8 +372,8 @@ export const AsideCard = memo(function AsideCard({
             className="btn-inline aside-collapse-btn"
             onClick={(e) => {
               e.stopPropagation();
-              if (isScoped) onExitScope();
-              void client.setAsideCollapsed(aside.id, true);
+              if (isScoped && onExitScope() === false) return;
+              setCollapsed(true);
             }}
           >
             Collapse
@@ -660,4 +417,4 @@ export const AsideCard = memo(function AsideCard({
       </div>
     </div>
   );
-});
+}

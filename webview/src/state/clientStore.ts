@@ -1,9 +1,7 @@
 import {
   DEFAULT_USER,
-  computeAsideSummary,
   type AgentInfo,
   type AgentPreset,
-  type AsideAdvisorLastReply,
   type CodexAuthState,
   type CommandInfo,
   type CommandsByAgent,
@@ -179,58 +177,11 @@ function keepUi(previous: LiveUi, next: LiveUi): LiveUi {
   });
 }
 
-function sameLastReplies(
-  a: Record<string, AsideAdvisorLastReply>,
-  b: Record<string, AsideAdvisorLastReply>,
-): boolean {
-  const keysA = Object.keys(a);
-  const keysB = Object.keys(b);
-  if (keysA.length !== keysB.length) return false;
-  return keysA.every((k) => {
-    const ra = a[k];
-    const rb = b[k];
-    return (
-      !!rb &&
-      ra.messageId === rb.messageId &&
-      ra.agentId === rb.agentId &&
-      ra.agentName === rb.agentName &&
-      ra.model === rb.model &&
-      ra.agentAvatar === rb.agentAvatar &&
-      ra.agentColor === rb.agentColor &&
-      ra.timestamp === rb.timestamp &&
-      ra.preview === rb.preview
-    );
-  });
-}
-
-function syncAsideSummary(previous: Workspace, next: Workspace): Workspace {
-  if (!next.aside) return next;
-  if (next.messages === previous.messages && next.agents === previous.agents) return next;
-  // Archived workspaces drop loaded messages on the client without erasing their summary.
-  if (next.messagesLoaded === false && next.messages.length === 0) return next;
-  const summary = computeAsideSummary(next.messages, next.agents);
-  const prevAside = next.aside;
-  if (
-    prevAside.turnCount === summary.turnCount &&
-    prevAside.latestPreview === summary.latestPreview &&
-    sameLastReplies(prevAside.lastReplyByAdvisor, summary.lastReplyByAdvisor) &&
-    sameLastReplies(prevAside.lastReplyByModel ?? {}, summary.lastReplyByModel)
-  ) {
-    return next;
-  }
-  return {
-    ...next,
-    aside: {
-      ...prevAside,
-      ...summary,
-    },
-  };
-}
-
 function applyMessagesPageToWorkspace(
   w: Workspace,
   frame: Record<string, unknown>,
   downgraded: string[],
+  epoch: number,
 ): Workspace {
   const incoming = frame.messages as Message[];
   const hasMore = frame.hasMore as boolean;
@@ -258,6 +209,9 @@ function applyMessagesPageToWorkspace(
     ...w,
     messages: keepList(w.messages, messages),
     messagesLoaded: true,
+    // An unpaged reply stamps this epoch (roots and bundled asides alike),
+    // so an open aside waits for its parent instead of refetching standalone.
+    messagesEpoch: epoch,
     hasMore: messages.length > incoming.length ? !w.messagesLoaded || w.hasMore : hasMore,
     // A newest-page reply cannot complete a request still targeting the same cursor.
     loadingOlder: !!w.loadingOlder && messages[0]?.timestamp === w.messages[0]?.timestamp,
@@ -324,14 +278,22 @@ export class ClientStore {
     for (const listener of this.listeners) listener();
   }
 
-  private retain(
+  // Workspaces and asides share one inactive-transcript budget: retention
+  // runs over the combined collections and splits back by original order.
+  private retainBoth(
     workspaces: Workspace[],
+    asides: Workspace[],
     activeId = this.state.activeTranscriptId,
     lastUsed = this.state.lastUsedTranscripts,
-  ): Workspace[] {
-    return this.options.retainInactive === false
-      ? workspaces
-      : retainInactiveTranscripts(workspaces, activeId, lastUsed);
+  ): { workspaces: Workspace[]; asides: Workspace[] } {
+    if (this.options.retainInactive === false) return { workspaces, asides };
+    const combined = [...workspaces, ...asides];
+    const retained = retainInactiveTranscripts(combined, activeId, lastUsed);
+    if (retained === combined) return { workspaces, asides };
+    return {
+      workspaces: keepList(workspaces, retained.slice(0, workspaces.length)),
+      asides: keepList(asides, retained.slice(workspaces.length)),
+    };
   }
 
   private mapCollection(
@@ -343,8 +305,7 @@ export class ClientStore {
       list,
       list.map((w) => {
         if (w.id !== id) return w;
-        const next = syncAsideSummary(w, apply(w));
-        return keepRecord(w, next);
+        return keepRecord(w, apply(w));
       }),
     );
   }
@@ -365,10 +326,8 @@ export class ClientStore {
 
   private updateWorkspace(id: string, apply: (workspace: Workspace) => Workspace): void {
     const { workspaces, asides } = this.mapWorkspace(id, apply);
-    this.commit({
-      workspaces: workspaces === this.state.workspaces ? workspaces : this.retain(workspaces),
-      asides: asides === this.state.asides ? asides : this.retain(asides),
-    });
+    if (workspaces === this.state.workspaces && asides === this.state.asides) return;
+    this.commit(this.retainBoth(workspaces, asides));
   }
 
   private updateAgent(
@@ -453,10 +412,8 @@ export class ClientStore {
   flushStreamEvents(): void {
     if (this.pendingEvents.length === 0) return;
     const { workspaces, asides } = this.drainStreamEvents();
-    this.commit({
-      workspaces: workspaces === this.state.workspaces ? workspaces : this.retain(workspaces),
-      asides: asides === this.state.asides ? asides : this.retain(asides),
-    });
+    if (workspaces === this.state.workspaces && asides === this.state.asides) return;
+    this.commit(this.retainBoth(workspaces, asides));
   }
 
   setConnected(connected: boolean, epoch = this.state.connectionEpoch): void {
@@ -491,8 +448,12 @@ export class ClientStore {
     // Exempt the new reader before retaining the batch, and account for the
     // workspace the reader just left even when there are no queued deltas.
     const drained = this.drainStreamEvents();
-    const workspaces = this.retain(drained.workspaces, workspaceId, lastUsed);
-    const asides = this.retain(drained.asides, workspaceId, lastUsed);
+    const { workspaces, asides } = this.retainBoth(
+      drained.workspaces,
+      drained.asides,
+      workspaceId,
+      lastUsed,
+    );
     this.commit({
       activeTranscriptId: workspaceId,
       lastUsedTranscripts: lastUsed,
@@ -505,6 +466,25 @@ export class ClientStore {
     this.updateWorkspace(workspaceId, (w) =>
       w.messagesLoaded && w.messages[0]?.timestamp === before ? { ...w, loadingOlder: true } : w,
     );
+  }
+
+  // Failed root refresh: advance only the root epoch, leaving the aside's
+  // older epoch (and cached messages/loaded state) untouched.
+  markRefreshAttempted(workspaceIds: Iterable<string>): void {
+    const ids = new Set(workspaceIds);
+    if (ids.size === 0) return;
+    const epoch = this.state.connectionEpoch;
+    const { workspaces, asides } = this.state;
+    const nextWorkspaces = keepList(
+      workspaces,
+      workspaces.map((w) =>
+        ids.has(w.id) && w.messagesEpoch !== epoch
+          ? keepRecord(w, { ...w, messagesEpoch: epoch })
+          : w,
+      ),
+    );
+    if (nextWorkspaces === workspaces) return;
+    this.commit(this.retainBoth(nextWorkspaces, asides));
   }
 
   updateDialog(identity: WireDialog | Record<string, unknown>, patch: DialogClientState): void {
@@ -571,17 +551,33 @@ export class ClientStore {
           ...info,
           messages: w.messages,
           messagesLoaded: w.messagesLoaded,
+          messagesEpoch: w.messagesEpoch,
           hasMore: w.hasMore,
           loadingOlder: w.loadingOlder,
         });
         if (isAside) {
-          this.commit({
-            asides: this.retain(this.mapCollection(this.state.asides, info.id, merge)),
-          });
+          const asides =
+            info.aside && !this.state.asides.some((w) => w.id === info.id)
+              ? [
+                  ...this.state.asides,
+                  {
+                    ...info,
+                    messages: [],
+                    messagesLoaded: false,
+                    messagesEpoch: undefined,
+                    hasMore: false,
+                    loadingOlder: false,
+                  },
+                ]
+              : this.mapCollection(this.state.asides, info.id, merge);
+          this.commit(this.retainBoth(this.state.workspaces, asides));
         } else {
-          this.commit({
-            workspaces: this.retain(this.mapCollection(this.state.workspaces, info.id, merge)),
-          });
+          this.commit(
+            this.retainBoth(
+              this.mapCollection(this.state.workspaces, info.id, merge),
+              this.state.asides,
+            ),
+          );
         }
         break;
       }
@@ -728,7 +724,7 @@ export class ClientStore {
         this.flushStreamEvents();
         const { workspaces, workspaceIds } = this.state;
         this.commit({
-          workspaces: this.retain([...workspaces, ws]),
+          ...this.retainBoth([...workspaces, ws], this.state.asides),
           workspaceIds: new Set([...workspaceIds, ws.id]),
         });
         break;
@@ -745,6 +741,7 @@ export class ClientStore {
               ...incoming,
               messages: existing.messages,
               messagesLoaded: existing.messagesLoaded,
+              messagesEpoch: existing.messagesEpoch,
               hasMore: existing.hasMore,
               loadingOlder: existing.loadingOlder,
             })
@@ -752,13 +749,14 @@ export class ClientStore {
               ...incoming,
               messages: incoming.messages ?? [],
               messagesLoaded: true,
+              messagesEpoch: this.state.connectionEpoch,
               hasMore: false,
               loadingOlder: false,
             };
         const nextList = existing
           ? asides.map((a) => (a.id === incoming.id ? nextAside : a))
           : [...asides, nextAside];
-        this.commit({ asides: this.retain(keepList(asides, nextList)) });
+        this.commit(this.retainBoth(this.state.workspaces, keepList(asides, nextList)));
         break;
       }
 
@@ -783,6 +781,14 @@ export class ClientStore {
           lastStreamAt: agent.lastStreamAt,
           compacting: agent.compacting,
           retryLabel: agent.retryLabel,
+          // agent_info always carries forkableMessageId (null included); frames
+          // omitting it keep ours, except a model change invalidates the anchor.
+          forkableMessageId:
+            "forkableMessageId" in agent
+              ? (agent.forkableMessageId ?? null)
+              : agent.model !== a.model
+                ? null
+                : a.forkableMessageId,
         }));
         break;
       }
@@ -795,12 +801,30 @@ export class ClientStore {
         const message = msg.message as Message;
         const queued = msg.queued as boolean | undefined;
         this.flushStreamEvents();
-        this.updateWorkspace(workspaceId, (w) => ({
-          ...w,
-          messages: [...w.messages, message],
-          lastMessageAt: Math.max(w.lastMessageAt ?? w.createdAt, message.timestamp),
-          queued: queued ?? w.queued,
-        }));
+        this.updateWorkspace(workspaceId, (w) => {
+          // Queue/new agent rows invalidate the fork anchor now (matching a
+          // fresh snapshot); local command replies do not advance the session.
+          const forkTarget = message.queuedFor ?? message.agentId ?? undefined;
+          const localCommand = Boolean(message.localCommand);
+          return {
+            ...w,
+            messages: [...w.messages, message],
+            lastMessageAt: Math.max(w.lastMessageAt ?? w.createdAt, message.timestamp),
+            queued: queued ?? w.queued,
+            ...(forkTarget &&
+              !localCommand &&
+              w.agents.some((a) => a.id === forkTarget && a.forkableMessageId) && {
+                agents: keepList(
+                  w.agents,
+                  w.agents.map((a) =>
+                    a.id === forkTarget && a.forkableMessageId
+                      ? keepRecord(a, { ...a, forkableMessageId: null })
+                      : a,
+                  ),
+                ),
+              }),
+          };
+        });
         break;
       }
 
@@ -829,6 +853,7 @@ export class ClientStore {
           canSwitchBackend: false,
           lastStreamAt: streamAt,
           retryLabel: undefined,
+          forkableMessageId: null,
         }));
         break;
       }
@@ -841,6 +866,12 @@ export class ClientStore {
           compacting: undefined,
           lastStreamAt: undefined,
           retryLabel: undefined,
+          // The idle frame carries the server forkable id, so we match a fresh
+          // snapshot even when no agent_updated follows.
+          forkableMessageId:
+            "forkableMessageId" in msg
+              ? ((msg.forkableMessageId as string | null | undefined) ?? null)
+              : a.forkableMessageId,
         }));
         break;
 
@@ -858,7 +889,9 @@ export class ClientStore {
           archivedAt,
           agents: keepList(
             w.agents,
-            w.agents.map((a) => keepRecord(a, { ...a, context: undefined })),
+            w.agents.map((a) =>
+              keepRecord(a, { ...a, context: undefined, forkableMessageId: null }),
+            ),
           ),
           messages: keepList(w.messages, []),
           messagesLoaded: false,
@@ -898,7 +931,11 @@ export class ClientStore {
 
       case "agent_state": {
         const state = msg.state as RunState;
-        this.updateAgent(workspaceId, agentId, (a) => ({ ...a, state }));
+        this.updateAgent(workspaceId, agentId, (a) => ({
+          ...a,
+          state,
+          ...(state !== "idle" && { forkableMessageId: null }),
+        }));
         break;
       }
 
@@ -988,9 +1025,14 @@ export class ClientStore {
               : w;
           });
     const prevAsideMap = new Map(previousAsides.map((a) => [a.id, a]));
+    const freshEpoch = epoch ?? this.state.connectionEpoch;
     const asides =
       previousAsides.length === 0
-        ? incomingAsides
+        ? incomingAsides.map((a) =>
+            // A first snapshot already carrying history is fresh as of this
+            // epoch; cached history kept across reconnect keeps its older stamp.
+            a.messagesLoaded ? { ...a, messagesEpoch: freshEpoch } : a,
+          )
         : incomingAsides.map((a) => {
             const existing = prevAsideMap.get(a.id);
             return existing?.messagesLoaded
@@ -998,6 +1040,7 @@ export class ClientStore {
                   ...a,
                   messages: existing.messages,
                   messagesLoaded: true,
+                  messagesEpoch: existing.messagesEpoch,
                   hasMore: existing.hasMore,
                 })
               : a;
@@ -1013,8 +1056,7 @@ export class ClientStore {
     const dialogs = (msg.pendingDialogs as WireDialog[] | undefined) ?? [];
     this.options.onReconcileQuestionDrafts?.(dialogs);
     this.commit({
-      workspaces: this.retain(keepList(previous, workspaces)),
-      asides: this.retain(keepList(previousAsides, asides)),
+      ...this.retainBoth(keepList(previous, workspaces), keepList(previousAsides, asides)),
       workspaceIds: keepSet(
         this.state.workspaceIds,
         workspaces.map((w) => w.id),
@@ -1062,8 +1104,7 @@ export class ClientStore {
     let nextUi = extensionUi;
     for (const id of removedIds) nextUi = withoutOwner(nextUi, id);
     this.commit({
-      workspaces: nextWorkspaces === workspaces ? workspaces : this.retain(nextWorkspaces),
-      asides: nextAsides === asides ? asides : this.retain(nextAsides),
+      ...this.retainBoth(nextWorkspaces, nextAsides),
       workspaceIds:
         nextWorkspaces === workspaces ? workspaceIds : new Set(nextWorkspaces.map((w) => w.id)),
       commandsByAgent: keepRecord(commandsByAgent, commands),
@@ -1119,12 +1160,13 @@ export class ClientStore {
 
     const downgraded: string[] = [];
     const { workspaces, asides } = this.state;
+    const epoch = this.state.connectionEpoch;
     const nextWorkspaces = keepList(
       workspaces,
       workspaces.map((w) => {
         const frame = frameById.get(w.id);
         if (!frame) return w;
-        return keepRecord(w, applyMessagesPageToWorkspace(w, frame, downgraded));
+        return keepRecord(w, applyMessagesPageToWorkspace(w, frame, downgraded, epoch));
       }),
     );
     const nextAsides = keepList(
@@ -1132,15 +1174,13 @@ export class ClientStore {
       asides.map((a) => {
         const frame = frameById.get(a.id);
         if (!frame) return a;
-        return keepRecord(
-          a,
-          syncAsideSummary(a, applyMessagesPageToWorkspace(a, frame, downgraded)),
-        );
+        return keepRecord(a, applyMessagesPageToWorkspace(a, frame, downgraded, epoch));
       }),
     );
 
-    if (nextWorkspaces !== workspaces) patch.workspaces = this.retain(nextWorkspaces);
-    if (nextAsides !== asides) patch.asides = this.retain(nextAsides);
+    const retainedBoth = this.retainBoth(nextWorkspaces, nextAsides);
+    if (retainedBoth.workspaces !== workspaces) patch.workspaces = retainedBoth.workspaces;
+    if (retainedBoth.asides !== asides) patch.asides = retainedBoth.asides;
     this.commit(patch);
     return downgraded;
   }
@@ -1163,11 +1203,7 @@ export class ClientStore {
       ),
     }));
     this.commit({
-      workspaces:
-        mapped.workspaces === this.state.workspaces
-          ? mapped.workspaces
-          : this.retain(mapped.workspaces),
-      asides: mapped.asides === this.state.asides ? mapped.asides : this.retain(mapped.asides),
+      ...this.retainBoth(mapped.workspaces, mapped.asides),
       commandsByAgent: commands,
       extensionUi: keepUi(extensionUi, withoutOwner(extensionUi, workspaceId, agentId)),
       pendingDialogs: keepList(
@@ -1187,33 +1223,58 @@ export class ClientStore {
         ? (msg.pendingDelivery as Message["pendingDelivery"])
         : undefined;
     this.flushStreamEvents();
-    this.updateWorkspace(workspaceId, (w) => ({
-      ...w,
-      queued: (msg.queued as boolean | undefined) ?? w.queued,
-      messages: keepList(
-        w.messages,
-        w.messages.map((m) =>
-          m.id !== messageId
-            ? m
-            : keepRecord(m, {
-                ...withoutLiveTiming(m),
-                status,
-                content,
-                ...("queuedFor" in msg && {
-                  queuedFor: (msg.queuedFor as string | null) ?? undefined,
-                  canPromote: msg.canPromote === true || undefined,
+    const queuedFor = "queuedFor" in msg ? (msg.queuedFor as string | null) : null;
+    this.updateWorkspace(workspaceId, (w) => {
+      // A local command reply (e.g. /context) does not advance the session,
+      // so it must not clear the previous fork anchor, matching the server.
+      const stored = w.messages.find((m) => m.id === messageId);
+      const localCommand = Boolean(msg.localCommand) || Boolean(stored?.localCommand);
+      const queueClearsForkable =
+        !!queuedFor &&
+        !localCommand &&
+        (status === "queued" || status === "starting" || status === "dispatching");
+      return {
+        ...w,
+        queued: (msg.queued as boolean | undefined) ?? w.queued,
+        ...(queueClearsForkable &&
+          w.agents.some((a) => a.id === queuedFor && a.forkableMessageId) && {
+            agents: keepList(
+              w.agents,
+              w.agents.map((a) =>
+                a.id === queuedFor && a.forkableMessageId
+                  ? keepRecord(a, { ...a, forkableMessageId: null })
+                  : a,
+              ),
+            ),
+          }),
+        messages: keepList(
+          w.messages,
+          w.messages.map((m) =>
+            m.id !== messageId
+              ? m
+              : keepRecord(m, {
+                  ...withoutLiveTiming(m),
+                  status,
+                  content,
+                  ...("queuedFor" in msg && {
+                    queuedFor: (msg.queuedFor as string | null) ?? undefined,
+                    canPromote: msg.canPromote === true || undefined,
+                  }),
+                  ...("steering" in msg && { steering: msg.steering === true || undefined }),
+                  ...("quote" in msg && {
+                    quote: (msg.quote as MessageQuote | null) ?? undefined,
+                  }),
+                  ...("aside" in msg && { aside: msg.aside as Message["aside"] }),
+                  ...(m.kind === "user" && { pendingDelivery }),
+                  ...(events && { events }),
+                  ...(context !== undefined && { context }),
+                  ...(effort && { effort }),
+                  ...(thinking && { thinking }),
                 }),
-                ...("steering" in msg && { steering: msg.steering === true || undefined }),
-                ...("quote" in msg && { quote: (msg.quote as MessageQuote | null) ?? undefined }),
-                ...(m.kind === "user" && { pendingDelivery }),
-                ...(events && { events }),
-                ...(context !== undefined && { context }),
-                ...(effort && { effort }),
-                ...(thinking && { thinking }),
-              }),
+          ),
         ),
-      ),
-    }));
+      };
+    });
   }
 
   dispose(): void {

@@ -44,21 +44,25 @@ const presets: AgentPreset[] = [
   { name: "Ayanami", avatar: "avatars/Ayanami.jpg", color: "#A5B4FC" },
 ];
 
+const modelOpt = (
+  id: string,
+  label: string,
+  backend: ModelOption["backend"] = "pi",
+  extra: Partial<ModelOption> = {},
+): ModelOption => ({ id, label, backend, ...extra });
+
 const models: ModelOption[] = [
-  { id: "claude-opus-5-5", label: "opus 5.5", backend: "pi" },
-  { id: "claude-sonnet-5-5", label: "sonnet 5.5", backend: "pi" },
-  { id: "antigravity-acp/gemini-3-pro", label: "gemini 3 pro", backend: "pi" },
-  { id: "openai-codex/gpt-5.4", label: "gpt 5.4", backend: "codex" },
-  {
-    id: "gemini-4-carbon",
-    label: "gemini 4 carbon",
-    backend: "pi",
+  modelOpt("claude-opus-5-5", "opus 5.5"),
+  modelOpt("claude-sonnet-5-5", "sonnet 5.5"),
+  modelOpt("antigravity-acp/gemini-3-pro", "gemini 3 pro"),
+  modelOpt("openai-codex/gpt-5.4", "gpt 5.4", "codex"),
+  modelOpt("gemini-4-carbon", "gemini 4 carbon", "pi", {
     effortLevels: ["low", "medium", "high"],
     defaultEffort: "medium",
-  },
-  { id: "gemini-4-hydrogen", label: "gemini 4 hydrogen", backend: "pi" },
-  { id: "gemini-4-oxygen", label: "gemini 4 oxygen", backend: "pi" },
-  { id: "gemini-4-nitrogen", label: "gemini 4 nitrogen", backend: "pi" },
+  }),
+  modelOpt("gemini-4-hydrogen", "gemini 4 hydrogen"),
+  modelOpt("gemini-4-oxygen", "gemini 4 oxygen"),
+  modelOpt("gemini-4-nitrogen", "gemini 4 nitrogen"),
 ];
 
 function backgrounds(element: Element): string[] {
@@ -96,7 +100,6 @@ function asideInfo(
       author: "Allen",
       content: "Anchor message content",
     },
-    collapsed: false,
     advisors: {},
     turnCount: 2,
     latestPreview: "Perseus reply",
@@ -107,52 +110,35 @@ function asideInfo(
   };
 }
 
-function buildScenario(opts: { advisoryReadOnly?: boolean; collapsed?: boolean } = {}) {
-  const allen = makeAgent("a1", {
-    name: "Allen",
-    avatar: "avatars/Allen.jpg",
-    model: "openai-codex/gpt-5.4",
-    color: "#8AB4F8",
-  });
-  const perseus = makeAgent("adv1", {
-    name: "Perseus",
-    avatar: "avatars/Perseus.jpg",
-    model: "claude-opus-5-5",
-    color: "#C0C0C0",
+function presetAgent(
+  id: string,
+  name: string,
+  model: string,
+  color: string,
+  extra: Partial<ReturnType<typeof makeAgent>> = {},
+) {
+  return adv(id, name, { avatar: `avatars/${name}.jpg`, color, model, ...extra });
+}
+
+function buildScenario(opts: { advisoryReadOnly?: boolean } = {}) {
+  const allen = presetAgent("a1", "Allen", "openai-codex/gpt-5.4", "#8AB4F8");
+  const perseus = presetAgent("adv1", "Perseus", "claude-opus-5-5", "#C0C0C0", {
     context: { tokens: 42_000, window: 1_000_000 },
   });
-  const shorekeeper = makeAgent("adv2", {
-    name: "Shorekeeper",
-    avatar: "avatars/Shorekeeper.jpg",
-    model: "antigravity-acp/gemini-3-pro",
-    color: "#7DD3FC",
-  });
+  const shorekeeper = presetAgent("adv2", "Shorekeeper", "antigravity-acp/gemini-3-pro", "#7DD3FC");
   const parent = workspace("w1", { name: "fix/ws-reconnect-lock", agents: [allen] });
   const aside = workspace("aside-1", {
     agents: [perseus, shorekeeper],
     messagesLoaded: true,
     messages: [
-      message("d1", {
-        kind: "system",
-        agentId: null,
-        timestamp: 100,
-        asideDivider: {
-          kind: "parallel",
-          advisorNames: ["Perseus", "Shorekeeper"],
-          advisorIds: ["adv1", "adv2"],
-        },
+      dMsg("d1", 100, {
+        kind: "parallel",
+        advisorNames: ["Perseus", "Shorekeeper"],
+        advisorIds: ["adv1", "adv2"],
       }),
-      message("u1", {
-        kind: "user",
-        agentId: null,
-        content: "Check the lock ordering and read safety.",
-        timestamp: 110,
-      }),
-      message("r1", {
-        agentId: "adv1",
+      uMsg("u1", "Check the lock ordering and read safety.", 110),
+      rMsg("r1", "adv1", "Lock ordering looks sound; avoid holding across await.", 120, {
         replyTo: "u1",
-        content: "Lock ordering looks sound; avoid holding across await.",
-        timestamp: 120,
         events: [
           streamEvent("tool_use", { toolName: "Read", content: "**Read** `service/src/ws.ts`" }),
           streamEvent("tool_result", { toolName: "Read", toolResult: "ok" }),
@@ -161,7 +147,6 @@ function buildScenario(opts: { advisoryReadOnly?: boolean; collapsed?: boolean }
     ],
     aside: asideInfo("w1", "m1", {
       advisoryReadOnly: Boolean(opts.advisoryReadOnly),
-      collapsed: Boolean(opts.collapsed),
       turnCount: 2,
       latestPreview: "Lock ordering looks sound; avoid holding across await.",
       lastReplyByModel: {
@@ -178,12 +163,80 @@ function buildScenario(opts: { advisoryReadOnly?: boolean; collapsed?: boolean }
       },
     }),
   });
-  const anchor = message("m1", {
-    agentId: "a1",
-    content: "Let us serialize reconnects on a per-session lock.",
-    timestamp: 50,
-  });
+  const anchor = rMsg("m1", "a1", "Let us serialize reconnects on a per-session lock.", 50);
   return { parent, aside, anchor };
+}
+
+// Shared compact fixture/interaction helpers for the browser aside suite.
+function uMsg(
+  id: string,
+  content: string,
+  timestamp: number,
+  extra: Partial<Message> = {},
+): Message {
+  return message(id, { kind: "user", agentId: null, content, timestamp, ...extra });
+}
+
+function rMsg(
+  id: string,
+  agentId: string,
+  content: string,
+  timestamp: number,
+  extra: Partial<Message> = {},
+): Message {
+  return message(id, { agentId, content, timestamp, ...extra });
+}
+
+function dMsg(id: string, timestamp: number, asideDivider: NonNullable<Message["asideDivider"]>) {
+  return message(id, { kind: "system", agentId: null, timestamp, asideDivider });
+}
+
+function adv(id: string, name: string, extra: Partial<ReturnType<typeof makeAgent>> = {}) {
+  return makeAgent(id, { name, ...extra });
+}
+
+function browserAsideConfig(withCodexAuth = false) {
+  return {
+    presets,
+    models,
+    commands: [],
+    hosts: {},
+    ...(withCodexAuth
+      ? {
+          codexAuth: {
+            cliAvailable: true,
+            authenticated: true,
+            status: "authenticated",
+            checkedAt: 1,
+          },
+        }
+      : {}),
+  };
+}
+
+async function pressEl(element: Element, mobile: boolean): Promise<void> {
+  if (mobile) await tapCenter(element, true);
+  else await page.elementLocator(element).click();
+  await nextPaint();
+}
+
+async function bootBrowserAside(opts: {
+  parent: Workspace;
+  asides?: Workspace[];
+  config?: ReturnType<typeof browserAsideConfig>;
+  history: Message[];
+}) {
+  const { sock } = mountSocketApp(
+    opts.parent.id,
+    initFrame([opts.parent], {
+      ...(opts.asides ? { asides: opts.asides } : {}),
+      ...(opts.config ? { config: opts.config } : {}),
+    }),
+  );
+  socketReceiver(sock).historyPage(opts.parent.id, opts.history);
+  await document.fonts.ready;
+  await nextPaint();
+  return sock;
 }
 
 afterEach(async () => {
@@ -205,48 +258,31 @@ describe("Aside v11 visual & reading-anchor contract", () => {
       if (mobile) await emulateTouch(true);
 
       const { parent, aside, anchor } = buildScenario({ advisoryReadOnly: false });
+      // Archived by the local default rule: starts collapsed without any
+      // server-persisted collapse state.
       const collapsedAside: Workspace = {
         ...aside,
         id: "aside-collapsed",
+        archivedAt: 123,
+        messages: [
+          ...aside.messages,
+          rMsg("r2", "adv2", "Also verify reconnect backoff.", 130, { replyTo: "u1" }),
+        ],
         aside: asideInfo("w1", "m2", {
           advisoryReadOnly: true,
-          collapsed: true,
           turnCount: 4,
           latestPreview: "Collapsed summary line",
         }),
       };
-      const m2 = message("m2", {
-        agentId: "a1",
-        content: "Second anchor message.",
-        timestamp: 200,
-      });
-      const m3 = message("m3", {
-        agentId: "a1",
-        content: "Third message ready for new aside.",
-        timestamp: 250,
-      });
+      const m2 = rMsg("m2", "a1", "Second anchor message.", 200);
+      const m3 = rMsg("m3", "a1", "Third message ready for new aside.", 250);
 
-      const { sock } = mountSocketApp(
-        parent.id,
-        initFrame([parent], {
-          asides: [aside, collapsedAside],
-          config: {
-            presets,
-            models,
-            commands: [],
-            hosts: {},
-            codexAuth: {
-              cliAvailable: true,
-              authenticated: true,
-              status: "authenticated",
-              checkedAt: 1,
-            },
-          },
-        }),
-      );
-      socketReceiver(sock).historyPage(parent.id, [anchor, m2, m3]);
-      await document.fonts.ready;
-      await nextPaint();
+      await bootBrowserAside({
+        parent,
+        asides: [aside, collapsedAside],
+        config: browserAsideConfig(true),
+        history: [anchor, m2, m3],
+      });
 
       const card = get(`.aside-card[data-aside-id="${aside.id}"]`);
       const collapsed = get(`.aside-collapsed[data-aside-id="${collapsedAside.id}"]`);
@@ -270,40 +306,56 @@ describe("Aside v11 visual & reading-anchor contract", () => {
       }
 
       // 2. WCAG >= 4.5 contrast across header, capability note, buttons, body, and collapsed row.
-      expectLegible(get(".aside-card-label", card));
-      expectLegible(get(".aside-capability", card));
-      expectLegible(get(".aside-quote-bundle-btn", card));
-      expectLegible(get(".aside-collapse-btn", card));
-      expectLegible(get(".aside-turn-content p", card));
-      expectLegible(get(".aside-collapsed-summary", collapsed));
-      expectLegible(get(".aside-expand-btn", collapsed));
+      for (const sel of [
+        ".aside-card-label",
+        ".aside-capability",
+        ".aside-quote-bundle-btn",
+        ".aside-collapse-btn",
+        ".aside-turn-content p",
+      ]) {
+        expectLegible(get(sel, card));
+      }
+      for (const sel of [
+        ".aside-collapsed-summary",
+        ".aside-quote-bundle-btn",
+        ".aside-expand-btn",
+      ]) {
+        expectLegible(get(sel, collapsed));
+      }
+      const collapsedQuoteBtn = get(".aside-quote-bundle-btn", collapsed);
+      const collapsedExpandBtn = get(".aside-expand-btn", collapsed);
+      expect(collapsedQuoteBtn.textContent).toBe("Quote all");
+      expectHittable(collapsedQuoteBtn);
+      expectHittable(collapsedExpandBtn);
+      // Both collapsed actions stay inside the row without wrapping or overflowing.
+      expect(box(collapsedQuoteBtn).right).toBeLessThanOrEqual(box(collapsedExpandBtn).left);
+      expect(box(collapsedExpandBtn).right).toBeLessThanOrEqual(box(collapsed).right);
+      expect(
+        Math.abs(box(collapsedQuoteBtn).top - box(collapsedExpandBtn).top),
+      ).toBeLessThanOrEqual(2);
+      // Expand and Collapse share the same quiet inline-button visual styling.
+      const expandedCollapseBtn = get(".aside-collapse-btn", card);
+      expect(styleOf(collapsedExpandBtn).color).toBe(styleOf(expandedCollapseBtn).color);
+      expect(styleOf(collapsedExpandBtn).fontWeight).toBe(styleOf(expandedCollapseBtn).fontWeight);
+
+      // Clicking Quote all on the collapsed row populates the main composer quote bar without expanding.
+      await pressEl(collapsedQuoteBtn, mobile);
+      expect(
+        document.querySelector(`.aside-collapsed[data-aside-id="${collapsedAside.id}"]`),
+      ).not.toBeNull();
+      expect(document.querySelectorAll(".quote-bundle-chip").length).toBe(2);
+      await pressEl(get(".quote-bar-close"), mobile);
 
       // Verify advisory amber capability text contrast too (by expanding collapsedAside -> advisoryReadOnly).
-      if (mobile) {
-        await tapCenter(get(".aside-expand-btn", collapsed), true);
-      } else {
-        await page.elementLocator(get(".aside-expand-btn", collapsed)).click();
-      }
-      socketReceiver(sock).receive({
-        type: "workspace_updated",
-        workspace: {
-          ...collapsedAside,
-          messagesLoaded: true,
-          aside: { ...collapsedAside.aside!, collapsed: false },
-        },
-      });
-      await nextPaint();
+      await pressEl(get(".aside-expand-btn", collapsed), mobile);
+      // Expand is local: no workspace_updated round-trip is needed.
       const advisoryCard = get(`.aside-card[data-aside-id="${collapsedAside.id}"]`);
       const advisoryCap = get(".aside-capability.advisory", advisoryCard);
       expectLegible(advisoryCap);
 
       // 3. Nested flatness: expanded .step-group inside .aside-card has transparent background.
       const stepHeader = get(".step-header", card);
-      if (mobile) {
-        await tapCenter(stepHeader, true);
-      } else {
-        await page.elementLocator(stepHeader).click();
-      }
+      await pressEl(stepHeader, mobile);
       await expect.poll(() => card.querySelector(".step-group.open")).not.toBeNull();
       await expect.poll(() => card.querySelector("[data-folding]")).toBeNull();
       await nextPaint();
@@ -314,28 +366,17 @@ describe("Aside v11 visual & reading-anchor contract", () => {
 
       // 4. Advisor menu left-axis alignment & symmetrical Hand-off dialog.
       const advisorTrigger = get(".aside-advisor-trigger", card);
-      if (mobile) {
-        await tapCenter(advisorTrigger, true);
-      } else {
-        await page.elementLocator(advisorTrigger).click();
-      }
-      await nextPaint();
+      await pressEl(advisorTrigger, mobile);
       const menu = get(".aside-advisor-menu", card);
       const menuItems = [...menu.querySelectorAll(".aside-advisor-menu-item")];
       expect(menuItems.length).toBe(3);
-      const leftPositions = menuItems.map((item) => box(item).left);
-      for (const left of leftPositions) {
-        expect(Math.abs(left - leftPositions[0])).toBeLessThanOrEqual(1);
+      for (const item of menuItems) {
+        expect(Math.abs(box(item).left - box(menuItems[0]).left)).toBeLessThanOrEqual(1);
       }
       for (const item of menuItems) expectLegible(item);
 
       const handoffItem = menuItems[2];
-      if (mobile) {
-        await tapCenter(handoffItem, true);
-      } else {
-        await page.elementLocator(handoffItem).click();
-      }
-      await nextPaint();
+      await pressEl(handoffItem, mobile);
       const dialog = get(".aside-promote-dialog");
       expectInViewport(dialog);
       expectNoHorizontalOverflow(0, document.documentElement, dialog);
@@ -358,12 +399,10 @@ describe("Aside v11 visual & reading-anchor contract", () => {
         const scroller = get(".messages");
         scrollTo(scroller, scroller.scrollHeight);
         await nextPaint();
-        await tapCenter(msgAsideBtn, true);
       } else {
         await page.elementLocator(msgAsideBtn).hover();
-        await page.elementLocator(msgAsideBtn).click();
       }
-      await nextPaint();
+      await pressEl(msgAsideBtn, mobile);
 
       expect(get("#msg-m3").classList.contains("message-aside-anchored")).toBe(true);
       const popup = get(".aside-model-popup");
@@ -393,16 +432,17 @@ describe("Aside v11 visual & reading-anchor contract", () => {
           carbonBtn.getBoundingClientRect().top - scrollBox.getBoundingClientRect().top,
         );
         await nextPaint();
-        await tapCenter(carbonBtn, true);
-      } else {
-        await page.elementLocator(carbonBtn).click();
       }
-      await nextPaint();
+      await pressEl(carbonBtn, mobile);
 
-      expectHittable(get(".aside-scope-jump", dock));
-      expectHittable(get(".aside-scope-chip", dock));
-      expectHittable(get(".aside-scope-add", dock));
-      expectHittable(get(".aside-scope-close", dock));
+      for (const sel of [
+        ".aside-scope-jump",
+        ".aside-scope-chip",
+        ".aside-scope-add",
+        ".aside-scope-close",
+      ]) {
+        expectHittable(get(sel, dock));
+      }
       expectLegible(get(".aside-scope-chip-name", dock));
       expectLegible(get(".aside-model-continues", popup));
       expectHittable(get(".aside-model-carry-dismiss", popup));
@@ -427,16 +467,14 @@ describe("Aside v11 visual & reading-anchor contract", () => {
     "preserves readingAnchor scroll position during dual simultaneous streaming inside expanded aside ($width $theme)",
     async ({ width, height, theme }) => {
       await themedViewport(width, height, theme);
-      const allen = makeAgent("a1", { name: "Allen", model: "openai-codex/gpt-5.4" });
-      const perseus = makeAgent("adv1", {
-        name: "Perseus",
+      const allen = adv("a1", "Allen", { model: "openai-codex/gpt-5.4" });
+      const perseus = adv("adv1", "Perseus", {
         model: "claude-opus-5-5",
         busy: true,
         state: "working",
         lastStreamAt: 200,
       });
-      const laffey = makeAgent("adv2", {
-        name: "Laffey",
+      const laffey = adv("adv2", "Laffey", {
         model: "claude-sonnet-5-5",
         busy: true,
         state: "working",
@@ -444,52 +482,37 @@ describe("Aside v11 visual & reading-anchor contract", () => {
       });
       const parent = workspace("w1", { name: "Reader aside", agents: [allen] });
       const history: Message[] = Array.from({ length: 16 }, (_, i) =>
-        message(`m${i + 1}`, {
-          agentId: "a1",
-          timestamp: 100 + i,
-          content: `Main message ${i + 1}\n\n${"Context detail paragraph for reading continuity. ".repeat(3)}`,
-        }),
+        rMsg(
+          `m${i + 1}`,
+          "a1",
+          `Main message ${i + 1}\n\n${"Context detail paragraph for reading continuity. ".repeat(3)}`,
+          100 + i,
+        ),
       );
       const aside = workspace("aside-1", {
         agents: [perseus, laffey],
         messagesLoaded: true,
         messages: [
-          message("u1a", {
-            kind: "user",
-            agentId: null,
-            content: "Review concurrently",
-            timestamp: 500,
+          uMsg("u1a", "Review concurrently", 500, {
             aside: { fanout: "f1", index: 0, included: [] },
           }),
-          message("u1b", {
-            kind: "user",
-            agentId: null,
-            content: "Review concurrently",
-            timestamp: 501,
+          uMsg("u1b", "Review concurrently", 501, {
             aside: { fanout: "f1", index: 1, included: [] },
           }),
-          message("r1a", {
-            agentId: "adv1",
+          rMsg("r1a", "adv1", "Initial Perseus stream", 510, {
             replyTo: "u1a",
-            content: "Initial Perseus stream",
             status: "streaming",
-            timestamp: 510,
           }),
-          message("r1b", {
-            agentId: "adv2",
+          rMsg("r1b", "adv2", "Initial Laffey stream", 511, {
             replyTo: "u1b",
-            content: "Initial Laffey stream",
             status: "streaming",
-            timestamp: 511,
           }),
         ],
         aside: asideInfo("w1", "m16", { turnCount: 1 }),
       });
 
-      const { sock } = mountSocketApp(parent.id, initFrame([parent], { asides: [aside] }));
+      const sock = await bootBrowserAside({ parent, asides: [aside], history });
       const recv = socketReceiver(sock, aside.id);
-      socketReceiver(sock).historyPage(parent.id, history);
-      await document.fonts.ready;
       const scroll = get(".messages");
       await expect.poll(() => scrollGap(scroll)).toBeLessThanOrEqual(1);
 
@@ -515,20 +538,16 @@ describe("Aside v11 visual & reading-anchor contract", () => {
         );
         await nextPaint();
       }
-      recv.receive({
-        type: "message_done",
-        workspaceId: aside.id,
-        messageId: "r1b",
-        status: "done",
-        content: "Initial Laffey stream\n\nLaffey final multi-line answer.",
-      });
-      recv.receive({
-        type: "message_done",
-        workspaceId: aside.id,
-        messageId: "r1a",
-        status: "done",
-        content: "Initial Perseus stream\n\nPerseus final multi-line answer.",
-      });
+      const doneStream = (messageId: string, content: string) =>
+        recv.receive({
+          type: "message_done",
+          workspaceId: aside.id,
+          messageId,
+          status: "done",
+          content,
+        });
+      doneStream("r1b", "Initial Laffey stream\n\nLaffey final multi-line answer.");
+      doneStream("r1a", "Initial Perseus stream\n\nPerseus final multi-line answer.");
       await nextPaint();
 
       expect(Math.abs(rowOffset(scroll, anchor) - heldOffset)).toBeLessThanOrEqual(1.5);
@@ -539,6 +558,431 @@ describe("Aside v11 visual & reading-anchor contract", () => {
         (el) => el.textContent,
       );
       expect(authors).toEqual(["You", "Perseus", "Laffey"]);
+    },
+  );
+
+  it("centers short tool chips like ls symmetrically in collapsed and expanded step timelines", async () => {
+    await themedViewport(1280, 800, "light");
+    const allen = adv("a1", "Allen", { model: "openai-codex/gpt-5.4" });
+    const shorekeeper = adv("adv1", "Shorekeeper", { model: "antigravity-acp/gemini-3-pro" });
+    const parent = workspace("w1", { name: "Chip alignment", agents: [allen] });
+    const aside = workspace("aside-1", {
+      agents: [shorekeeper],
+      messagesLoaded: true,
+      messages: [
+        uMsg("u1", "Inspect files", 110),
+        rMsg("r1", "adv1", "Checked directory.", 120, {
+          replyTo: "u1",
+          events: [
+            streamEvent("tool_use", { toolName: "ls", content: "**Ls** `service/src`" }),
+            streamEvent("tool_use", { toolName: "find", content: "**Find** `*.ts`" }),
+            streamEvent("tool_use", { toolName: "grep", content: "**Grep** `aside`" }),
+          ],
+        }),
+      ],
+      aside: asideInfo("w1", "m1", { turnCount: 2 }),
+    });
+
+    await bootBrowserAside({ parent, asides: [aside], history: [rMsg("m1", "a1", "Anchor", 100)] });
+
+    const measureTextInsetDiff = (chip: Element) => {
+      const chipRect = chip.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(chip);
+      const textRect = range.getBoundingClientRect();
+      const leftInset = textRect.left - chipRect.left;
+      const rightInset = chipRect.right - textRect.right;
+      return Math.abs(leftInset - rightInset);
+    };
+
+    const card = get('.aside-card[data-aside-id="aside-1"]');
+    const miniChips = [...card.querySelectorAll(".step-tools .event-chip")];
+    const lsMini = miniChips.find((el) => el.textContent === "ls")!;
+    expect(lsMini).toBeTruthy();
+    expect(measureTextInsetDiff(lsMini)).toBeLessThanOrEqual(1.5);
+
+    await pressEl(get(".step-header", card), false);
+
+    const rowChips = [...card.querySelectorAll(".events-list .event-row .event-chip")];
+    const lsRow = rowChips.find((el) => el.textContent === "ls")!;
+    expect(lsRow).toBeTruthy();
+    expect(measureTextInsetDiff(lsRow)).toBeLessThanOrEqual(1.5);
+  });
+
+  it("quote jump lands the aside reply in the viewport past a long anchor message", async () => {
+    await themedViewport(1280, 800, "light");
+    const allen = adv("a1", "Allen", { model: "openai-codex/gpt-5.4" });
+    const perseus = adv("adv1", "Perseus", { model: "claude-opus-5-5", color: "#C0C0C0" });
+    const parent = workspace("w1", { name: "Long anchor", agents: [allen] });
+    const aside = workspace("aside-1", {
+      agents: [perseus],
+      messagesLoaded: true,
+      messages: [
+        uMsg("u1", "Review?", 110),
+        rMsg("r1", "adv1", "Short quoted take.", 120, { replyTo: "u1" }),
+      ],
+      aside: asideInfo("w1", "m1", { turnCount: 2, latestPreview: "Short quoted take." }),
+    });
+    const longAnchor = rMsg(
+      "m1",
+      "a1",
+      Array.from(
+        { length: 60 },
+        (_, i) => `Anchor paragraph ${i + 1}: a long message the reader must scroll past.`,
+      ).join("\n\n"),
+      50,
+    );
+    const quoting = uMsg("m2", "Apply the quoted take", 300, {
+      forwardRef: {
+        messageId: "r1",
+        workspaceId: "aside-1",
+        asideId: "aside-1",
+        anchorMessageId: "m1",
+        fromAgent: "Perseus",
+        fromAvatar: "P",
+        preview: "Short quoted take.",
+      },
+    });
+
+    await bootBrowserAside({ parent, asides: [aside], history: [longAnchor, quoting] });
+
+    await page.elementLocator(get("#msg-m2 .forward-ref")).click();
+    await expect
+      .poll(() =>
+        document.querySelector('[id="aside-msg:r1"]')?.classList.contains("message-highlight"),
+      )
+      .toBe(true);
+
+    const reply = get('[id="aside-msg:r1"]');
+    expectInViewport(reply);
+    const replyBox = box(reply);
+    const scrollBox = box(get(".messages"));
+    expect(replyBox.top).toBeGreaterThanOrEqual(scrollBox.top);
+    expect(replyBox.bottom).toBeLessThanOrEqual(scrollBox.bottom);
+    expect(document.activeElement).toBe(reply);
+    expect(get("#msg-m1").classList.contains("message-highlight")).toBe(false);
+  });
+
+  it("renders the same aside summary and advisor personas live and from a fresh snapshot", async () => {
+    await themedViewport(1280, 800, "light");
+    const allen = adv("a1", "Allen", { model: "openai-codex/gpt-5.4" });
+    const perseus = adv("adv1", "Perseus", { model: "claude-opus-5-5" });
+    const laffey = adv("adv2", "Laffey", { model: "claude-sonnet-5-5" });
+    const parent = workspace("w1", { name: "Snapshot equivalence", agents: [allen] });
+    const anchor = rMsg("m1", "a1", "Anchor", 50);
+    const asideMessages: Message[] = [
+      uMsg("u1a", "Review?", 110, { aside: { fanout: "f1", index: 0, included: [] } }),
+      uMsg("u1b", "Review?", 111, { aside: { fanout: "f1", index: 1, included: [] } }),
+      rMsg("r1b", "adv2", "Laffey take", 120, { replyTo: "u1b" }),
+      rMsg("r1a", "adv1", "Perseus take", 130, { replyTo: "u1a" }),
+    ];
+    const summary = asideInfo("w1", "m1", { turnCount: 3, latestPreview: "Perseus take" });
+    const capture = async () => {
+      const card = () => get('.aside-card[data-aside-id="aside-1"]');
+      await expect
+        .poll(() =>
+          [...card().querySelectorAll(".aside-advisor-trigger")].map((el) => el.textContent),
+        )
+        .toEqual(["Perseus", "Laffey"]);
+      const personas = [...card().querySelectorAll(".aside-advisor-trigger")].map(
+        (el) => el.textContent,
+      );
+      await page.elementLocator(get(".aside-collapse-btn", card())).click();
+      await nextPaint();
+      const collapsedSummary = get(".aside-collapsed-summary").textContent;
+      await page.elementLocator(get(".aside-expand-btn")).click();
+      await nextPaint();
+      return { personas, collapsedSummary };
+    };
+
+    const snapWorkspace = () =>
+      workspace("aside-1", {
+        agents: [perseus, laffey],
+        messagesLoaded: true,
+        messages: asideMessages,
+        aside: summary,
+      });
+    // Continuously connected view: the aside arrives over live frames.
+    const live = mountSocketApp(parent.id, initFrame([parent]));
+    const liveRecv = socketReceiver(live.sock);
+    const asideRecv = socketReceiver(live.sock, "aside-1");
+    liveRecv.historyPage(parent.id, [anchor]);
+    asideRecv.receive({
+      type: "aside_created",
+      aside: workspace("aside-1", {
+        agents: [perseus, laffey],
+        aside: asideInfo("w1", "m1", { turnCount: 0, latestPreview: "" }),
+      }),
+    });
+    for (const msg of asideMessages) asideRecv.append(msg);
+    asideRecv.receive({ type: "workspace_updated", workspace: snapWorkspace() });
+    await document.fonts.ready;
+    const liveView = await capture();
+    cleanupSocketApp();
+
+    // Fresh snapshot view: the same aside arrives in the init snapshot.
+    const freshAside = snapWorkspace();
+    await bootBrowserAside({ parent, asides: [freshAside], history: [anchor] });
+    const freshView = await capture();
+
+    expect(liveView.personas).toEqual(["Perseus", "Laffey"]);
+    expect(liveView.collapsedSummary).toContain("3 turns");
+    expect(freshView).toEqual(liveView);
+  });
+
+  it.each(
+    themes.flatMap((theme) => [
+      { width: 1280, height: 800, theme, mobile: false },
+      { width: 390, height: 844, theme, mobile: true },
+    ]),
+  )(
+    "renders joined effort styling, guest-limit CTA, and distinct quote-chip targets ($width $theme)",
+    async ({ width, height, theme, mobile }) => {
+      await themedViewport(width, height, theme);
+      if (mobile) await emulateTouch(true);
+      const allen = adv("a1", "Allen", { model: "openai-codex/gpt-5.4" });
+      const denia = adv("adv-c", "Denia", {
+        avatar: "avatars/Denia.jpg",
+        model: "gemini-4-carbon",
+        effort: "medium",
+      });
+      const indomitable = adv("adv-h", "Indomitable", {
+        avatar: "avatars/Indomitable.jpg",
+        model: "gemini-4-hydrogen",
+      });
+      const sigrika = adv("adv-o", "Sigrika", {
+        avatar: "avatars/Sigrika.jpg",
+        model: "gemini-4-oxygen",
+      });
+      const parent = workspace("w1", { name: "fix/ws-reconnect-lock", agents: [allen] });
+      const aside = workspace("aside-1", {
+        agents: [denia, indomitable, sigrika],
+        messagesLoaded: true,
+        messages: [
+          uMsg("u1", "Review the lock.", 100),
+          rMsg("r1", "adv-c", "Carbon take", 110, { replyTo: "u1" }),
+          rMsg("r2", "adv-h", "Hydrogen take", 120, { replyTo: "u1" }),
+          rMsg("r3", "adv-o", "Oxygen take", 130, { replyTo: "u1" }),
+        ],
+        aside: asideInfo("w1", "m1", { turnCount: 4, latestPreview: "Oxygen take" }),
+      });
+      await bootBrowserAside({
+        parent,
+        asides: [aside],
+        config: browserAsideConfig(true),
+        history: [rMsg("m1", "a1", "Anchor", 50)],
+      });
+      const card = get('.aside-card[data-aside-id="aside-1"]');
+
+      // Bundle quote chips: jump and remove are separate, hittable,
+      // keyboard-focusable targets that do not overlap.
+      await pressEl(get(".aside-quote-bundle-btn", card), mobile);
+      const chips = [...document.querySelectorAll(".quote-bundle-chip")];
+      expect(chips).toHaveLength(3);
+      const jumpBtn = get<HTMLButtonElement>(".quote-bundle-chip-jump", chips[0]);
+      const removeBtn = get<HTMLButtonElement>(".quote-bundle-chip-remove", chips[0]);
+      expectHittable(jumpBtn);
+      expectHittable(removeBtn);
+      expect(box(jumpBtn).right).toBeLessThanOrEqual(box(removeBtn).left + 1);
+      jumpBtn.focus();
+      expect(document.activeElement).toBe(jumpBtn);
+      await userEvent.tab();
+      await expect.poll(() => document.activeElement).toBe(removeBtn);
+      await pressEl(jumpBtn, mobile);
+      await expect
+        .poll(() => get('[id="aside-msg:r1"]').classList.contains("message-highlight"))
+        .toBe(true);
+      expect(document.querySelectorAll(".quote-bundle-chip")).toHaveLength(3);
+      await pressEl(removeBtn, mobile);
+      expect(document.querySelectorAll(".quote-bundle-chip")).toHaveLength(2);
+
+      // Live scope picker: the joined row's effort select carries the shared
+      // styling class and caret, and the guest-limit CTA is reachable.
+      await pressEl(get(".aside-card-body", card), mobile);
+      await pressEl(get(".aside-scope-add"), mobile);
+      const popup = get(".aside-model-popup");
+      expectInViewport(popup);
+      expectNoHorizontalOverflow(0, document.documentElement, popup);
+      const effort = get<HTMLSelectElement>("select.aside-model-effort", popup);
+      expect(effort.disabled).toBe(false);
+      expectHittable(effort);
+      expect(box(get(".aside-model-effort-caret", popup)).width).toBeGreaterThan(0);
+      const limit = get(".aside-model-limit", popup);
+      expectInViewport(limit);
+      expectHittable(get(".aside-model-limit-action", limit));
+      const nitrogenBtn = [...popup.querySelectorAll<HTMLButtonElement>(".aside-model-btn")].find(
+        (btn) => btn.textContent?.includes("gemini 4 nitrogen"),
+      )!;
+      expect(nitrogenBtn.disabled).toBe(true);
+      await userEvent.keyboard("{Escape}");
+      await nextPaint();
+      expect(document.querySelector(".aside-model-popup")).toBeNull();
+    },
+  );
+
+  it.each(
+    themes.flatMap((theme) => [
+      { width: 1280, height: 800, theme, mobile: false },
+      { width: 390, height: 844, theme, mobile: true },
+    ]),
+  )(
+    "A2 fork toggle aligns in place and the live confirm footer is legible and hittable ($width $theme)",
+    async ({ width, height, theme, mobile }) => {
+      await themedViewport(width, height, theme);
+      if (mobile) await emulateTouch(true);
+
+      const allen = presetAgent("a1", "Allen", "openai-codex/gpt-5.4", "#8AB4F8", {
+        forkableMessageId: "m1",
+      });
+      const perseus = presetAgent("adv1", "Perseus", "claude-opus-5-5", "#C0C0C0");
+      const parent = workspace("w1", { name: "Fork toggle aside", agents: [allen] });
+      const aside = workspace("aside-1", {
+        agents: [perseus],
+        messagesLoaded: true,
+        messages: [
+          uMsg("u1", "Review?", 110),
+          rMsg("r1", "adv1", "Perseus take", 120, { replyTo: "u1" }),
+        ],
+        aside: asideInfo("w1", "m1", { turnCount: 2, latestPreview: "Perseus take" }),
+      });
+      const anchor = rMsg("m1", "a1", "Anchor reply to fork from.", 50);
+      // Draft phase boots without the aside (its button on m1 would enter the
+      // live aside instead); the live phase reboots with the aside present.
+      await bootBrowserAside({
+        parent,
+        config: browserAsideConfig(true),
+        history: [anchor],
+      });
+
+      const centerYOf = (el: Element) => {
+        const b = box(el);
+        return (b.top + b.bottom) / 2;
+      };
+      const rowWith = (root: Element, text: string) =>
+        [...root.querySelectorAll(".aside-model-row")].find((r) => r.textContent?.includes(text))!;
+      const ensureVisible = async (el: Element, popup: Element) => {
+        if (!mobile) return;
+        const scroller = get(".aside-model-scroll", popup);
+        const elBox = box(el);
+        const scBox = box(scroller);
+        if (elBox.bottom > scBox.bottom || elBox.top < scBox.top) {
+          scroller.scrollTop += elBox.top - scBox.top;
+          await nextPaint();
+        }
+      };
+      const pressInPopup = async (el: Element, popup: Element) => {
+        await ensureVisible(el, popup);
+        await pressEl(el, mobile);
+      };
+      const expectAligned = (row: Element) => {
+        const persona = get(".aside-model-persona", row);
+        const label = get(".aside-model-ctx-label", row);
+        const dot = get(".aside-model-dot", row);
+        expect(Math.abs(centerYOf(persona) - centerYOf(label))).toBeLessThanOrEqual(1.5);
+        expect(Math.abs(centerYOf(persona) - centerYOf(dot))).toBeLessThanOrEqual(1.5);
+      };
+
+      // Draft phase: selecting the anchored author's row swaps the static
+      // fresh tag for the in-place toggle at exactly the same height.
+      get("#msg-m1").scrollIntoView({ block: "center" });
+      await nextPaint();
+      if (!mobile) await page.elementLocator(get("#msg-m1 .btn-aside")).hover();
+      await pressEl(get("#msg-m1 .btn-aside"), mobile);
+      let popup = get(".aside-model-popup");
+      expectInViewport(popup);
+      expectNoHorizontalOverflow(0, document.documentElement, popup);
+      let gptRow = rowWith(popup, "gpt 5.4");
+      expect(gptRow.textContent).toContain("· fresh");
+      await pressInPopup(get(".aside-model-btn", gptRow), popup);
+      await expect
+        .poll(() => gptRow.querySelector(".aside-model-ctx-label")?.textContent)
+        .toBe("fresh");
+      expectAligned(gptRow);
+      expectLegible(get(".aside-model-ctx-label", gptRow));
+      expectLegible(get(".aside-model-dot", gptRow));
+      const freshHeight = box(gptRow).height;
+      const draftToggle = get(".aside-model-ctx-toggle", gptRow);
+      await ensureVisible(draftToggle, popup);
+      expectHittable(draftToggle);
+      await pressInPopup(draftToggle, popup);
+      await expect
+        .poll(() => gptRow.querySelector(".aside-model-ctx-label")?.textContent)
+        .toBe("fork");
+      expect(Math.abs(box(gptRow).height - freshHeight)).toBeLessThanOrEqual(1);
+      expectAligned(gptRow);
+      expectLegible(get(".aside-model-ctx-label", gptRow));
+      cleanupSocketApp();
+      const sock = await bootBrowserAside({
+        parent,
+        asides: [aside],
+        config: browserAsideConfig(true),
+        history: [anchor],
+      });
+
+      // Live phase: a row click stages silently; only Add sends the invite.
+      const card = get('.aside-card[data-aside-id="aside-1"]');
+      card.scrollIntoView({ block: "center" });
+      await nextPaint();
+      await pressEl(get(".aside-card-body", card), mobile);
+      await pressEl(get(".aside-scope-add"), mobile);
+      popup = get(".aside-model-popup");
+      expectInViewport(popup);
+      expect(sock.frames("aside_invite")).toEqual([]);
+      gptRow = rowWith(popup, "gpt 5.4");
+      await pressInPopup(get(".aside-model-btn", gptRow), popup);
+      await expect
+        .poll(() => popup.querySelector(".aside-model-confirm-add")?.textContent)
+        .toBe("Add Allen");
+      expect(sock.frames("aside_invite")).toEqual([]);
+      const footer = get(".aside-model-confirm", popup);
+      expect(get(".aside-model-confirm-note", footer).textContent).toBe(
+        "Can't be removed once added",
+      );
+      for (const sel of [
+        ".aside-model-confirm-note",
+        ".aside-model-confirm-cancel",
+        ".aside-model-confirm-add",
+      ]) {
+        expectLegible(get(sel, footer));
+      }
+      expectHittable(get(".aside-model-confirm-cancel", footer));
+      expectHittable(get(".aside-model-confirm-add", footer));
+      expectAligned(gptRow);
+      const liveToggle = get(".aside-model-ctx-toggle", gptRow);
+      await ensureVisible(liveToggle, popup);
+      expectHittable(liveToggle);
+      await pressInPopup(liveToggle, popup);
+      await expect
+        .poll(() => gptRow.querySelector(".aside-model-ctx-label")?.textContent)
+        .toBe("fork");
+      expectLegible(get(".aside-model-ctx-label", gptRow));
+      expectAligned(gptRow);
+      expectNoHorizontalOverflow(0, document.documentElement, popup, footer);
+
+      await pressEl(get(".aside-model-confirm-cancel", footer), mobile);
+      await expect.poll(() => document.querySelector(".aside-model-confirm")).toBeNull();
+      expect(sock.frames("aside_invite")).toEqual([]);
+
+      popup = get(".aside-model-popup");
+      gptRow = rowWith(popup, "gpt 5.4");
+      await pressInPopup(get(".aside-model-btn", gptRow), popup);
+      await expect.poll(() => popup.querySelector(".aside-model-confirm-add")).not.toBeNull();
+      await pressInPopup(get(".aside-model-ctx-toggle", gptRow), popup);
+      await expect
+        .poll(() => gptRow.querySelector(".aside-model-ctx-label")?.textContent)
+        .toBe("fork");
+      await pressEl(get(".aside-model-confirm-add", popup), mobile);
+      const invite = sock.frames("aside_invite").at(-1)!;
+      expect(invite).toMatchObject({
+        type: "aside_invite",
+        asideId: "aside-1",
+        advisor: {
+          model: "openai-codex/gpt-5.4",
+          contextMode: "fork",
+          carryForward: false,
+        },
+      });
+      expectNoHorizontalOverflow(0, document.documentElement, popup);
     },
   );
 });

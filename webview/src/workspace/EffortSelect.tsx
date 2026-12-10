@@ -17,7 +17,7 @@ export function effortOf(
 }
 
 // Effort levels, "" for the model's default (`fallback`, when known): always
-// for a new agent, for a running one only while none is set (/effort moves
+// for a new agent, for a running one only while none is set (set_effort moves
 // between levels, not back to none). Nothing when there are no levels.
 export function EffortSelect({
   levels,
@@ -27,6 +27,7 @@ export function EffortSelect({
   className,
   label,
   fresh = false,
+  disabled = false,
 }: {
   levels: string[];
   fallback?: string;
@@ -35,11 +36,13 @@ export function EffortSelect({
   className?: string;
   label: string;
   fresh?: boolean;
+  disabled?: boolean;
 }) {
   if (levels.length === 0) return null;
   return (
     <select
       className={className}
+      disabled={disabled}
       aria-label={label}
       title={label}
       value={value}

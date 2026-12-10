@@ -61,17 +61,29 @@ export function useTranscriptChoice<T extends Choice>(name: string, initial: T) 
     scope && key && scope.choices.has(key) ? (scope.choices.get(key) as T) : initial,
   );
   const latest = useRef(value);
+  // A synchronous external writer (e.g. WorkspaceView force-expanding an
+  // aside before a quote jump) updates the shared map directly; adopt that
+  // value during render so the mounted row does not keep its stale state.
+  const stored = scope && key && scope.choices.has(key) ? (scope.choices.get(key) as T) : undefined;
+  if (stored !== undefined && !Object.is(stored, value)) {
+    latest.current = stored;
+    setValue(stored);
+  } else if (scope && key && stored === undefined && !Object.is(value, initial)) {
+    // No explicit override stored: follow the dynamic default (e.g. an
+    // aside archived or promoted after mount) instead of the mount-time one.
+    latest.current = initial;
+    setValue(initial);
+  }
   const set = useCallback(
     (action: SetStateAction<T>) => {
       const next = typeof action === "function" ? action(latest.current) : action;
       latest.current = next;
-      if (scope && key) {
-        if (next === initial) scope.choices.delete(key);
-        else scope.choices.set(key, next);
-      }
+      // Always store the explicit override, even when it equals the current
+      // initial, so a later initial change cannot silently replace it.
+      if (scope && key) scope.choices.set(key, next);
       setValue(next);
     },
-    [scope, key, initial],
+    [scope, key],
   );
   return [value, set] as const;
 }

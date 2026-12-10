@@ -54,6 +54,7 @@ import {
 import type { GitInfo, PrInfo } from "../repo/git";
 import {
   prepareSessionAttachments,
+  probeSessionLeafId,
   sessionCapabilities,
   type HostSessionHandle,
   type SessionEventMeta,
@@ -142,6 +143,7 @@ export interface WorkspaceCallbacks extends DispatchCallbacks {
       steering?: boolean;
       canPromote?: boolean;
       pendingDelivery?: Message["pendingDelivery"];
+      aside?: Message["aside"];
     },
   ) => void;
   onLeadTerminal?: (
@@ -153,7 +155,7 @@ export interface WorkspaceCallbacks extends DispatchCallbacks {
   ) => void;
   onLeadStop?: (workspace: Workspace, agentId?: string) => void;
   onAgentBusy?: (wsId: string, agentId: string, streamAt: number) => void;
-  onAgentIdle?: (wsId: string, agentId: string) => void;
+  onAgentIdle?: (wsId: string, agentId: string, forkableMessageId?: string | null) => void;
   prepareManualInput?: (
     workspace: Workspace,
     agentId: string,
@@ -246,8 +248,16 @@ export class Workspace {
     this.normalizedCwd =
       normalizedCwd ?? (fs.existsSync(cwd) ? fs.realpathSync.native(cwd) : path.resolve(cwd));
     this.hostRegistry = hostRegistry;
+    // Pre-upgrade saved asides carried a server-side `collapsed` flag; collapse
+    // is client-local now, so strip the legacy key on restore.
     this.aside = aside;
-    this.cachedAsideSummary = aside?.summary;
+    if (this.aside && "collapsed" in this.aside) {
+      const { collapsed: _legacyCollapsed, ...rest } = this.aside as AsideState & {
+        collapsed?: unknown;
+      };
+      this.aside = rest;
+    }
+    this.cachedAsideSummary = this.aside?.summary;
     this.createdAt = Date.now();
     this.lastActivityAt = this.createdAt;
     this.cb = cb;
@@ -572,7 +582,12 @@ export class Workspace {
   private endedTurn(entry: AgentEntry): void {
     entry.live.lastStreamAt = undefined;
     entry.live.retryLabel = undefined;
-    this.cb?.onAgentIdle?.(this.id, entry.info.id);
+    // Publish forkability with idle so clients learn it even if no later agent_updated follows.
+    this.cb?.onAgentIdle?.(
+      this.id,
+      entry.info.id,
+      this.forkableMessageId(entry, entry.session.getState()),
+    );
   }
 
   private recordResult(result: NonNullable<WorkspaceInfo["lastResult"]>, addUnread = true): void {
@@ -598,6 +613,9 @@ export class Workspace {
         ? {
             queuedFor: msg.queuedFor ?? null,
             steering: msg.steering ?? false,
+            // Rebuilt aside metadata (included) rides every input update so
+            // a live client matches a fresh snapshot.
+            ...(msg.aside && { aside: msg.aside }),
             ...(canPromoteQueued(msg, { unreported: this.projectLink?.unreported }) && {
               canPromote: true,
             }),
@@ -694,18 +712,19 @@ export class Workspace {
     });
   }
 
-  // A reply no result will finish: done as it stands, and clients told.
-  private settle(msg: Message): void {
+  // A reply no result will finish: settled as it stands, and clients told.
+  private settle(msg: Message, status: MessageStatus = "done"): void {
     if (msg.status !== "streaming") return;
-    msg.status = "done";
+    msg.status = status;
     clearLiveTiming(msg);
-    this.finishMessage(msg, "done");
+    this.finishMessage(msg, status);
   }
 
   // Every reply of the agent left streaming that no running turn will finish.
-  private settleStale(entry: AgentEntry): void {
+  private settleStale(entry: AgentEntry, status: MessageStatus = "done"): void {
     const live = entry.session.isRunning ? entry.live.currentMsg : null;
-    for (const m of this.messages) if (m.agentId === entry.info.id && m !== live) this.settle(m);
+    for (const m of this.messages)
+      if (m.agentId === entry.info.id && m !== live) this.settle(m, status);
     if (entry.live.currentMsg && !live) {
       entry.live.currentMsg = null;
       this.endedTurn(entry);
@@ -721,6 +740,14 @@ export class Workspace {
       else if (!isRetryPending(entry.dispatch.hold)) entry.dispatch.lastEnvelope = undefined;
       entry.live.currentMsg = this.makeAgentMsg(entry.info.id);
       if (opening?.input) entry.live.currentMsg.replyTo = opening.input.id;
+      else if (opening?.envelope.inputId) {
+        // Automatic replay re-sends the original envelope with no input row
+        // attached: link the reply to that original input (without
+        // re-admitting it) so its aside context counts as seen once this
+        // reply finishes done.
+        const originalId = opening.envelope.inputId;
+        if (this.findMessage(originalId)) entry.live.currentMsg.replyTo = originalId;
+      }
       entry.turns.input?.replies.push(entry.live.currentMsg.id);
       this.pushMessage(entry.live.currentMsg);
     }
@@ -927,16 +954,26 @@ export class Workspace {
             currentMsg.content =
               "*(no output — the session ended without producing anything; check network/credentials or server logs)*";
           }
-          currentMsg.status = "done";
+          // Pi abort() emits this interrupted result synchronously, before
+          // finalizeAbort can settle a restart as outcome_unknown.
+          const terminalStatus: MessageStatus =
+            this.aside && event.interrupted && entry.live.abortingBy === "restart"
+              ? "outcome_unknown"
+              : "done";
+          currentMsg.status = terminalStatus;
           clearLiveTiming(currentMsg);
           // The retry succeeded; "API retry 2/10 in 5s" is no longer true.
           clearRetry(currentMsg, event);
           this.recordTerminalContext(entry, currentMsg, event.context, contextPending);
           if (event.effort) currentMsg.effort = event.effort;
           if (event.thinking) currentMsg.thinking = event.thinking;
+          // Only a clean (non-interrupted) Pi result carries its fork anchor;
+          // an interrupted reply must never look forkable.
+          if (!event.interrupted && event.piForkAnchor)
+            currentMsg.piForkAnchor = event.piForkAnchor;
           this.finishMessage(
             currentMsg,
-            "done",
+            terminalStatus,
             definedFields({
               context: currentMsg.context,
               effort: event.effort || undefined,
@@ -1096,7 +1133,13 @@ export class Workspace {
     color: string,
     config: Partial<SessionConfig>,
     account?: string,
-    options?: { announce?: boolean; announceText?: string; handoff?: AgentHandoffSeed },
+    options?: {
+      announce?: boolean;
+      announceText?: string;
+      handoff?: AgentHandoffSeed;
+      // Pre-materialized Pi session to resume on first send (aside fork).
+      initialSession?: { sessionId: string; sessionFile: string };
+    },
   ): AgentInfo {
     const host = this.hostRegistry.get(this.hostId);
     if (!host) throw new Error(`Host not found: ${this.hostId}`);
@@ -1119,6 +1162,7 @@ export class Workspace {
       cwd: this.cwd,
       model,
       ...config,
+      ...(options?.initialSession ? { initialSession: options.initialSession } : undefined),
       ...(this.aside ? { readOnly: true } : undefined),
       ...this.sessionStorage(),
     });
@@ -1169,6 +1213,7 @@ export class Workspace {
     });
     session.on("thinking_levels", () => updateAgent(true));
     session.on("effort_preset_cleared", () => updateAgent(false));
+    session.on("config_applied", () => updateAgent(false));
     this.dispatcher.attachSession(agentId, session);
     session.on("extension_ui", ({ processGeneration, change }: ExtensionUiEvent) => {
       const entry = this.agents.get(agentId);
@@ -1491,13 +1536,20 @@ export class Workspace {
     );
   }
 
-  private handleEffortCommand(arg: string, agent: AgentEntry): string {
-    const model = agent.info.model;
+  private effortAvailabilityProblem(agent: AgentEntry, model: string): string | undefined {
     const levels = this.effortLevels(agent, model);
     if (!levels) return `Effort levels for ${model} are not yet known.`;
     if (levels.length === 0) {
       return `**${agent.info.name}** (${model}) does not support effort levels.`;
     }
+    return undefined;
+  }
+
+  private handleEffortCommand(arg: string, agent: AgentEntry): string {
+    const model = agent.info.model;
+    const unavailable = this.effortAvailabilityProblem(agent, model);
+    if (unavailable) return unavailable;
+    const levels = this.effortLevels(agent, model)!;
 
     const current = agent.session.getState().config.effort;
     const levelList = levels.map((l) => (l === current ? `**${l}**` : `\`${l}\``)).join(" · ");
@@ -1519,13 +1571,37 @@ export class Workspace {
     if (level === current) {
       return `Effort for **${agent.info.name}** is already **${level}**.`;
     }
+    const problem = this.applyEffortChange(agent, level);
+    if (problem) return problem;
+    return `Effort for **${agent.info.name}** set to **${level}**${current ? ` (was ${current})` : ""}. ${this.appliesWhen(agent)}`;
+  }
+
+  private applyEffortChange(agent: AgentEntry, level: string): string | undefined {
+    const model = agent.info.model;
+    const unavailable = this.effortAvailabilityProblem(agent, model);
+    if (unavailable) return unavailable;
+    const levels = this.effortLevels(agent, model)!;
+    if (!levels.includes(level)) {
+      const current = agent.session.getState().config.effort;
+      const levelList = levels.map((l) => (l === current ? `**${l}**` : `\`${l}\``)).join(" · ");
+      return `Invalid effort level \`${level}\` for ${model}. Available: ${levelList}`;
+    }
     if (!agent.session.setEffort) {
       return `**${agent.info.name}** does not support changing the effort level.`;
     }
-
     agent.session.setEffort(level);
     this.cb?.onAgentUpdated?.(this.id, this.agentInfo(agent));
-    return `Effort for **${agent.info.name}** set to **${level}**${current ? ` (was ${current})` : ""}. ${this.appliesWhen(agent)}`;
+    return undefined;
+  }
+
+  setAgentEffort(agentId: string, effort: string): void {
+    const agent = this.agents.get(agentId);
+    if (!agent) throw new Error("Agent not found");
+    const level = effort.trim().toLowerCase();
+    if (!level) throw new Error("Invalid effort level");
+    if (level === agent.session.getState().config.effort) return;
+    const problem = this.applyEffortChange(agent, level);
+    if (problem) throw new Error(problem);
   }
 
   private appliesWhen(agent: AgentEntry): string {
@@ -1594,9 +1670,12 @@ export class Workspace {
         })),
         fromAgent: quote.sources.length === 1 ? quote.sources[0].agentName : "Aside",
         fromAvatar: quote.sources[0]?.agentAvatar ?? "",
-        preview: quote.sources
-          .map((s) => `${s.agentName}: ${clipAsidePreview(s.content, 60)}`)
-          .join(" · "),
+        preview:
+          quote.sources.length === 1
+            ? clipAsidePreview(quote.sources[0].content, 80)
+            : quote.sources
+                .map((s) => `${s.agentName}: ${clipAsidePreview(s.content, 60)}`)
+                .join(" · "),
       };
     } else if (quote) {
       const sourceId = quote.workspaceId;
@@ -1675,7 +1754,7 @@ export class Workspace {
       attachmentIds?: string[];
     }>,
     onAccepted?: () => void,
-  ): Promise<void> {
+  ): Promise<{ failedTargets: Array<{ agentId: string; error: string }> }> {
     this.dispatcher.assertWritable();
     if (!targets.length) throw new Error("No target advisors specified");
     const resolved = targets.map((t) => {
@@ -1684,20 +1763,60 @@ export class Workspace {
       return { agent, ...t };
     });
     const fanout = genId("fanout");
-    const sends = resolved.map((t, index) =>
+    // Target 0 alone first: its failure throws. Later failures are collected
+    // in failedTargets, whether thrown synchronously below or rejected.
+    const sends: Promise<void>[] = [];
+    const sendAgentIds: string[] = [];
+    const failedTargets: Array<{ agentId: string; error: string }> = [];
+    const first = resolved[0];
+    sends.push(
       this.dispatcher.admitManual(
-        t.agent,
+        first.agent,
         content,
-        t.prompt,
+        first.prompt,
         {
-          aside: { fanout, index, included: t.included },
-          ...(t.attachmentIds?.length ? { attachmentIds: t.attachmentIds } : undefined),
+          aside: { fanout, index: 0, included: first.included },
+          ...(first.attachmentIds?.length ? { attachmentIds: first.attachmentIds } : undefined),
         },
         false,
-        index === 0 ? onAccepted : undefined,
+        onAccepted,
       ),
     );
-    await Promise.all(sends);
+    sendAgentIds.push(first.agentId);
+    for (let index = 1; index < resolved.length; index++) {
+      const t = resolved[index];
+      try {
+        sends.push(
+          this.dispatcher.admitManual(
+            t.agent,
+            content,
+            t.prompt,
+            {
+              aside: { fanout, index, included: t.included },
+              ...(t.attachmentIds?.length ? { attachmentIds: t.attachmentIds } : undefined),
+            },
+            false,
+          ),
+        );
+        sendAgentIds.push(t.agentId);
+      } catch (error) {
+        failedTargets.push({
+          agentId: t.agentId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    const settled = await Promise.allSettled(sends);
+    for (let index = 0; index < settled.length; index++) {
+      const outcome = settled[index];
+      if (outcome.status !== "rejected") continue;
+      if (index === 0) throw outcome.reason;
+      failedTargets.push({
+        agentId: sendAgentIds[index],
+        error: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
+      });
+    }
+    return { failedTargets };
   }
 
   private replaceSteeredReply(entry: AgentEntry, msg: Message): void {
@@ -1931,7 +2050,12 @@ export class Workspace {
         by === "lead" ? "Cancelled by project lead" : "Cancelled by user",
       );
     if (busy && entry.turns.input) entry.turns.input.stopped = by;
-    entry.session.abort();
+    entry.live.abortingBy = by;
+    try {
+      entry.session.abort();
+    } finally {
+      entry.live.abortingBy = undefined;
+    }
     this.finalizeAbort(entry, busy, by);
   }
 
@@ -2012,12 +2136,16 @@ export class Workspace {
       entry.turns.pendingFailures = [];
       this.dispatcher.dropRetry(entry);
     }
+    // A graceful restart settles an aside reply as outcome_unknown (never
+    // done) so a queued follow-up keeps anchor context, attachments, and
+    // carry-forward; root workspaces keep the done settlement untouched.
+    const staleStatus: MessageStatus = by === "restart" && this.aside ? "outcome_unknown" : "done";
     if (entry.live.currentMsg && entry.live.currentMsg.status === "streaming") {
       entry.live.currentMsg.content = withInterrupted(entry.live.currentMsg.content);
-      this.settle(entry.live.currentMsg);
+      this.settle(entry.live.currentMsg, staleStatus);
     }
     entry.live.currentMsg = null;
-    this.settleStale(entry);
+    this.settleStale(entry, staleStatus);
     this.endedTurn(entry);
     if (scheduleDequeue && !this.disposed) this.dispatcher.scheduleDequeueLater(entry);
   }
@@ -2069,10 +2197,72 @@ export class Workspace {
         effortLevels: this.effortLevels(a, a.info.model) ?? [],
         fast: Boolean(state.config.fast),
         backgroundTasks: a.session.backgroundTaskList ?? [],
+        forkableMessageId: this.forkableMessageId(a, state),
         context,
         wake: a.session.wake ?? null,
       }),
     };
+  }
+
+  // Admission probe sharing agentInfo logic; allowArchived for sendAside's
+  // load-before-unarchive, while the projection keeps archived null.
+  forkableMessageIdFor(a: AgentEntry, opts?: { allowArchived?: boolean }): string | null {
+    return this.forkableMessageId(a, a.session.getState(), opts);
+  }
+
+  // Forkable only if the last clean done Pi reply is still the current
+  // leaf, the agent is idle, and nothing of its is queued after it.
+  private forkableMessageId(
+    a: AgentEntry,
+    state: SessionState,
+    opts?: { allowArchived?: boolean },
+  ): string | null {
+    // Archived (unless allowed) is never forkable, regardless of residency.
+    if (this.aside || !this.messagesLoaded || (!opts?.allowArchived && this.isArchived))
+      return null;
+    if (state.config.backend !== "pi") return null;
+    if (a.session.isRunning || a.live.currentMsg) return null;
+    if (a.dispatch.phase.kind !== "idle") return null;
+    if (this.agentState(a) !== "idle") return null;
+    if (isRetryPending(a.dispatch.hold)) return null;
+    if (a.turns.input?.stopped) return null;
+    if (!state.sessionId || !state.sessionFile) return null;
+    let candidate: Message | undefined;
+    let candidateIndex = -1;
+    for (let i = this.messages.length - 1; i >= 0; i--) {
+      const m = this.messages[i];
+      if (m.kind !== "agent" || m.agentId !== a.info.id || m.localCommand) continue;
+      candidate = m;
+      candidateIndex = i;
+      break;
+    }
+    if (!candidate || candidate.status !== "done" || !candidate.piForkAnchor) return null;
+    if (candidate.model !== undefined && candidate.model !== a.info.model) return null;
+    const anchor = candidate.piForkAnchor;
+    if (anchor.sessionId !== state.sessionId || anchor.sessionFile !== state.sessionFile)
+      return null;
+    for (let i = candidateIndex + 1; i < this.messages.length; i++) {
+      const m = this.messages[i];
+      if (m.localCommand) continue;
+      if (m.agentId === a.info.id) return null;
+      if (m.queuedFor === a.info.id) return null;
+    }
+    if (
+      this.messages.some(
+        (m) =>
+          m.queuedFor === a.info.id &&
+          (m.status === "queued" || m.status === "starting" || m.status === "dispatching"),
+      )
+    )
+      return null;
+    // On-disk leaf must still match the anchor; cached for projection,
+    // strict (uncached) for admission.
+    const nativeSession = { id: state.sessionId, file: state.sessionFile };
+    const leafId = probeSessionLeafId(nativeSession, this.cwd, {
+      cached: !opts?.allowArchived,
+    });
+    if (leafId !== anchor.leafId) return null;
+    return candidate.id;
   }
 
   // Undefined hides occupancy for fresh, cleared, and archived histories.
@@ -2247,7 +2437,13 @@ export class Workspace {
       const msg = {
         ...m,
         kind: m.kind ?? (m.agentId === null ? "user" : "agent"),
-        status: m.status === "streaming" ? ("done" as MessageStatus) : m.status,
+        // An aside's interrupted streaming reply is outcome_unknown, never
+        // done: no later turn may treat it as completed (anchor context,
+        // attachments, and carry-forward still apply to the next turn).
+        status:
+          m.status === "streaming"
+            ? ((state.aside ? "outcome_unknown" : "done") as MessageStatus)
+            : m.status,
       };
       // A Pi reservation before its boundary is safe to release. Once either
       // backend crossed the durable write fence, restore settles it as unknown.
