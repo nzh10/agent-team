@@ -860,12 +860,11 @@ export class Workspace {
               e.subagent?.taskId === taskId,
             agentId,
           )?.message;
-        if (owner && (owner !== entry.live.currentMsg || enrichment)) {
+        if (owner) {
           this.streamSubagent(owner, event);
           if (enrichment || event.kind === "subagent_done") this.cb?.onSaveNow?.();
-          return;
         }
-        if (enrichment) return;
+        return;
       }
 
       const batch = this.leadOutage?.agentId === agentId && this.leadOutage.batch;
@@ -924,8 +923,6 @@ export class Workspace {
           this.pushSystemMessage(event.content);
           return;
         }
-        // A card update whose card is in no loaded message (see above).
-        if (event.kind === "subagent_progress" || event.kind === "subagent_done") return;
         // A task no turn of ours started: its card gets a reply of its own,
         // finished at once; its updates find it like any finished card's.
         if (event.kind === "subagent_start") {
@@ -1106,10 +1103,6 @@ export class Workspace {
       }
 
       const msg = this.ensureAgentMsg(entry);
-      if (event.kind === "subagent_progress" || event.kind === "subagent_done") {
-        this.streamSubagent(msg, event);
-        return;
-      }
       const { owner, projected } = projectReplyEvent(this.messages, msg, event);
       if (owner === msg && event.kind === "compact" && event.context !== undefined) {
         this.updateLastContext(entry, event.context);

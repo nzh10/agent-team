@@ -79,6 +79,17 @@ function makeWorkspace(
   return { ws, session, agent, registry, agentMsgs };
 }
 
+it("drops recovery completions without a start card, even while a turn is opening", () => {
+  const { session, agentMsgs } = makeWorkspace();
+  session.isRunning = true;
+  session.emit("event", {
+    kind: "subagent_done",
+    content: "",
+    subagent: { taskId: "pi:lost/missing", description: "", status: "stopped" },
+  });
+  expect(agentMsgs()).toEqual([]);
+});
+
 it("refreshes the root clock when only foreground child activity time changes", async () => {
   const h = piHarness(files);
   const onAgentUpdated = vi.fn<NonNullable<WorkspaceCallbacks["onAgentUpdated"]>>();

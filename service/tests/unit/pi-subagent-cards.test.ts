@@ -61,12 +61,11 @@ function harness(
   return { cards, events, request };
 }
 describe("Pi child cards", () => {
-  it("refreshes and anchors the first detached siblings after empty startup recovery", async () => {
-    const { cards, events, request } = harness();
+  it("anchors new detached siblings after empty startup and requires proof before retiring them", async () => {
+    const { cards, events, request } = harness([], "owner");
     request.mockResolvedValueOnce({ asyncSnapshot: { runs: [] } });
     await cards.recover(null, true);
-    expect(request).not.toHaveBeenCalled();
-    await cards.refresh();
+    expect(request).toHaveBeenCalledExactlyOnceWith("status");
 
     cards.start("launch", { async: true, tasks: [{ agent: "tester" }, { agent: "tester" }] });
     cards.tool("launch", { runId: "run", asyncDir: dir() }, true);
@@ -76,7 +75,19 @@ describe("Pi child cards", () => {
       { toolUseId: "launch", subagent: { taskId: "pi:run/step%3A0", cancellable: true } },
       { toolUseId: "launch", subagent: { taskId: "pi:run/step%3A1", cancellable: true } },
     ]);
-    expect(cards.targets).toHaveLength(2);
+    await cards.recover("owner");
+    for (const reply of [
+      { text: "no snapshot" },
+      { asyncSnapshot: { runs: [], omitted: { runs: 1 } } },
+    ]) {
+      request.mockResolvedValueOnce(reply);
+      await cards.refresh();
+      expect(cards.targets).toHaveLength(2);
+    }
+    request.mockResolvedValueOnce({ asyncSnapshot: { runs: [] } });
+    await cards.refresh();
+    expect(cards.targets).toEqual([]);
+    expect(events.filter((e) => e.kind === "subagent_done")).toHaveLength(2);
   });
 
   it("joins out-of-order completions to the seeded sibling and ignores management calls", () => {
@@ -385,6 +396,32 @@ describe("Pi child cards", () => {
     await fresh.cards.recover(owner);
     expect(trace(fresh.events)).toMatchObject([{ kind: "thinking", content: "Native history" }]);
     expect(fresh.events.at(-1)?.subagent?.usage?.totalTokens).toBe(0);
+
+    writeStatus(asyncDir, {
+      mode: "workflow",
+      runId: "run",
+      sessionId: owner,
+      state: "complete",
+      steps: [{ ...step, status: "detached" }],
+    });
+    const statusFile = path.join(childDir, "status.json");
+    const partial = '{"runId":';
+    for (const status of [
+      partial,
+      { ...child, sessionId: "other" },
+      { ...child, steps: [] },
+      null,
+    ]) {
+      if (status === null) fs.unlinkSync(statusFile);
+      else
+        fs.writeFileSync(statusFile, typeof status === "string" ? status : JSON.stringify(status));
+      const detached = harness([target], owner);
+      await detached.cards.recover(owner);
+      expect(detached.cards.targets).toEqual(status === partial ? [target] : []);
+      expect(detached.events.map((e) => [e.kind, e.subagent?.status])).toEqual(
+        status === partial ? [] : [["subagent_done", "stopped"]],
+      );
+    }
   });
 
   it("stops only the verified single runner for a cold workflow child", async () => {
@@ -432,11 +469,19 @@ describe("Pi child cards", () => {
       state: "complete",
       steps: [{ status: "completed", savedOutputPath: "final.md" }],
     };
-    writeStatus(asyncDir, status);
     fs.writeFileSync(path.join(asyncDir, "final.md"), "cold output");
+    for (const override of [{ sessionId: "other" }, { runId: "other" }, { steps: [] }]) {
+      writeStatus(asyncDir, { ...status, ...override });
+      const { cards, events } = harness([target]);
+      await cards.recover("owner");
+      expect(cards.targets).toEqual([]);
+      expect(cards["runs"].size).toBe(0);
+      expect(events.map((e) => [e.kind, e.subagent?.status, e.subagent?.summary])).toEqual([
+        ["subagent_done", "stopped", undefined],
+      ]);
+    }
+    writeStatus(asyncDir, status);
     const { cards, events } = harness([target]);
-    await cards.recover("different-session");
-    expect(events).toEqual([]);
     await cards.recover("owner");
     expect(events.at(-1)).toMatchObject({
       kind: "subagent_done",
@@ -447,11 +492,18 @@ describe("Pi child cards", () => {
     const outside = path.join(dir(), "outside.md");
     fs.writeFileSync(outside, "unrelated output");
     fs.linkSync(outside, path.join(asyncDir, "linked.md"));
-    status.steps[0].savedOutputPath = "linked.md";
+    status.steps[0] = { status: "running", savedOutputPath: "linked.md" };
     writeStatus(asyncDir, status);
-    await next.cards.recover("owner");
+    next.request.mockResolvedValueOnce(statusReply([progress]));
+    await next.cards.recover("owner", true);
     expect(next.cards.targets).toEqual([target]);
-    expect(next.request).not.toHaveBeenCalled();
+    await next.cards.recover("owner");
+    expect(next.cards.targets).toEqual([]);
+    expect(next.events.at(-1)?.subagent).toMatchObject({
+      status: "completed",
+      summary: "Checking",
+    });
+    next.request.mockResolvedValueOnce({ asyncSnapshot: { runs: [] } });
     await next.cards.recover("owner", true);
     expect(next.request).toHaveBeenCalledWith("status", {
       id: "run",

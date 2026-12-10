@@ -1060,6 +1060,59 @@ describe("PiSession dispatch and stream state", () => {
 });
 
 describe("native Pi session recovery", { tags: ["fast"] }, () => {
+  it("clears old child tasks and fences the retiring Pi process during provider drain", async () => {
+    const { provider } = privateAcpRoute();
+    const drain = deferred();
+    vi.spyOn(provider, "draining", "get").mockReturnValueOnce(drain.promise);
+    const taskId = "pi:run/step%3A0";
+    const h = harness({
+      options: { provider },
+      state(config) {
+        const state = confirmed(config);
+        fs.writeFileSync(
+          path.join(config.cwd, "status.json"),
+          JSON.stringify({
+            sessionId: state.sessionFile,
+            runId: "run",
+            steps: [{ status: "running" }],
+          }),
+        );
+        return { ...state, asyncTasks: [{ runId: "run", asyncDir: config.cwd, taskId }] };
+      },
+    });
+    const { session, emit } = h;
+    const event = vi.fn<(e: StreamEvent) => void>();
+    session.on("event", event);
+    await vi.waitFor(() => expect(session.backgroundTaskList).toHaveLength(1));
+    await session.send("work");
+    readRecordedPrompt(emit);
+    emit(assistantEnd([{ type: "text", text: "done" }]));
+    emit(piFrame("agent_settled"));
+    try {
+      expect(h.done).not.toHaveBeenCalled();
+      session.resetContext();
+      expect(session.getState().asyncTasks).toEqual([]);
+      expect(event.mock.lastCall?.[0]).toMatchObject({
+        kind: "subagent_done",
+        subagent: { taskId, status: "stopped" },
+      });
+      await h.register.mock.calls[0][0].onOp?.({
+        kind: "jobs_changed",
+        started: { runId: "old", asyncDir: h.dir },
+      });
+      expect(session["children"]["runs"].size).toBe(0);
+      const reopening = session.ensureStarted();
+      drain.resolve();
+      await reopening;
+      expect(h.clients).toHaveLength(2);
+      expect(session.getState().sessionFile).not.toBe(h.state!.sessionFile);
+      expect(session.getState().asyncTasks).toEqual([]);
+      expect(h.done.mock.lastCall?.[0]).toMatchObject({ kind: "result", interrupted: true });
+    } finally {
+      drain.resolve();
+    }
+  });
+
   it.each(["wrong owner", "not line one", "empty cwd", "hardlink", "missing"])(
     "refuses a saved session with %s before spawning",
     async (invalid) => {

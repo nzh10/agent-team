@@ -94,7 +94,13 @@ type Card = {
 };
 
 type CallMode = "ignore" | "launch" | "foreground";
-type Run = { asyncDir: string; callId?: string; seeds?: Map<string, Seed>; restored?: boolean };
+type Run = {
+  asyncDir: string;
+  callId?: string;
+  seeds?: Map<string, Seed>;
+  restored?: boolean;
+  observedDisk?: boolean;
+};
 type TerminalHint = { status: Status; output?: string; data: Row };
 
 export class PiSubagents {
@@ -138,7 +144,12 @@ export class PiSubagents {
     const prev = this.runs.get(started.runId);
     const callId = prev?.callId ?? started.toolCallId;
     const seeds = prev?.seeds ?? (callId ? this.seeds.get(callId) : undefined);
-    this.runs.set(started.runId, { asyncDir: started.asyncDir, callId, seeds });
+    this.runs.set(started.runId, {
+      asyncDir: started.asyncDir,
+      callId,
+      seeds,
+      observedDisk: prev?.asyncDir === started.asyncDir && prev.observedDisk,
+    });
     if (started.toolCallId) this.calls.delete(started.toolCallId);
   }
 
@@ -172,6 +183,27 @@ export class PiSubagents {
         this.show("subagent_done", card.info);
       }
     }
+  }
+
+  endAsync() {
+    this.closed = true;
+    const targets = this.targets;
+    this.active.clear();
+    for (const { taskId } of targets) this.settleMissing(taskId);
+  }
+
+  private settleMissing(taskId: string) {
+    this.active.delete(taskId);
+    const card = this.cards.get(taskId);
+    const info: SubAgentInfo = {
+      description: "",
+      ...card?.info,
+      taskId,
+      status: "stopped",
+      cancellable: false,
+    };
+    this.cards.set(taskId, { ...card, info, since: card?.since ?? Date.now(), trace: undefined });
+    this.show("subagent_done", info);
   }
 
   get targets(): Target[] {
@@ -339,6 +371,7 @@ export class PiSubagents {
         asyncDir,
         callId: prev?.callId ?? callId,
         seeds: prev?.seeds ?? seeds,
+        observedDisk: prev?.asyncDir === asyncDir && prev.observedDisk,
       });
       return void this.refresh();
     }
@@ -429,7 +462,10 @@ export class PiSubagents {
 
   recover(owner: string | null, connected = false): Promise<void> {
     this.wantRecover = true;
-    if (connected) this.canTail = true;
+    if (connected) {
+      this.wantSnapshot = true;
+      this.canTail = true;
+    }
     this.recoverOwner = owner;
     return this.schedule();
   }
@@ -454,9 +490,11 @@ export class PiSubagents {
         this.recoverOwner = undefined;
 
         const reply = wantSnapshot ? await this.request("status").catch(() => null) : null;
-        const hasSnapshot = wantSnapshot && reply !== null;
+        const snapshot = row(row(reply).asyncSnapshot);
+        const hasSnapshot = Array.isArray(snapshot.runs);
+        const fullRunList = hasSnapshot && !row(snapshot.omitted).runs;
         const snapshotRuns = new Map<string, Row>();
-        for (const root of rows(row(row(reply).asyncSnapshot).runs)) {
+        for (const root of rows(snapshot.runs)) {
           const id = text(root.id);
           if (id) snapshotRuns.set(id, root);
         }
@@ -465,6 +503,7 @@ export class PiSubagents {
           await this.syncRun(runId, snapshotRuns.get(runId), owner, {
             wantSnapshot,
             hasSnapshot,
+            fullRunList,
             wantRecover,
             canTail,
           });
@@ -479,11 +518,24 @@ export class PiSubagents {
     runId: string,
     snapRoot: Row | undefined,
     owner: string | null,
-    mode: { wantSnapshot: boolean; hasSnapshot: boolean; wantRecover: boolean; canTail: boolean },
+    mode: {
+      wantSnapshot: boolean;
+      hasSnapshot: boolean;
+      fullRunList: boolean;
+      wantRecover: boolean;
+      canTail: boolean;
+    },
   ) {
     const run = this.runs.get(runId);
-    const disk = run ? this.diskRun(runId, run.asyncDir, owner) : undefined;
+    if (!run) return;
+    const probe = this.diskRun(runId, run.asyncDir, owner);
+    const disk = probe === "missing" ? undefined : probe;
+    if (disk) run.observedDisk = true;
     const runHints = this.hints.get(runId);
+    const snapshotAbsent = mode.fullRunList && !snapRoot;
+    const reconcile = mode.wantRecover || snapshotAbsent;
+    const diskState = statusOf(disk?.status.state);
+    const terminalRun = diskState && !isLive(diskState) ? diskState : undefined;
 
     type Entry = { index: number; step?: Row; node?: Row; hint?: TerminalHint };
     const children = new Map<string, Entry>();
@@ -512,18 +564,20 @@ export class PiSubagents {
       const taskId = key(runId, id);
       const card = this.cards.get(taskId);
       const isExisting = !!card || this.active.has(taskId);
-      if (!isExisting && !run?.callId && this.hasPendingAsyncLaunch()) continue;
+      if (!isExisting && !run.callId && this.hasPendingAsyncLaunch()) continue;
 
       // Re-read the live hint in case a newer completion arrived while awaiting an earlier sibling's tail.
       const hint = this.hints.get(runId)?.get(id) ?? initialHint;
+      const reportedStep = statusOf(step?.status);
       const stepStatus =
-        statusOf(step?.status) ??
-        (step?.status == null && step?.detached !== true
-          ? statusOf(disk?.status.state)
-          : undefined);
+        step?.status === "detached" || step?.detached === true
+          ? reportedStep
+          : ((reconcile && terminalRun && isLive(reportedStep) ? terminalRun : reportedStep) ??
+            (step?.status == null ? diskState : undefined));
       let status = hint?.status ?? statusOf(node?.state) ?? stepStatus;
+      const diskSettled = reconcile && stepStatus && !isLive(stepStatus) && !isLive(status);
       if (!status) continue;
-      if (run?.restored && !run.callId && !isExisting && (!mode.wantSnapshot || !isLive(status))) {
+      if (run.restored && !run.callId && !isExisting && (!mode.wantSnapshot || !isLive(status))) {
         if (hint && !isLive(status)) this.clearHint(runId, id, hint);
         continue;
       }
@@ -545,20 +599,18 @@ export class PiSubagents {
           continue;
         }
         if (!hint && status !== "stopped" && !output) {
-          if (run) {
-            output = artifact(
-              run.asyncDir,
-              step?.savedOutputPath ?? row(step?.artifactPaths).outputPath,
-            );
-          }
+          output = artifact(
+            run.asyncDir,
+            step?.savedOutputPath ?? row(step?.artifactPaths).outputPath,
+          );
           const needsTail = !settled || !card.info.summary?.startsWith("Transcript tail:\n");
           if (!output && needsTail && mode.canTail) {
             const tail = await this.tail(runId, index);
             if (this.closed) return;
-            if (tail === null) continue;
-            output = tail;
+            if (tail === null && !diskSettled) continue;
+            output = tail ?? undefined;
           }
-          if (!output && (settled || !mode.hasSnapshot)) continue;
+          if (!output && (settled || (!mode.hasSnapshot && !diskSettled))) continue;
         } else if (settled && !output) {
           if (hint) this.clearHint(runId, id, hint);
           continue;
@@ -581,13 +633,41 @@ export class PiSubagents {
       );
       if (hint && !isLive(status)) this.clearHint(runId, id, hint);
     }
+
+    if (!reconcile || this.runs.get(runId) !== run) return;
+    // A bounded snapshot cannot disprove an unseen child of a run it still lists.
+    const missingRun =
+      probe === "missing" && !snapRoot && (run.restored || run.observedDisk || snapshotAbsent);
+    if (!missingRun && !disk) return;
+    const seenTasks = new Set(
+      [...children.keys(), ...(this.hints.get(runId)?.keys() ?? [])].map((id) => key(runId, id)),
+    );
+    let evicted = false;
+    for (const target of this.active.values()) {
+      if (target.runId !== runId || seenTasks.has(target.taskId)) continue;
+      this.settleMissing(target.taskId);
+      evicted = true;
+    }
+    // Keep runs with evidence of siblings not yet projected, including detached workflow steps.
+    if (
+      evicted &&
+      !snapRoot &&
+      ![...(disk?.steps.values() ?? [])].some(
+        ({ step }) => step.status === "detached" || isLive(statusOf(step.status) ?? diskState),
+      ) &&
+      !this.hints.has(runId) &&
+      !this.targets.some((target) => target.runId === runId)
+    )
+      this.runs.delete(runId);
   }
 
   private diskRun(runId: string, dir: string, owner: string | null) {
     if (!dir || !owner || !path.isAbsolute(dir)) return;
-    return optional(() => {
-      if (!fs.lstatSync(dir).isDirectory()) return;
+    return readAsyncDisk(() => {
+      const stat = fs.lstatSync(dir);
+      if (!stat.isDirectory()) return stat.isFile() ? ("missing" as const) : undefined;
       const status = ownedStatus(dir, runId, owner);
+      if (!Array.isArray(status.steps)) return;
       const summary = new Map(
         rows(row(status.workflowChildren).children).map((child, i) => [childKey(child, i), child]),
       );
@@ -595,15 +675,13 @@ export class PiSubagents {
       rows(status.steps).forEach((step, index) => {
         const id = childKey(step, index);
         const meta = summary.get(id);
-        steps.set(id, {
-          index,
-          step: liveStep(
-            dir,
-            status,
-            { ...meta, ...step, context: childContext(meta?.context, step.context) },
-            owner,
-          ),
-        });
+        const live = liveStep(
+          dir,
+          status,
+          { ...meta, ...step, context: childContext(meta?.context, step.context) },
+          owner,
+        );
+        if (live !== "missing") steps.set(id, { index, step: live });
       });
       return { status, steps };
     });
@@ -665,12 +743,24 @@ function isDisconnectError(error: unknown): boolean {
   return error.name === "AbortError" && isDisconnectError(error.cause);
 }
 
+class AsyncOwnerMismatch extends Error {}
+
+function readAsyncDisk<T>(read: () => T) {
+  return optional(read, (error) =>
+    error instanceof AsyncOwnerMismatch || error.code === "ENOENT" || error.code === "ENOTDIR"
+      ? ("missing" as const)
+      : undefined,
+  );
+}
+
 function ownedStatus(dir: string, id: string, owner: string | null) {
   const file = path.join(dir, "status.json");
   const { bytes } = readBounded(file, 1024 * 1024, "Oversized async status");
   const status = row(JSON.parse(bytes.toString()));
+  if (typeof status.sessionId !== "string" || typeof status.runId !== "string")
+    throw new Error("Missing async run identity");
   if (!owner || status.sessionId !== owner || status.runId !== id)
-    throw new Error("Async run owner mismatch");
+    throw new AsyncOwnerMismatch("Async run owner mismatch");
   return status;
 }
 
@@ -686,17 +776,20 @@ function ownedWorkflowChild(
   if (!fs.lstatSync(dir).isDirectory()) throw Error("Invalid workflow child directory");
   const disk = ownedStatus(dir, id, owner);
   if (disk.mode !== "single" || disk.parentWorkflowRunId !== run)
-    throw Error("Invalid workflow child");
+    throw new AsyncOwnerMismatch("Invalid workflow child");
   return { dir, disk };
 }
 
-function liveStep(dir: string, disk: Row, step: Row, owner: string | null): Row {
+function liveStep(dir: string, disk: Row, step: Row, owner: string | null): Row | "missing" {
   if (disk.mode !== "workflow" || !step.runId) return step;
-  const child = optional(() =>
-    ownedWorkflowChild(dir, String(disk.runId), step.runId, owner),
-  )?.disk;
-  if (!child) return step;
+  const detached = step.status === "detached" || step.detached === true;
+  const child = readAsyncDisk(
+    () => ownedWorkflowChild(dir, String(disk.runId), step.runId, owner).disk,
+  );
+  if (child === "missing") return detached ? child : step;
+  if (!child || !Array.isArray(child.steps)) return step;
   const steps = rows(child.steps);
+  if (detached && !steps.length) return "missing";
   if (steps.length !== 1) return step;
   const live = steps[0];
   // Keep identity, lifecycle and artifact paths on the workflow step unless detached.
@@ -715,7 +808,8 @@ function liveStep(dir: string, disk: Row, step: Row, owner: string | null): Row 
   ]) {
     if (live[field] != null) merged[field] = live[field];
   }
-  if (step.status === "detached" || step.detached === true) {
+  if (detached) {
+    merged.detached = true;
     merged.status = live.status ?? child.state;
     if (live.error != null) merged.error = live.error;
     merged.runnerPid = child.pid ?? child.runnerPid ?? null;

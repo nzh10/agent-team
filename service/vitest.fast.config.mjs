@@ -18,7 +18,7 @@ export default {
             "tests/unit/{config,gemini-pools,gemini-workspace-routing}.test.ts",
             "tests/unit/{acp-usage,aside,aside-fork,instance-layout,filesystem-boundaries,pi-tool-format,summary}.test.ts",
             "tests/unit/{codex-session,deterministic-process-exit,pi-workspace-regressions,project-dispatch,project-tool-governance,project-history-tools,queue-cancel-restore}.test.ts",
-            "tests/unit/{pi-extension-contract,pi-session,pi-subagent-cards,project-files,server-projects}.test.ts",
+            "tests/unit/{pi-extension-contract,pi-session,pi-subagent-cards,pi-subagents-projection,project-files,server-projects}.test.ts",
           ],
   },
 };

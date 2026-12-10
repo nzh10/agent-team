@@ -143,6 +143,7 @@ export class PiSession extends HostSessionBase {
   private routed = false;
   private routing = false;
   private stopping?: Promise<boolean>;
+  private resetting?: Promise<void>;
 
   private bridge: PanelBridge;
   private provider: PiProviderAdapter;
@@ -205,7 +206,14 @@ export class PiSession extends HostSessionBase {
     if (restored) this.usage = { ...restored.usage };
     this.log = lifecycleWriter(config, "pi", () => this.sessionId);
 
-    this.children = new PiSubagents(
+    const children = (this.children = this.makeSubagents(restored?.asyncTasks));
+    this.initSyncedState();
+    if (restored?.asyncTasks?.length)
+      setImmediate(() => void children.recover(this.file ?? this.sessionId));
+  }
+
+  private makeSubagents(targets?: host.SessionState["asyncTasks"]) {
+    return new PiSubagents(
       (event) => {
         this.event(event);
         this.emit("backgroundTasks");
@@ -216,13 +224,9 @@ export class PiSession extends HostSessionBase {
         if (!engine) throw new Error("Panel connection unavailable");
         return this.bridge.request(engine.key, { kind: "subagents", method, params });
       },
-      restored?.asyncTasks,
+      targets,
       () => this.file ?? this.sessionId,
     );
-
-    this.initSyncedState();
-    if (restored?.asyncTasks?.length)
-      setImmediate(() => void this.children.recover(this.file ?? this.sessionId));
   }
 
   static fromState(s: host.SessionState, o?: PiSessionOptions) {
@@ -407,6 +411,10 @@ export class PiSession extends HostSessionBase {
   async ensureStarted(): Promise<void> {
     if (this.disposed) throw new Error("Pi session is disposed");
     if (this.isolationFailed) throw new Error("ACP process isolation was not confirmed");
+    if (this.resetting) {
+      await this.resetting;
+      return this.ensureStarted();
+    }
     if (this.engine) return;
     if (this.life.phase === "starting") return this.life.boot;
     if (this.life.phase === "closing") {
@@ -443,9 +451,10 @@ export class PiSession extends HostSessionBase {
     const { port } = await this.bridge.listen();
     if (generation !== this.generation) throw new Error("Pi startup cancelled");
     const key = randomUUID();
+    const children = this.children;
+    const current = () => generation === this.generation && children === this.children;
     const reconcile = async () => {
-      await this.children.recover(this.file ?? this.sessionId, true);
-      await this.children.refresh();
+      if (current()) await children.recover(this.file ?? this.sessionId, !!this.childRoot);
     };
     const token = this.bridge.registerSession({
       sessionKey: key,
@@ -457,13 +466,13 @@ export class PiSession extends HostSessionBase {
       },
       onReconnect: reconcile,
       onOp: async (op) => {
-        if (generation !== this.generation) return;
+        if (!current()) return;
         if (op.kind === "quota") this.emit("piQuota", op.snapshot);
         if (op.kind === "steer") await this.steerBoundary(op.open);
         if (op.kind === "jobs_changed") {
-          if (op.started) this.children.onAsyncStarted(op.started);
-          if (op.completion) this.children.onAsyncComplete(op.completion);
-          await this.children.refresh();
+          if (op.started) children.onAsyncStarted(op.started);
+          if (op.completion) children.onAsyncComplete(op.completion);
+          await children.refresh();
         }
       },
     });
@@ -564,7 +573,7 @@ export class PiSession extends HostSessionBase {
       // Pi creates the session JSONL file lazily on the first persisted message; harden it once it appears.
       let hardened = !!c.piSessionDir;
       rpc.on("event", (frame) => {
-        if (this.engine !== engine) return;
+        if (this.engine !== engine || !current()) return;
         if (!hardened && this.file && path.dirname(this.file) === dir && fs.existsSync(this.file)) {
           storage.restrictPrivateFile(this.file, layout.root);
           hardened = true;
@@ -610,7 +619,7 @@ export class PiSession extends HostSessionBase {
       this.set({ phase: "ready", engine });
       this.emit("commands", this.catalog.commands);
       this.emit("thinking_levels");
-      if (this.childRoot) void reconcile();
+      if (this.childRoot || this.children.targets.length) void reconcile();
     } catch (e) {
       this.bridge.unregisterSession(key);
       await rpc?.shutdown();
@@ -825,8 +834,9 @@ export class PiSession extends HostSessionBase {
     const pending = this.turn?.settling;
     if (pending) {
       const owner = this.engine;
+      const children = this.children;
       void pending.drained.then(() => {
-        if (this.engine === owner) this.frame(f);
+        if (this.engine === owner && this.children === children) this.frame(f);
       });
       return;
     }
@@ -1264,21 +1274,35 @@ export class PiSession extends HostSessionBase {
   }
 
   abort() {
+    if (this.life.phase !== "closing") void this.stopProcess();
+  }
+
+  private async stopProcess() {
     if (this.turn) this.settle(this.turn, true);
     if (this.turn?.settling) {
       const owner = this.engine;
-      void once(this, "done").then(() => {
-        if (owner && this.engine === owner) void this.close("Pi stopped");
-      });
-      return;
+      await once(this, "done");
+      if (this.engine !== owner) {
+        if (this.life.phase === "closing") await this.life.closed;
+        return;
+      }
     }
-    if (this.life.phase !== "closing") void this.close("Pi stopped");
+    await this.close("Pi stopped");
   }
 
   resetContext() {
-    this.abort();
+    if (this.resetting) return;
+    // An interrupted turn can still be draining provider evidence. Do not resume that engine.
+    this.resetting = this.stopProcess().finally(() => {
+      this.resetting = undefined;
+    });
+    void this.resetting.catch(() => undefined);
     this.file = this.sessionId = null;
     this.context = null;
+    // Old runners belong to the retired conversation, not the next session file.
+    this.children.endForeground();
+    this.children.endAsync();
+    this.children = this.makeSubagents();
   }
 
   async retireIdleProcess(signal: AbortSignal) {
