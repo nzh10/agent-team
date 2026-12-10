@@ -28,12 +28,12 @@ export type PiRuntimeSessionConfig = Pick<
 >;
 
 export function piSessionConfig(config: AppConfig): PiRuntimeSessionConfig {
-  const { proxy: _proxy, ...acp } = config.pi?.acp ?? {};
+  const { proxy: _proxy, ...acp } = config.pi.acp ?? {};
   return {
-    piPackages: config.pi?.packages ? [...config.pi.packages] : undefined,
-    piExcludePackages: config.pi?.exclude_packages ? [...config.pi.exclude_packages] : undefined,
-    piOffline: config.pi?.offline,
-    piAcp: config.pi?.acp ? acp : undefined,
+    piPackages: config.pi.packages ? [...config.pi.packages] : undefined,
+    piExcludePackages: config.pi.exclude_packages ? [...config.pi.exclude_packages] : undefined,
+    piOffline: config.pi.offline,
+    piAcp: config.pi.acp ? acp : undefined,
   };
 }
 
@@ -51,13 +51,14 @@ export async function probePiCatalog(
     models: [],
     issue: { stage: "model-discovery", ...issue },
   });
-  if (!config.pi) {
+  if (!config.pi.enabled) {
     return unavailable({
-      code: "pi_not_configured",
+      code: "pi_disabled",
       value: null,
       source: "pi",
       impact: "Startup Pi model discovery is disabled.",
-      nextStep: "Add a [pi] section to config.toml to discover Pi models at startup.",
+      nextStep:
+        "Set [pi].enabled = true (or remove enabled = false) in config.toml to discover Pi models at startup.",
     });
   }
   try {
@@ -177,24 +178,20 @@ export function describeModelDiscovery(
     codexEnv?: NodeJS.ProcessEnv;
   } = {},
 ): ModelDiscoverySnapshot {
-  const configured = config.projects.model || config.pi?.default_model;
+  const configured = config.projects.model;
   const defaultModel = selectDefaultModel(
     models.map((model) => model.id),
     configured,
   );
   const referenced = new Set(context.liveBackends);
-  for (const id of [
-    config.projects.model,
-    config.pi?.default_model,
-    ...config.presets.map((p) => p.model),
-  ]) {
+  for (const id of [config.projects.model, ...config.presets.map((p) => p.model)]) {
     if (id) referenced.add(models.find((m) => m.id === id)?.backend ?? backendForModel(id));
   }
   const codexIssue = codexModelIssue(codexStatus);
   const issues: ModelDiscoveryIssue[] = [];
   if (piIssue) {
     const optional =
-      piIssue.code === "pi_not_configured" &&
+      piIssue.code === "pi_disabled" &&
       models.some((model) => model.backend === "codex") &&
       !referenced.has("pi");
     issues.push({ ...piIssue, severity: optional ? "info" : "warning" });
@@ -214,7 +211,7 @@ export function describeModelDiscovery(
       stage: "model-selection",
       code: "configured_model_unavailable",
       value: null,
-      source: config.projects.model ? "projects.model" : "pi.default_model",
+      source: "projects.model",
       impact: defaultModel
         ? "The configured default is unavailable; the first available model will be used."
         : "The configured default is unavailable and there is no model to fall back to.",
@@ -272,8 +269,8 @@ export class ModelCatalog {
     return this.account.authenticated && this.account.accountType === "chatgpt";
   }
 
-  issue(config: AppConfig) {
-    return (config.pi ? this.pi.issue : undefined) ?? codexModelIssue(this.account.status);
+  issue() {
+    return this.pi.issue ?? codexModelIssue(this.account.status);
   }
 
   snapshot(config: AppConfig, liveBackends: Iterable<Backend>): ModelDiscoverySnapshot {

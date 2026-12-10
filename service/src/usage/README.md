@@ -19,28 +19,8 @@ Prompt tokens include ordinary input and cache reads and writes. A prompt delta 
 
 ### Pricing configuration
 
-Configure schedules and receipts under `[usage.pricing]` in the instance's `config.toml` (`~/.yaat/config.toml` in service mode, `.yaat/config.toml` in a foreground checkout). Use the exact channel identifier supplied by the backend; a model name alone does not establish the channel. A schedule with `model` matches the exact model family, ignoring case and one trailing effort suffix (`-minimal`, `-low`, `-medium`, `-high`, `-xhigh`, `-max`). A schedule without `model` is a channel-wide fallback. YAAT chooses the newest model schedule effective on the observation's UTC date, or the newest applicable fallback if there is no applicable model schedule.
+Configure `[[usage.pricing.schedules]]` and `[[usage.pricing.receipts]]` under `[usage.pricing]` in the instance's `config.toml` (see [config.example.toml](../../../config.example.toml) for the full TOML schema and examples). Use the exact channel identifier supplied by the backend; a model name alone does not establish the channel. A schedule with `model` matches the exact model family, ignoring case and one trailing effort suffix (`-minimal`, `-low`, `-medium`, `-high`, `-xhigh`, `-max`). A schedule without `model` is a channel-wide fallback. YAAT chooses the newest model schedule effective on the observation's UTC date, or the newest applicable fallback if there is no applicable model schedule.
 
 Rates are USD per million tokens. Add a new schedule with a quoted `YYYY-MM-DD` effective date for a rate change. On sync, applicable schedules also price previously unpriced observations. Existing channel estimates, provider-reported amounts, and catalog API equivalents are not recalculated by schedules.
-
-```toml
-[usage.pricing]
-
-[[usage.pricing.schedules]]
-channel = "example-gateway"
-model = "example-model"
-effective = "2026-01-01"
-input = 2
-cacheRead = 0.2
-cacheWrite = 2
-output = 8
-
-[[usage.pricing.receipts]]
-source = "pi"
-sessionId = "example-session"
-id = "example-inference"
-asOf = "2026-02-01"
-usd = 0.023
-```
 
 Supply a receipt only when the amount can be reconciled to the exact observation identity. The latest dated receipt replaces the estimate in the dashboard and remains available after restart. It does not add tokens or create another request. The original estimate remains stored with the observation. Output tokens already include any backend-reported reasoning subset. Prompt tokens are ordinary input plus cache reads plus cache writes.

@@ -86,11 +86,10 @@ describe("probeModelDiscovery", () => {
   );
 
   it.each([
-    ["projects.model", '[pi]\n[projects]\nmodel = "gpt-6-astra"'],
-    ["pi.default_model", '[pi]\ndefault_model = "gpt-6-astra"'],
+    ["projects.model", '[projects]\nmodel = "gpt-6-astra"'],
     [
       "agent_presets",
-      '[pi]\n[[agent_presets]]\nname = "Codex"\navatar = "C"\ncolor = "blue"\nmodel = "gpt-6-astra"',
+      '[[agent_presets]]\nname = "Codex"\navatar = "C"\ncolor = "blue"\nmodel = "gpt-6-astra"',
     ],
   ])("warns when a native Codex model is configured in %s", async (_, config) => {
     mockPiModels();
@@ -117,7 +116,7 @@ describe("probeModelDiscovery", () => {
     mockPiModels();
     fs.writeFileSync(
       path.join(base, "config.toml"),
-      '[pi]\ndefault_model = "openai-codex/gpt-6-astra"',
+      '[projects]\nmodel = "openai-codex/gpt-6-astra"',
     );
     const result = await probeModelDiscovery(loadConfig(base), base);
     expect(result.issues).toContainEqual(
@@ -125,13 +124,13 @@ describe("probeModelDiscovery", () => {
     );
   });
 
-  it("only treats omitted Pi as informational when native Codex works and Pi is not referenced", async () => {
-    fs.writeFileSync(path.join(base, "config.toml"), "");
+  it("only treats disabled Pi as informational when native Codex works and Pi is not referenced", async () => {
+    fs.writeFileSync(path.join(base, "config.toml"), "[pi]\nenabled = false\n");
     vi.mocked(codex.probeCodexAuth).mockResolvedValue(authState("authenticated"));
     const config = loadConfig(base);
     const result = await probeModelDiscovery(config, base);
     expect(result.issues).toEqual([
-      expect.objectContaining({ code: "pi_not_configured", severity: "info" }),
+      expect.objectContaining({ code: "pi_disabled", severity: "info" }),
     ]);
     const live = describeModelDiscovery(config, result.models, result.issues[0], "authenticated", {
       liveBackends: ["pi"],
@@ -161,24 +160,27 @@ describe("probeModelDiscovery", () => {
     });
   });
 
-  it("reports omitted Pi config without starting a Pi catalog session", async () => {
+  it("enables Pi discovery by default when [pi] is omitted and skips it when [pi].enabled = false", async () => {
     fs.writeFileSync(path.join(base, "config.toml"), "");
+    mockPiModels();
+    const enabled = await probeModelDiscovery(loadConfig(base), base);
+    expect(enabled.models.map((m) => m.id)).toContain(piModel.id);
+
+    fs.writeFileSync(path.join(base, "config.toml"), "[pi]\nenabled = false\n");
     const catalog = vi.spyOn(LocalHost.prototype, "discoverPiModels");
+    catalog.mockClear();
     const result = await probeModelDiscovery(loadConfig(base), base);
     expect(catalog).not.toHaveBeenCalled();
     expect(result.defaultModel).toBeNull();
     expect(result.issues.map((issue) => issue.code)).toEqual([
-      "pi_not_configured",
+      "pi_disabled",
       "codex_unauthenticated",
     ]);
     expect(result.issues.map((issue) => issue.severity)).toEqual(["warning", "warning"]);
   });
 
   it("preserves the available fallback for a stale configured default without echoing its value", async () => {
-    fs.writeFileSync(
-      path.join(base, "config.toml"),
-      `[pi]\ndefault_model = "demo/model"\n[projects]\nmodel = "${secret}"\n`,
-    );
+    fs.writeFileSync(path.join(base, "config.toml"), `[projects]\nmodel = "${secret}"\n`);
     mockPiModels();
     const result = await probeModelDiscovery(loadConfig(base), base);
     expect(result.defaultModel).toBe("demo/model");
@@ -381,5 +383,22 @@ describe("Server model discovery", () => {
     expect(client.all("workspace_created")).toEqual([]);
     expect(JSON.stringify(client.frames)).not.toContain(secret);
     expect(JSON.stringify(client.frames)).not.toContain("gpt-6.2-sol[1m]");
+  });
+
+  it("preserves pi_disabled on the model-less project error path when Codex is unauthenticated", async () => {
+    fs.writeFileSync(path.join(base, "config.toml"), "[pi]\nenabled = false\n");
+    const catalog = vi.spyOn(LocalHost.prototype, "discoverPiModels");
+    vi.mocked(codex.probeCodexAuth).mockResolvedValue(authState("unauthenticated"));
+    await using client = await startSeededServer(base);
+    expect(catalog).not.toHaveBeenCalled();
+    const snapshot = client.server.modelDiscoverySnapshot();
+    expect(snapshot).toMatchObject({ models: [], defaultModel: null });
+    expect(snapshot.issues.map((issue) => issue.code)).toEqual([
+      "pi_disabled",
+      "codex_unauthenticated",
+    ]);
+    client.send({ type: "create_project", root: null, cwd: base, name: "disabled-pi" });
+    expect(await client.next("error")).toMatchObject({ issue: { code: "pi_disabled" } });
+    expect(client.all("workspace_created")).toEqual([]);
   });
 });

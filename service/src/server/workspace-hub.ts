@@ -471,18 +471,9 @@ export class WorkspaceHub {
         this.addAgentTo(w, name, model, avatar, color, undefined, effort),
       agentPresets: () => this.deps.config().presets,
       userLanguage: () => this.deps.config().user.language,
-      projectDefaults: () => {
-        const config = this.deps.config();
-        return {
-          ...config.projects,
-          ...(!config.projects.model && {
-            model: config.pi?.default_model,
-            effort: config.pi?.default_effort,
-          }),
-        };
-      },
+      projectDefaults: () => ({ ...this.deps.config().projects }),
       modelOptions: () => this.deps.catalog.models,
-      modelDiscoveryIssue: () => this.deps.catalog.issue(this.deps.config()),
+      modelDiscoveryIssue: () => this.deps.catalog.issue(),
       isLeadOnline: (project) =>
         Boolean(project.lead && this.deps.hostRegistry.get(project.lead.hostId)?.connected),
       removeWorkspace: (id) => this.removeWorkspace(id),

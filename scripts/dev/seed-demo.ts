@@ -139,6 +139,9 @@ archive_after_days = 14
 [hosts.local]
 label = "Local"
 type = "local"
+
+[pi]
+enabled = false
 `,
       { mode: 0o600, flag: "wx" },
     );

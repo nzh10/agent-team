@@ -93,9 +93,9 @@ export class Server {
     this.baseDir = baseDir;
     this.uploadsDir = layout.uploadsDir;
     ensurePrivateDir(this.uploadsDir, layout.root);
-    this.startupPiAcp = this.config.pi?.acp ? { ...this.config.pi.acp } : undefined;
+    this.startupPiAcp = this.config.pi.acp ? { ...this.config.pi.acp } : undefined;
     this.telemetry = new TelemetryStore(baseDir, this.config.telemetry);
-    applyRuntimeEnvironment(this.config.server.proxy, this.config.pi?.acp?.binary);
+    applyRuntimeEnvironment(this.config.server.proxy, this.config.pi.acp?.binary);
 
     this.push = new PushStore(baseDir);
     this.cues = new PushCues(
@@ -358,11 +358,6 @@ export class Server {
       this.ccpaProxy = await startCcpaProxy({
         baseDir: this.baseDir,
         upstreamUrl: proxy?.upstream_url,
-        port: proxy?.port,
-        pingIntervalMs: proxy?.ping_interval_ms,
-        pingTimeoutMs: proxy?.ping_timeout_ms,
-        maxRetries: proxy?.max_retries,
-        retryBudgetMs: proxy?.retry_budget_ms,
       });
     }
     if (this.closing) return;
@@ -447,8 +442,8 @@ export class Server {
     return this.catalog.refreshPi(this.config, this.baseDir, this.hostRegistry.getDefault());
   }
 
-  // Hot-reload user settings (the port and auth cookie secret need a
-  // restart). watchFile (polling) survives atomic rename-writes editors do.
+  // Hot-reload config.toml ([runtime], [server.proxy], [hosts.*], and [pi.acp]
+  // stay pinned to startup). watchFile (polling) survives atomic rename-writes editors do.
   private watchConfig(): void {
     const configPath = yaatLayout(this.baseDir).configFile;
     fs.watchFile(configPath, { interval: 2000 }, () => {

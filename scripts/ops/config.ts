@@ -79,10 +79,8 @@ label = "Local"
 type = "local"
 
 [pi]
-# Keeping [pi] enabled populates the Pi model picker at startup.
-# Omit packages (or leave it unset) to auto-discover ~/.pi/agent; use exclude_packages to block specific ones.
-${opts.model ? `default_model = ${jsonQuote(opts.model)}` : '# default_model = "provider/model"'}
-${opts.effort ? `default_effort = ${jsonQuote(opts.effort)}` : '# default_effort = "medium"'}
+# Pi startup model discovery is enabled by default (set enabled = false to disable).
+# Omit packages (or leave empty) to auto-discover ~/.pi/agent; use exclude_packages to block specific ones.
 
 [user]
 language = "简体中文"

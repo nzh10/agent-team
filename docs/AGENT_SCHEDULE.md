@@ -1,11 +1,6 @@
 # Agent schedule tool
 
-Agent access to scheduled messages is off by default. To opt in, add this to the YAAT instance's `config.toml` (use the existing `[workspace]` table if present):
-
-```toml
-[workspace]
-agent_schedule = true
-```
+Agent access to scheduled messages is off by default. Opt in via `[workspace].agent_schedule = true` in the instance's `config.toml` (see [config.example.toml](../config.example.toml)).
 
 An opted-in Pi session can use `schedule_message`; a new Codex thread exposes it as `panel.schedule_message`. Codex threads only get tool declarations at creation, so resuming an older thread does not add the tool. If you disable the setting, even previously advertised calls are refused once YAAT loads the change. The setting adds no system prompt instructions.
 

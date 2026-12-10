@@ -4,7 +4,7 @@ const rate = z.number().finite().nonnegative();
 const identifier = z.string().refine((value) => value.trim().length > 0, {
   message: "must not be blank",
 });
-const scheduleSchema = z.strictObject({
+const scheduleSchema = z.object({
   channel: identifier,
   model: identifier.optional(),
   effective: z.iso.date(),
@@ -13,14 +13,14 @@ const scheduleSchema = z.strictObject({
   cacheWrite: rate,
   output: rate,
 });
-const receiptSchema = z.strictObject({
+const receiptSchema = z.object({
   source: z.enum(["pi", "acp", "codex"]),
   sessionId: identifier,
   id: identifier,
   asOf: z.iso.date(),
   usd: rate,
 });
-export const usagePricingSchema = z.strictObject({
+export const usagePricingSchema = z.object({
   schedules: z.array(scheduleSchema).default([]),
   receipts: z.array(receiptSchema).default([]),
 });

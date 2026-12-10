@@ -170,42 +170,7 @@ Use `pixi run dev-webview` for the Vite dev server, `npm test` for unit tests, `
 
 ## Configuration
 
-Use the instance's `config.toml` for all YAAT settings (`config.example.toml` is the template). Installation pins Node, npm and Pi in `[runtime]`. Edit `[[usage.pricing.schedules]]` and `[[usage.pricing.receipts]]` here for [usage estimates](service/src/usage/README.md).
-The port and auth cookie secret need a restart. Pi owns provider configuration.
-
-```toml
-[auth]                       # omit the section to disable auth entirely
-username = "agent"
-password = "..."             # compared in plain text; use a long random one
-session_secret = "..."       # openssl rand -hex 32
-max_age_days = 30
-
-[workspace]
-archive_after_days = 14      # 0 disables archiving
-
-[hosts.local]
-label = "Local"
-type = "local"
-
-[user]
-language = "简体中文"          # user-facing panel replies, questions and summaries only
-
-[projects]                   # what new leads (and workers started without a model) run on
-model = "gpt-6.2-astra[1m]"   # any model in the picker
-effort = "high"
-# Opt in to detailed quota snapshots in Lead project_status; false lists only confirmed exhaustion.
-quota_details_in_context = false
-
-[pi]                         # keeping [pi] present populates the Pi model picker at startup
-exclude_packages = []        # omit `packages` to use locally installed packages in ~/.pi/agent/settings.json
-default_model = "provider/model"
-default_effort = "medium"
-offline = true               # set false to allow Pi npm access on startup
-
-[server]
-# Enables self-restart on macOS (`yaat-service.sh init-config` fills this in automatically):
-# restart_command = ["launchctl", "kickstart", "-k", "gui/501/com.yaat.server"]
-```
+All YAAT settings live in the instance's `config.toml` (`~/.yaat/config.toml` in service mode, `.yaat/config.toml` when run directly). See **[config.example.toml](config.example.toml)** for the complete, commented reference of every supported section (`[runtime]`, `[server]`, `[auth]`, `[workspace]`, `[telemetry]`, `[hosts.*]`, `[pi]`, `[pi.acp]`, `[projects]`, `[user]`, `[[agent_presets]]`, `[[usage.pricing.schedules]]`, and `[[usage.pricing.receipts]]`), defaults, and restart requirements. Listening `--host` and `--port` live in the OS service unit; Pi owns provider definitions in `~/.pi/agent/models.json`.
 
 Omitting `[user].language` omits only the user-facing chat language rule (agents
 choose how to reply to you). With or without this setting, agents write repository
@@ -230,13 +195,7 @@ If a package is unsuitable for headless Pi on your machine, list it in
 
 ### UI interaction telemetry (opt-in)
 
-```toml
-[telemetry]
-enabled = false
-retention_days = 30          # 1–365
-```
-
-Telemetry is off by default. When enabled, ordered UI interaction events from
+Telemetry (`[telemetry]` in [config.example.toml](config.example.toml)) is off by default. When enabled, ordered UI interaction events from
 browsers visiting your panel (including mobile browsers) are stored only on your
 self-hosted YAAT server, in `state/telemetry.db` under its instance directory. Nothing is sent
 to YAAT maintainers or third parties; v1 has no external upload or sharing feature.

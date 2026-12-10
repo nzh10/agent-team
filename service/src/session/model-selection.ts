@@ -13,7 +13,7 @@ export interface DiagnosticIssue {
 export interface ModelDiscoveryIssue extends DiagnosticIssue {
   stage: "model-discovery" | "model-selection";
   code:
-    | "pi_not_configured"
+    | "pi_disabled"
     | "pi_cli_missing"
     | "pi_unauthenticated"
     | "pi_models_filtered"
@@ -33,8 +33,7 @@ export interface ModelDiscoveryIssue extends DiagnosticIssue {
     | "model-catalog"
     | "request.model"
     | "agent_presets.model"
-    | "projects.model"
-    | "pi.default_model";
+    | "projects.model";
 }
 
 export class ModelSelectionError extends Error {

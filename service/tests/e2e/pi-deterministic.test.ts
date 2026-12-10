@@ -498,7 +498,7 @@ async function runDeterministicPiScenario() {
     );
     write(
       path.join(data, "config.toml"),
-      `[pi]\noffline = true\npackages = [${JSON.stringify(subagents)}]\ndefault_model = "${model}"\n`,
+      `[pi]\noffline = true\npackages = [${JSON.stringify(subagents)}]\n[projects]\nmodel = "${model}"\n`,
     );
     const spawn = PiRpcClient.spawn.bind(PiRpcClient);
     vi.spyOn(PiRpcClient, "spawn").mockImplementation((options) => {

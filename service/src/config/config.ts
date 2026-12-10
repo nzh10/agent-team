@@ -45,11 +45,10 @@ export interface HostConfig {
 }
 
 export interface PiConfig {
+  enabled: boolean;
   acp?: AcpConfig;
   packages?: string[];
   exclude_packages?: string[];
-  default_model?: string;
-  default_effort?: string;
   offline?: boolean;
 }
 
@@ -68,7 +67,7 @@ const absolutePath = z.string().refine(absoluteExecutable, {
   message: "must be an absolute executable path",
 });
 const runtimeSchema = z
-  .strictObject({
+  .object({
     node: absolutePath.optional(),
     npm: absolutePath.optional(),
     pi: absolutePath.optional(),
@@ -77,15 +76,13 @@ const runtimeSchema = z
     message: "expected all three pins (node, npm and pi) or none",
   });
 
-const usageSchema = z.strictObject({ pricing: usagePricingSchema.prefault({}) });
+const usageSchema = z.object({ pricing: usagePricingSchema.prefault({}) });
 
 function readSection<T>(schema: z.ZodType<T>, value: unknown, section: string): T {
   const result = schema.safeParse(value);
   if (result.success) return result.data;
   const issue = result.error.issues[0];
-  // Report the field, not the raw TOML or an unknown key that may contain sensitive data.
-  const message = issue.code === "unrecognized_keys" ? "unsupported key" : issue.message;
-  throw new RuntimeConfigError(`Invalid ${[section, ...issue.path].join(".")}: ${message}`);
+  throw new RuntimeConfigError(`Invalid ${[section, ...issue.path].join(".")}: ${issue.message}`);
 }
 
 function readUsage(value: unknown) {
@@ -105,7 +102,33 @@ export interface AppConfig {
   projects: ProjectsConfig;
   runtime?: z.infer<typeof runtimeSchema>;
   usage: { pricing: UsagePricingConfig };
-  pi?: PiConfig;
+  pi: PiConfig;
+}
+
+function readPi(value: unknown): PiConfig {
+  if (value === undefined) return { enabled: true };
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new RuntimeConfigError("[pi] must be a table");
+  const raw = value as Record<string, unknown>;
+  const enabled = readSection(z.boolean().default(true), raw.enabled, "pi.enabled");
+  const packages = stringArray(raw.packages);
+  if (raw.packages !== undefined && packages === undefined)
+    throw new RuntimeConfigError("pi.packages must be an array of strings");
+  const exclude_packages = stringArray(raw.exclude_packages);
+  if (raw.exclude_packages !== undefined && exclude_packages === undefined)
+    throw new RuntimeConfigError("pi.exclude_packages must be an array of strings");
+  if (packages?.length && exclude_packages?.length)
+    throw new RuntimeConfigError("Cannot set both pi.packages and pi.exclude_packages");
+  if (raw.offline !== undefined && typeof raw.offline !== "boolean")
+    throw new RuntimeConfigError("pi.offline must be a boolean");
+  const acp = readAcp(raw.acp);
+  return {
+    enabled,
+    ...(acp !== undefined && { acp }),
+    ...(packages !== undefined && { packages }),
+    ...(exclude_packages !== undefined && { exclude_packages }),
+    ...(typeof raw.offline === "boolean" && { offline: raw.offline }),
+  };
 }
 
 function stringArray(value: unknown): string[] | undefined {
@@ -257,17 +280,7 @@ export function loadConfig(baseDir: string): AppConfig {
     ),
   };
 
-  const rawPi = parsed.pi as Record<string, unknown> | undefined;
-  const pi: PiConfig | undefined = rawPi
-    ? {
-        acp: readAcp(rawPi.acp),
-        packages: stringArray(rawPi.packages),
-        exclude_packages: stringArray(rawPi.exclude_packages),
-        default_model: asString(rawPi.default_model),
-        default_effort: asString(rawPi.default_effort),
-        offline: typeof rawPi.offline === "boolean" ? rawPi.offline : undefined,
-      }
-    : undefined;
+  const pi = readPi(parsed.pi);
 
   const rawUser = parsed.user as Record<string, unknown> | undefined;
   const language = optionalString(rawUser?.language)?.trim();

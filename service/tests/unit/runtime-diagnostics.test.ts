@@ -18,13 +18,12 @@ afterEach(() => vi.unstubAllEnvs());
 const redact = (report: ReturnType<typeof serviceReport>) =>
   expect(JSON.stringify(report) + formatReport(report)).not.toContain("supersecret");
 
-it("accepts disabled and zero ACP proxy settings", () => {
+it("accepts ACP proxy enabled and upstream_url settings and ignores unknown keys", () => {
   const dir = base(
-    '[pi.acp.proxy]\nenabled = false\nport = 0\nupstream_url = "http://[::1]:9876/"',
+    '[pi.acp.proxy]\nenabled = false\nupstream_url = "http://[::1]:9876/"\nport = 0\nmax_retries = 1\nunexpected = 0',
   );
-  expect(loadConfig(dir).pi?.acp?.proxy).toEqual({
+  expect(loadConfig(dir).pi.acp?.proxy).toEqual({
     enabled: false,
-    port: 0,
     upstream_url: "http://[::1]:9876",
   });
 });
@@ -33,13 +32,7 @@ it.each([
   ["proxy = []", "[pi.acp]", "[pi.acp.proxy] table"],
   ...[
     ['enabled = "false"', "enabled"],
-    ["port = 65536", "port"],
-    ["max_retries = 2", "max_retries"],
-    ["ping_interval_ms = 0", "ping_interval_ms"],
-    ["ping_timeout_ms = 2147483648", "ping_timeout_ms"],
-    ["retry_budget_ms = -1", "retry_budget_ms"],
     ['upstream_url = "https://user:supersecret@example.test"', "upstream_url"],
-    ["unexpected = 0", "Unsupported key"],
   ].map(([line, field]) => [line, "[pi.acp.proxy]", field]),
 ])("rejects ACP proxy setting %s", (line, table, field) => {
   const dir = base(`${table}\n${line}`);

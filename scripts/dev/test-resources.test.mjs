@@ -5,7 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
-import { runBudgetedTasks, runCiTestPhases, runParallelChecks } from "./test-resources.mjs";
+import {
+  runBudgetedTasks,
+  runCiTestPhases,
+  runParallelChecks,
+  unsignedGitEnv,
+} from "./test-resources.mjs";
 
 test("CI shares one 4-slot budget across units, build and tooling before migration and Chromium", async () => {
   const service = Promise.withResolvers();
@@ -433,3 +438,28 @@ test(
     }
   },
 );
+
+test("unsignedGitEnv disables GPG signing without clobbering existing GIT_CONFIG entries", () => {
+  const fresh = unsignedGitEnv({});
+  assert.equal(fresh.GIT_CONFIG_COUNT, "2");
+  assert.equal(fresh.GIT_CONFIG_KEY_0, "commit.gpgsign");
+  assert.equal(fresh.GIT_CONFIG_VALUE_0, "false");
+  assert.equal(fresh.GIT_CONFIG_KEY_1, "tag.gpgsign");
+  assert.equal(fresh.GIT_CONFIG_VALUE_1, "false");
+  assert.deepEqual(unsignedGitEnv(fresh), fresh);
+
+  const appended = unsignedGitEnv({
+    GIT_CONFIG_COUNT: "2",
+    GIT_CONFIG_KEY_0: "safe.directory",
+    GIT_CONFIG_VALUE_0: "*",
+    GIT_CONFIG_KEY_1: "commit.gpgSign",
+    GIT_CONFIG_VALUE_1: "true",
+  });
+  assert.equal(appended.GIT_CONFIG_COUNT, "4");
+  assert.equal(appended.GIT_CONFIG_KEY_0, "safe.directory");
+  assert.equal(appended.GIT_CONFIG_VALUE_0, "*");
+  assert.equal(appended.GIT_CONFIG_KEY_2, "commit.gpgsign");
+  assert.equal(appended.GIT_CONFIG_VALUE_2, "false");
+  assert.equal(appended.GIT_CONFIG_KEY_3, "tag.gpgsign");
+  assert.equal(appended.GIT_CONFIG_VALUE_3, "false");
+});

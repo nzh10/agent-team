@@ -1,126 +1,157 @@
-# Agent Team / YAAT Configuration
-# Recommended: generate config.toml automatically with random auth secrets:
-#   ./scripts/yaat-service.sh init-config
-# Or copy this file manually for a new default installation (not to the repo root):
+# YAAT / Agent Team — Complete Configuration Reference (`config.toml`)
+#
+# This file is the single canonical reference for every key supported in
+# `<instance>/config.toml` (default: `~/.yaat/config.toml` in service mode,
+# `.yaat/config.toml` when running `node dist/server.js` directly).
+#
+# Quick start:
+#   ./scripts/yaat-service.sh init-config   # generates config.toml with random auth secrets
+# Or copy manually (never place config.toml in the repo root):
 #   mkdir -p ~/.yaat && cp config.example.toml ~/.yaat/config.toml
+#
+# Settings NOT stored in config.toml:
+#   - Listening `--host` and `--port`: stored in the OS service unit (systemd/launchd).
+#   - Custom Pi model providers: stored in `~/.pi/agent/models.json`
+#     (`[providers.*]` in config.toml is retired and rejected at startup).
+#
+# Reload behavior:
+#   - Changes to `[runtime]`, `[server.proxy]`, `[hosts.*]`, and `[pi.acp]`
+#     (including `binary`, `permissions`, `runtime_updates`, and `[pi.acp.proxy]`)
+#     require a service restart.
+#   - Other settings (including `[server].remote_uploads_url`, `[server].restart_command`,
+#     and `[auth]`) hot-reload automatically; changing `[auth].session_secret` invalidates
+#     existing browser cookies on reload.
 
-# Optional executable pins. Specify all three absolute paths or omit the section.
+# ---------------------------------------------------------------------------
+# [runtime] — Optional executable pins (restart required)
+# Specify all three absolute executable paths together, or omit the section.
+# ---------------------------------------------------------------------------
 # [runtime]
 # node = "/absolute/path/to/node"
 # npm = "/absolute/path/to/npm"
 # pi = "/absolute/path/to/pi"
 
-# Server settings
+# ---------------------------------------------------------------------------
+# [server] — Service-level endpoints, restart hook, and outbound proxy
+# ---------------------------------------------------------------------------
 [server]
-# URL for remote image/file uploads (optional)
+# URL base used to fetch missing remote uploaded images (optional).
 # remote_uploads_url = "http://your-server/uploads"
-# Explicit service-manager restart command. Required to enable self-restart on macOS.
-# Replace 501 with your `id -u` (`yaat-service.sh init-config` fills this in automatically).
+# Explicit service-manager restart command. Required for in-app self-restart on macOS
+# (replace 501 with `id -u`; `yaat-service.sh init-config` fills this automatically).
+# On Linux defaults to `systemctl --user restart <label>`.
 # restart_command = ["launchctl", "kickstart", "-k", "gui/501/com.yaat.server"]
 
-# Outbound proxy for the service and children. Omitted keys inherit the service
-# environment. Restart after changing these; loopback always bypasses this proxy.
+# Outbound proxy for YAAT and child processes (restart required). Omitted keys inherit
+# the service environment; localhost / 127.0.0.1 / [::1] always bypass this proxy.
 # [server.proxy]
 # http_proxy = "http://127.0.0.1:7890"
 # https_proxy = "http://127.0.0.1:7890"
 # no_proxy = "example.internal"
 
-# Authentication (optional — remove this section to disable auth)
+# ---------------------------------------------------------------------------
+# [auth] — Web UI login (omit the entire section to disable authentication)
+# When present, username, password, and session_secret are all required.
+# ---------------------------------------------------------------------------
 [auth]
 username = "agent"
-# Plain-text password checked against the form input.
-# Use a long random password and restrict access to this file.
+# Plain-text password compared against login form input. Use a long random value and chmod 600.
 password = "changeme"
-# Random hex string used to sign session cookies. Generate with:
-#   openssl rand -hex 32
+# Random hex string used to sign session cookies (e.g. `openssl rand -hex 32`).
+# Changing it signs out active browser sessions on reload.
 session_secret = "generate-a-random-hex-string"
-max_age_days = 30
+max_age_days = 30 # session cookie lifetime in days (default: 30)
 
-# Workspace housekeeping
+# ---------------------------------------------------------------------------
+# [workspace] — Workspace lifecycle and agent scheduling
+# ---------------------------------------------------------------------------
 [workspace]
-# Workspaces with no activity for this many days are archived automatically:
-# they move to the sidebar's "Archived" section, their history leaves memory
-# (still on disk, restored when opened) and idle CLI processes are shut down.
-# Sending a message to an archived workspace restores it. 0 disables.
+# Idle workspaces older than this many days are auto-archived: messages leave memory
+# (retained on disk), idle CLI processes stop, and the sidebar folds them under Archived.
+# Sending a message restores an archived workspace. Set 0 to disable.
 archive_after_days = 14
-# Opt in to the agent's own-workspace schedule tool. See docs/AGENT_SCHEDULE.md.
+# Opt in to the agent's own-workspace schedule tool (`schedule_message`).
+# Default: false. See docs/AGENT_SCHEDULE.md for tool actions and semantics.
 # agent_schedule = true
 
-# Off by default. When enabled, ordered UI interactions from browsers (including
-# mobile visitors) are stored only on your self-hosted YAAT server. Nothing is
-# sent to YAAT maintainers or third parties; v1 has no external upload or sharing.
+# ---------------------------------------------------------------------------
+# [telemetry] — Local self-hosted UI interaction telemetry (opt-in)
+# Stored only on your YAAT instance; nothing is uploaded to third parties.
+# ---------------------------------------------------------------------------
 [telemetry]
 enabled = false
-retention_days = 30 # 1-365; pruned while enabled
+retention_days = 30 # integer 1–365; pruned while enabled (default: 30)
 
-# Hosts — currently only "local" type is supported
+# ---------------------------------------------------------------------------
+# [hosts.<id>] — Execution hosts (optional; defaults to `hosts.local` if omitted; restart required)
+# Currently only `type = "local"` is supported.
+# ---------------------------------------------------------------------------
 [hosts.local]
 label = "Local"
 type = "local"
 
-# Pi (optional — keeping [pi] present populates the Pi model picker at startup)
-# Omit `packages` (or leave it empty) to use locally installed packages listed
-# in ~/.pi/agent/settings.json. Configure custom providers in ~/.pi/agent/models.json.
-# Use `exclude_packages` to block specific packages. `offline` defaults to true.
+# ---------------------------------------------------------------------------
+# [pi] — Pi runtime, startup discovery, and package filtering
+# Startup Pi model discovery is enabled by default (`enabled = true`).
+# ---------------------------------------------------------------------------
 [pi]
+# Set false to disable startup Pi model discovery (default: true).
+# enabled = false
+# Omit `packages` (or leave empty) to auto-discover YAAT-managed allowlisted packages
+# from `~/.pi/agent/settings.json`. Setting explicit `packages` overrides auto-discovery
+# and cannot be combined with `exclude_packages`.
+# packages = ["npm:pi-subagents", "npm:pi-antigravity-acp-provider"]
+# Package names or paths to exclude from auto-discovery (e.g. interactive-only plugins).
 # exclude_packages = []
-# default_model = "provider/model"
-# default_effort = "medium"
-# offline = false  # allow Pi to access npm on startup (default: true)
+# Set false to allow Pi npm network access on startup (default: true).
+# offline = false
 
-# YAAT owns the permission/update fields in its Pi profile, not the host profile.
-# Configure the Linux `agy >= 1.5.26` wrapper and `<gemini-dir>/config/hooks.json`.
-# See docs/DEPLOY.md#optional-antigravity-acp-runtime.
+# Antigravity ACP runtime policy managed in YAAT's private Pi profile (not host Pi; restart required).
+# See docs/DEPLOY.md#optional-antigravity-acp-runtime for the Linux wrapper & hooks setup.
 # [pi.acp]
-# binding_idle_seconds = 600 # 1–86400; PI_ANTIGRAVITY_BINDING_IDLE_MS takes precedence
 # permissions = "auto_edit"  # default | auto_edit (recommended for agy acp) | yolo
 # runtime_updates = "manual" # manual | notify | automatic
-# binary = "/absolute/path/to/yaat-agy-acp" # overrides AGY_ACP_BIN; restart required
+# binary = "/absolute/path/to/yaat-agy-acp" # overrides AGY_ACP_BIN
 
-# Loopback proxy for Pi Antigravity ACP traffic. Changes require a restart.
-# An existing AGY_ACP_CCPA_BASE_URL environment variable still takes precedence.
+# Built-in loopback CCPA proxy for Antigravity ACP traffic (restart required).
+# An existing AGY_ACP_CCPA_BASE_URL environment variable takes precedence.
 # [pi.acp.proxy]
 # enabled = true
 # upstream_url = "https://daily-cloudcode-pa.googleapis.com" # HTTP(S) origin only
-# port = 0                   # 0 lets the OS select a free loopback port
-# ping_interval_ms = 25000
-# ping_timeout_ms = 10000
-# max_retries = 1             # 0 or 1
-# retry_budget_ms = 200000
 
-# Projects (optional): the model a new project's lead runs on, and the
-# workers it starts without naming one. Any model from the picker; effort if
-# the model has it.
+# ---------------------------------------------------------------------------
+# [projects] — Default model, effort, and lead identity
+# Used as the sole default model/effort for new leads, workers without an explicit model,
+# aside fallbacks, and model-catalog default selection.
+# ---------------------------------------------------------------------------
 # [projects]
 # model = "provider/model"
 # effort = "medium"
-# Opt in to detailed quota snapshots in Lead project_status. By default only
-# freshly confirmed exhausted windows are included; the sidebar is unaffected.
+# Include full quota snapshots in Lead `project_status` context.
+# Default: false (only freshly confirmed exhausted windows are included; sidebar unaffected).
 # quota_details_in_context = true
-
+# Optional lead identity overrides (defaults to first preset's avatar and color).
 # lead_name = "Lead"
 # lead_avatar = "avatars/lead.jpg"
 # lead_color = "#D8A0D8"
-# Without overrides the lead uses the first preset's avatar and color.
 
-# Your name and avatar in chat. Use an emoji, a text label without a slash,
-# or an image path such as avatars/me.png.
-# Files in avatars/ beside config.toml take precedence over bundled avatars.
+# ---------------------------------------------------------------------------
+# [user] — User display identity and chat language
+# Avatar accepts an emoji, short text without a slash, or an image path such as
+# `avatars/me.png` (files under `<instance>/avatars/` override bundled avatars).
+# ---------------------------------------------------------------------------
 [user]
 # name = "You"
 # avatar = "avatars/header.jpg"
-# User-facing panel chat language only; omit to let agents choose chat language.
-# Repository artifacts, project-board entries, and agent-to-agent instructions and reports
-# default to English unless you explicitly request another language for that content.
+# Constrains user-facing panel chat, questions, and summaries only; omit to let agents choose.
+# Repository artifacts, board entries, and agent-to-agent instructions/reports default to English.
 language = "简体中文"
 
-# Repeat to replace the built-in agent presets; omitted or empty uses built-ins.
-# A project worker can use a preset by exact name, with model and effort overrides.
-# Otherwise workers pick the least-used identity matching model and effort,
-# then model alone, then presets without a model, then built-ins.
-# Model and effort are optional defaults in the Add Agent dialog; use an exact picker ID.
-# when_to_use is optional short dispatch guidance shown only to project leads in
-# project_status; blank values are ignored. Keep it beside the preset it describes.
+# ---------------------------------------------------------------------------
+# [[agent_presets]] — Custom agent identities (optional; omitted or empty uses built-ins)
+# `name`, `avatar`, and `color` are required per entry; `model`, `effort`, and
+# `when_to_use` are optional. `when_to_use` is shown only to project leads in `project_status`.
+# ---------------------------------------------------------------------------
 # [[agent_presets]]
 # name = "Scout"
 # avatar = "🔎"
@@ -129,6 +160,11 @@ language = "简体中文"
 # effort = "medium"
 # when_to_use = "Broad codebase exploration and fact-finding"
 
+# ---------------------------------------------------------------------------
+# Usage pricing — Channel rate schedules and exact-invoice receipts
+# Note: `yaat-service.sh init-config` copies from the table header below to EOF.
+# Rates are USD per million tokens; see service/src/usage/README.md for matching rules.
+# ---------------------------------------------------------------------------
 [usage.pricing]
 # Standard Paid-Tier USD per million tokens, from the supplied Gemini API price list:
 # https://ai.google.dev/gemini-api/docs/pricing
@@ -187,3 +223,12 @@ input = 4
 cacheRead = 0.2
 cacheWrite = 0
 output = 20
+
+# Exact reconciled receipt overrides (replaces estimate for one observation without adding tokens).
+# `source` must be "pi", "acp", or "codex"; `asOf` is a quoted YYYY-MM-DD date.
+# [[usage.pricing.receipts]]
+# source = "pi"
+# sessionId = "example-session"
+# id = "example-inference"
+# asOf = "2026-02-01"
+# usd = 0.023

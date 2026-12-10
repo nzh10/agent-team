@@ -3533,4 +3533,77 @@ describe("aside routing, validation, and unified set_effort (Commit 5 regression
       expect.objectContaining({ type: "workspace_unarchived" }),
     );
   });
+
+  it("applies [projects].effort on empty-parent preset fallback while letting explicit preset effort win", async () => {
+    const hosts = workspaceRegistry();
+    const registry = new WorkspaceRegistry();
+    const parent = Workspace.fromState(
+      {
+        id: "ws-empty-parent",
+        name: "Empty parent",
+        project: "demo",
+        hostId: "local",
+        cwd: "/tmp/demo",
+        agents: [],
+        createdAt: 1,
+        messages: [
+          {
+            id: "m-anchor",
+            kind: "agent",
+            agentId: "retired",
+            content: "Historic output",
+            timestamp: 10,
+            status: "done",
+          },
+          {
+            id: "m-anchor-2",
+            kind: "agent",
+            agentId: "retired",
+            content: "Second historic output",
+            timestamp: 20,
+            status: "done",
+          },
+        ],
+      },
+      hosts,
+      workspaceCallbacks,
+    );
+    registry.add(parent);
+    const presets = [
+      { name: "Defaulted", avatar: "D", color: "#111" },
+      { name: "ExplicitEffort", avatar: "E", color: "#222", effort: "low" },
+    ];
+    const { hub } = makeAsideHub(registry, hosts, {
+      config: () => ({
+        presets,
+        projects: { model: "gpt-5.5", effort: "high" },
+      }),
+      models: () => [
+        {
+          id: "gpt-5.5",
+          label: "gpt 5.5",
+          backend: "codex" as const,
+          effortLevels: ["low", "high"],
+        },
+      ],
+    });
+
+    const defaulted = await hub.sendAside({
+      parentWorkspaceId: parent.id,
+      anchorMessageId: "m-anchor",
+      content: "@Defaulted check this",
+    });
+    const defaultedAgent = [...defaulted.aside.agents.values()][0];
+    expect(defaultedAgent.info.model).toBe("gpt-5.5");
+    expect(defaultedAgent.session.getState().config.effort).toBe("high");
+
+    const explicit = await hub.sendAside({
+      parentWorkspaceId: parent.id,
+      anchorMessageId: "m-anchor-2",
+      content: "@ExplicitEffort check this too",
+    });
+    const explicitAgent = [...explicit.aside.agents.values()][0];
+    expect(explicitAgent.info.model).toBe("gpt-5.5");
+    expect(explicitAgent.session.getState().config.effort).toBe("low");
+  });
 });

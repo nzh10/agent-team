@@ -30,15 +30,9 @@ export type ProxyConfig = Partial<Record<(typeof proxyKeys)[number], string>>;
 export interface AcpProxyConfig {
   enabled?: boolean;
   upstream_url?: string;
-  port?: number;
-  ping_interval_ms?: number;
-  ping_timeout_ms?: number;
-  max_retries?: number;
-  retry_budget_ms?: number;
 }
 
 export interface AcpConfig {
-  binding_idle_seconds?: number;
   binary?: string;
   permissions?: "default" | "auto_edit" | "yolo";
   runtime_updates?: "automatic" | "notify" | "manual";
@@ -55,8 +49,7 @@ export function readProxy(input: unknown): ProxyConfig | undefined {
   if (input === undefined) return undefined;
   const proxy: ProxyConfig = {};
   for (const [key, value] of Object.entries(table(input, "server.proxy"))) {
-    if (!proxyKeys.some((k) => k === key))
-      throw new RuntimeConfigError("Unsupported key in [server.proxy]");
+    if (!proxyKeys.some((k) => k === key)) continue;
     if (typeof value !== "string" || /[\r\n\0]/.test(value))
       throw new RuntimeConfigError(`Expected a string in server.proxy.${key}`);
     if (key !== "no_proxy" && value) {
@@ -68,15 +61,6 @@ export function readProxy(input: unknown): ProxyConfig | undefined {
   }
   return proxy;
 }
-
-const maxTimerMs = 2_147_483_647;
-const acpProxyIntegerBounds = {
-  port: [0, 65_535],
-  ping_interval_ms: [1, maxTimerMs],
-  ping_timeout_ms: [1, maxTimerMs],
-  max_retries: [0, 1],
-  retry_budget_ms: [1, maxTimerMs],
-} as const;
 
 function readAcpProxy(input: unknown): AcpProxyConfig | undefined {
   if (input === undefined) return undefined;
@@ -98,16 +82,6 @@ function readAcpProxy(input: unknown): AcpProxyConfig | undefined {
       )
         throw new RuntimeConfigError("pi.acp.proxy.upstream_url must be an HTTP(S) origin");
       config.upstream_url = new URL(value).origin;
-    } else if (Object.hasOwn(acpProxyIntegerBounds, key)) {
-      const integerKey = key as keyof typeof acpProxyIntegerBounds;
-      const [min, max] = acpProxyIntegerBounds[integerKey];
-      if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max)
-        throw new RuntimeConfigError(
-          `pi.acp.proxy.${integerKey} must be an integer from ${min} to ${max}`,
-        );
-      config[integerKey] = value;
-    } else {
-      throw new RuntimeConfigError("Unsupported key in [pi.acp.proxy]");
     }
   }
   return config;
@@ -116,13 +90,6 @@ function readAcpProxy(input: unknown): AcpProxyConfig | undefined {
 export function readAcp(input: unknown): AcpConfig | undefined {
   if (input === undefined) return undefined;
   const raw = table(input, "pi.acp");
-  if (
-    Object.keys(raw).some(
-      (k) =>
-        !["permissions", "runtime_updates", "binary", "proxy", "binding_idle_seconds"].includes(k),
-    )
-  )
-    throw new RuntimeConfigError("Unsupported key in [pi.acp]");
   const { binary } = raw;
   const choice = <T extends string>(value: unknown, choices: readonly T[], message: string) => {
     if (value !== undefined && !choices.includes(value as T)) throw new RuntimeConfigError(message);
@@ -140,18 +107,8 @@ export function readAcp(input: unknown): AcpConfig | undefined {
   );
   if (binary !== undefined && !absoluteExecutable(binary))
     throw new RuntimeConfigError("pi.acp.binary must be an absolute executable path");
-  const { binding_idle_seconds } = raw;
-  if (
-    binding_idle_seconds !== undefined &&
-    (typeof binding_idle_seconds !== "number" ||
-      !Number.isInteger(binding_idle_seconds) ||
-      binding_idle_seconds < 1 ||
-      binding_idle_seconds > 86400)
-  )
-    throw new RuntimeConfigError("pi.acp.binding_idle_seconds must be an integer from 1 to 86400");
   const proxy = readAcpProxy(raw.proxy);
   return {
-    ...(binding_idle_seconds !== undefined && { binding_idle_seconds }),
     binary,
     permissions,
     runtime_updates,

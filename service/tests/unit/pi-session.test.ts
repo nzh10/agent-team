@@ -162,23 +162,22 @@ migrationTest("resumes the exact migrated Pi leaf without sending a new prompt",
 
 describe("ACP binding idle timeout", { tags: ["fast"] }, () => {
   it.each([
-    [undefined, undefined, "600000"],
-    [12, undefined, "12000"],
-    [12, "5000", "5000"],
-  ] as const)(
-    "passes %s seconds with environment override %s",
-    async (seconds, override, expected) => {
-      const { session, factory } = harness({
-        config: { piAcp: readAcp(seconds === undefined ? {} : { binding_idle_seconds: seconds }) },
-        options: { env: { PI_ANTIGRAVITY_BINDING_IDLE_MS: override } },
-      });
-      await session.ensureStarted();
-      expect(factory.mock.lastCall![0].env?.PI_ANTIGRAVITY_BINDING_IDLE_MS).toBe(expected);
-    },
-  );
-  it.each([0, -1, 86401, 1.5, "600"])("rejects invalid binding_idle_seconds %j", (value) =>
-    expect(() => readAcp({ binding_idle_seconds: value })).toThrow("integer from 1 to 86400"),
-  );
+    [undefined, "600000"],
+    ["5000", "5000"],
+  ] as const)("defaults to 600000 ms with environment override %s", async (override, expected) => {
+    const { session, factory } = harness({
+      config: { piAcp: readAcp({}) },
+      options: { env: { PI_ANTIGRAVITY_BINDING_IDLE_MS: override } },
+    });
+    await session.ensureStarted();
+    expect(factory.mock.lastCall![0].env?.PI_ANTIGRAVITY_BINDING_IDLE_MS).toBe(expected);
+  });
+  it("ignores retired binding_idle_seconds in [pi.acp]", () =>
+    expect(readAcp({ binding_idle_seconds: 600 })).toEqual({
+      binary: undefined,
+      permissions: undefined,
+      runtime_updates: undefined,
+    }));
 
   const project = { id: "p", name: "Project", root: "/repo" } as Project;
   const api = {} as PanelApi;

@@ -302,3 +302,26 @@ export function jobPreload() {
     ? ["--import", new URL("./test-job-lease.mjs", import.meta.url).href]
     : [];
 }
+
+// Disable host GPG signing for test fixture commits/tags without mutating ~/.gitconfig.
+export function unsignedGitEnv(baseEnv = process.env) {
+  const env = { ...baseEnv };
+  const parsed = Number.parseInt(env.GIT_CONFIG_COUNT ?? "", 10);
+  let count = Number.isInteger(parsed) && parsed > 0 ? parsed : 0;
+  const existing = new Map();
+  for (let i = 0; i < count; i += 1) {
+    const key = env[`GIT_CONFIG_KEY_${i}`]?.toLowerCase();
+    if (key) existing.set(key, env[`GIT_CONFIG_VALUE_${i}`]);
+  }
+  for (const [key, value] of [
+    ["commit.gpgsign", "false"],
+    ["tag.gpgsign", "false"],
+  ]) {
+    if (existing.get(key) === value) continue;
+    env[`GIT_CONFIG_KEY_${count}`] = key;
+    env[`GIT_CONFIG_VALUE_${count}`] = value;
+    count += 1;
+  }
+  env.GIT_CONFIG_COUNT = String(count);
+  return env;
+}

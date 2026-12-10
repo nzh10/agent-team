@@ -99,18 +99,60 @@ describe("loadConfig", () => {
     if (expected === undefined) expect(presets[0]).not.toHaveProperty("when_to_use");
   });
 
-  it("reads Pi and restart settings", () => {
+  it("reads Pi and restart settings with explicit enabled default and mutually exclusive package lists", () => {
     const restart_command = ["launchctl", "kickstart", "-k", "gui/501/test"];
-    const pi = {
+    expect(config().pi).toEqual({ enabled: true });
+    expect(config({ pi: { enabled: false } }).pi).toEqual({ enabled: false });
+
+    const withPackages = config({
+      pi: { packages: ["pkg:a", "pkg:b"], offline: true },
+      server: { restart_command },
+    });
+    expect(withPackages.pi).toEqual({
+      enabled: true,
       packages: ["pkg:a", "pkg:b"],
-      exclude_packages: ["pkg:c"],
-      default_model: "provider/model",
-      default_effort: "high",
       offline: true,
-    };
-    const loaded = config({ pi, server: { restart_command } });
-    expect(loaded.pi).toEqual(pi);
-    expect(loaded.server.restart_command).toEqual(restart_command);
+    });
+    expect(withPackages.server.restart_command).toEqual(restart_command);
+
+    const withExclusions = config({ pi: { exclude_packages: ["pkg:c"], offline: false } });
+    expect(withExclusions.pi).toEqual({
+      enabled: true,
+      exclude_packages: ["pkg:c"],
+      offline: false,
+    });
+
+    expect(() => config({ pi: { packages: ["pkg:a"], exclude_packages: ["pkg:c"] } })).toThrow(
+      "Cannot set both pi.packages and pi.exclude_packages",
+    );
+    expect(() => config({ pi: { enabled: "false" } })).toThrow("pi.enabled");
+  });
+
+  it("ignores unknown and retired keys in existing configs while preserving active settings", () => {
+    const legacyGenerated = [
+      "[projects]",
+      'model = "openai-codex/gpt-6.2-astra"',
+      'effort = "high"',
+      "",
+      "[pi]",
+      'default_model = "openai-codex/gpt-6.2-astra"',
+      'default_effort = "high"',
+      "unknown_option = true",
+      "offline = true",
+      "",
+      "[pi.acp]",
+      "binding_idle_seconds = 900",
+      "",
+      "[pi.acp.proxy]",
+      "port = 18080",
+      "max_retries = 1",
+    ].join("\n");
+    const loaded = config(legacyGenerated);
+    expect(loaded.projects).toMatchObject({
+      model: "openai-codex/gpt-6.2-astra",
+      effort: "high",
+    });
+    expect(loaded.pi).toMatchObject({ enabled: true, offline: true, acp: { proxy: {} } });
   });
 });
 
@@ -130,9 +172,12 @@ describe("executable pins", () => {
     [{ npm: 1 }, "runtime.npm"],
     [{ pi: path.resolve("path/to/\npi") }, "runtime.pi"],
     [{ node: path.resolve("node") }, "expected all three pins"],
-    [{ secret: "private value" }, "unsupported key"],
   ])("rejects malformed pins in %j", (runtime, error) => {
     expect(() => config({ runtime })).toThrow(error);
+  });
+
+  it("ignores unknown keys in [runtime]", () => {
+    expect(config({ runtime: { unknown_pin: "ignored" } }).runtime).toEqual({});
   });
 });
 

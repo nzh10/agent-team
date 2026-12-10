@@ -22,7 +22,7 @@ it("loads archived history on cold completion and indexes retained output under 
     agentId = "agent-siblings",
     runId = "async-run",
     sessionId = "parent";
-  fs.writeFileSync(path.join(base, "config.toml"), "");
+  fs.writeFileSync(path.join(base, "config.toml"), "[pi]\nenabled = false\n");
   const steps = [
     ...["alpha", "beta"].map((workflowKey) => ({
       childId: "",

@@ -178,19 +178,11 @@ Follow these steps as the YAAT service user:
 
    - Place this file at `<gemini-dir>/config/hooks.json` (not `<gemini-dir>/hooks.json` or `<gemini-dir>/antigravity-acp/hooks.json`): once `agy` initializes/migrates the store (`config/.migrated`), it reads user hooks from `<gemini-dir>/config/hooks.json` globally for every `cwd` without touching any user repository.
 
-5. **Point `[pi.acp]` in `~/.yaat/config.toml` at the wrapper and set `permissions = "auto_edit"`.**
-
-   ```toml
-   [pi.acp]
-   binary = "/absolute/path/to/yaat-agy-acp"
-   permissions = "auto_edit"
-   runtime_updates = "manual"
-   # binding_idle_seconds = 600 # 1–86400; default 600 (PI_ANTIGRAVITY_BINDING_IDLE_MS overrides)
-   ```
+5. **Point `[pi.acp]` in `~/.yaat/config.toml` at the wrapper and set `permissions = "auto_edit"`.** See `[pi.acp]` in [config.example.toml](../config.example.toml) for the full stanza: set `binary = "/absolute/path/to/yaat-agy-acp"`, `permissions = "auto_edit"`, and `runtime_updates = "manual"`.
 
    - `permissions = "auto_edit"` is required with `agy acp`: `agy acp` advertises `default | accept-edits | auto | plan` (no `yolo`), so leaving `permissions = "yolo"` causes `pi-antigravity-acp-provider` to reject prompts, while `auto_edit` maps cleanly to `accept-edits`.
    - YAAT's ACP usage reader accepts `gen_metadata` rows written with `size = 0` by `agy acp 1.5.25+` while keeping the `MAX_METADATA_BYTES` cap.
-   - Idle ACP bindings expire after 600 seconds by default (`[pi.acp].binding_idle_seconds`, integer `1–86400`; `PI_ANTIGRAVITY_BINDING_IDLE_MS` in the Pi process environment takes precedence).
+   - Idle ACP bindings expire after 600 seconds by default (`PI_ANTIGRAVITY_BINDING_IDLE_MS` in the Pi process environment overrides this).
    - **Operational note:** after usage sync, YAAT removes a conversation DB and its WAL, SHM and metadata files only when the ledger identifies one owning workspace, its archive and files are older than 30 days, the UUID is absent from both the managed registry and any shared host registry, and SQLite grants exclusive access with every usage row present in the ledger. This also applies to the standard shared host-login directory. Windows retains the entire file set for offline maintenance because SQLite denies deletion while holding the verification lock. Unowned DBs also require offline maintenance. YAAT preserves every registry entry and Pi JSONL history; on unarchive the provider can start a new ACP session from Pi history when it has no saved binding.
 
 6. **Verify in a fresh ACP session.**
@@ -246,7 +238,7 @@ A bare `exec agy acp ...` does not satisfy the Pi integration contract. Any comp
    | `AGY_ACP_CCPA_BASE_URL`                             | Loopback URL of YAAT's `ccpa-proxy`, forwarded via `--cloud_code_endpoint`.                                                                    |
    | `PI_CODING_AGENT_DIR` / `GEMINI_HOME`               | Determines `<gemini-dir>` passed to `agy acp`.                                                                                                 |
    | `AGY_ACP_FORCE_FILE_STORAGE`                        | Defaults to `1` so `agy acp` reads `acp_token.json` without macOS Keychain prompts.                                                            |
-   | `PI_ANTIGRAVITY_BINDING_IDLE_MS`                    | Overrides `[pi.acp].binding_idle_seconds` (default `600000` ms).                                                                               |
+   | `PI_ANTIGRAVITY_BINDING_IDLE_MS`                    | Overrides the idle ACP binding timeout in the Pi process environment (default `600000` ms).                                                    |
    | `YAAT_AGY_BIN`                                      | Overrides the `agy` binary path spawned by the proxy.                                                                                          |
    | `YAAT_AGY_MCP_TIMEOUT_SECONDS`                      | Per-tool `timeoutSeconds` written into the Linux private overlay's static HTTP `pi-bridge` entry (positive integer, default `1800`).           |
    | `YAAT_AGY_MCP_TRANSPORT`                            | Set `http` to pass session HTTP servers through (subject to `agy 1.5.26`'s 180s dynamic deadline). Remove the static `pi-bridge` stanza first. |
@@ -282,7 +274,9 @@ Use a separate base directory per proxy instance. Request metrics are appended t
 
 ## Configuration (`config.toml`)
 
-By default `yaat-service.sh` stores runtime state, logs, and `config.toml` under `~/.yaat` (`AGENT_TEAM_BASE_DIR`). Running `node dist/server.js` directly without `AGENT_TEAM_BASE_DIR` uses `.yaat` in the current working directory. An explicit base is the instance directory itself. `[runtime]` in `config.toml` records the launcher's Node, npm and Pi pins; `[[usage.pricing.schedules]]` and `[[usage.pricing.receipts]]` configure the ledger. Release generations are checkout-local, not stored under the instance base.
+By default `yaat-service.sh` stores runtime state, logs, and `config.toml` under `~/.yaat` (`AGENT_TEAM_BASE_DIR`). Running `node dist/server.js` directly without `AGENT_TEAM_BASE_DIR` uses `.yaat` in the current working directory. An explicit base is the instance directory itself. Release generations are checkout-local, not stored under the instance base.
+
+See **[config.example.toml](../config.example.toml)** for the full reference of all `config.toml` sections (including `[runtime]`, `[[usage.pricing.schedules]]`, and `[[usage.pricing.receipts]]`), defaults, and restart requirements. Unknown or retired keys in `config.toml` are ignored; invalid values for active keys fail fast and are reported by `./scripts/yaat-service.sh doctor --json`.
 
 Common `init-config` flags (run automatically by `install` if `config.toml` does not exist):
 
@@ -295,9 +289,6 @@ Common `init-config` flags (run automatically by `install` if `config.toml` does
 ```
 
 Note that `--port` and `--host` are saved in the OS service file written by `install` (`launchd` plist or `systemd` unit), not in `config.toml`.
-
-> [!NOTE]
-> Keeping `[pi]` present in `config.toml` enables startup Pi model discovery in the UI picker (`yaat-service.sh init-config` writes `[pi]` by default). When `packages` is omitted (or `packages = []`), Pi auto-discovery manages YAAT's allowlisted local/npm packages (`pi-subagents`, `pi-antigravity-acp-provider`, plus optional local skill packages) while preserving object-form resource filters from `~/.pi/agent/settings.json`; setting explicit `packages = [...]` overrides the allowlist, and `exclude_packages` blocks specific packages.
 
 ---
 

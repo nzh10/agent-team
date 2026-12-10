@@ -67,8 +67,8 @@ export function serviceReport(
 ): RuntimeReport {
   const report = runtimeReport(baseDir, env);
   report.ccpaProxy = ccpaProxy;
-  const settings = config.pi?.acp;
-  const acpExcluded = config.pi?.exclude_packages?.some(
+  const settings = config.pi.acp;
+  const acpExcluded = config.pi.exclude_packages?.some(
     (entry) => packageName(entry) === PI_ACP_PACKAGE,
   );
   const acp = inspectAcpRuntime(settings?.binary ? { ...env, AGY_ACP_BIN: settings.binary } : env);
@@ -103,16 +103,14 @@ export function serviceReport(
       source:
         discovery.defaultModel && discovery.defaultModel === config.projects.model
           ? "config.toml: projects.model"
-          : discovery.defaultModel && discovery.defaultModel === config.pi?.default_model
-            ? "config.toml: pi.default_model"
-            : "available model catalog",
+          : "available model catalog",
     };
 
   const managedHome = yaatLayout(baseDir).piHomeDir;
   const hostHome = hostPaths(env).piAgent;
   let packages: ReturnType<typeof discoverLocalPiPackages> | undefined;
   try {
-    packages = discoverLocalPiPackages(hostHome, config.pi?.packages, config.pi?.exclude_packages);
+    packages = discoverLocalPiPackages(hostHome, config.pi.packages, config.pi.exclude_packages);
   } catch {
     report.issues.push({
       stage: "pi-local",

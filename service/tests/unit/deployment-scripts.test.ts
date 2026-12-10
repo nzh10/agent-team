@@ -299,6 +299,27 @@ unixSuite("deployment scripts", shellTest, () => {
     });
   });
 
+  it("preserves an existing upgraded config on init-config without overwriting it", () => {
+    const file = configAt(base);
+    const upgraded = [
+      "[projects]",
+      'model = "openai-codex/gpt-6.2-astra"',
+      'effort = "high"',
+      "",
+      "[pi]",
+      "offline = true",
+      "",
+    ].join("\n");
+    seedFile(file, upgraded);
+    const out = JSON.parse(ok("yaat-service", ["init-config", "--json"])) as {
+      ok: boolean;
+      command: string;
+      created: boolean;
+    };
+    expect(out).toMatchObject({ ok: true, command: "init-config", created: false });
+    expect(read(file)).toBe(upgraded);
+  });
+
   it("runs the real typed migration before checking stale pins or legacy state", () => {
     const args = ["--base-dir", base, "--repo-dir", root];
     const override = { PATH: prependPath(dirname(nvm.node)), YAAT_NODE_BIN: "/invalid/pin" };

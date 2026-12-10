@@ -17,7 +17,7 @@ export function serverDirectories(prefix: string, register: (base: string) => vo
   const home = path.join(base, "home");
   for (const dir of [root, web, home]) fs.mkdirSync(dir);
   fs.writeFileSync(path.join(web, "index.html"), "<html></html>");
-  fs.writeFileSync(path.join(base, "config.toml"), "");
+  fs.writeFileSync(path.join(base, "config.toml"), "[pi]\nenabled = false\n");
   process.env.HOME = home;
   return { base, root, web };
 }

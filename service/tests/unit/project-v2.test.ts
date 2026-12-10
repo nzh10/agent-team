@@ -616,7 +616,7 @@ export default (pi) => {
         const sessionBefore = before.agents[0].session;
         expect(sessionBefore.sessionId).toBeTruthy();
         expect(before.messages!.some((m) => m.status === "queued")).toBe(false);
-        fs.writeFileSync(path.join(f.base, "config.toml"), "");
+        fs.writeFileSync(path.join(f.base, "config.toml"), "[pi]\nenabled = false\n");
         const send = vi.spyOn(PiSession.prototype, "send");
         server = new Server(0, f.base, f.base);
         await server.listening;

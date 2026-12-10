@@ -9,7 +9,7 @@ import {
   serverDirectories,
   watchClient,
 } from "./helpers/seeded-server";
-import * as net from "node:net";
+import * as ccpaProxy from "../../src/acp-proxy/proxy";
 import { DeployControl } from "../../src/server/deploy-control";
 import * as path from "path";
 import WebSocket from "ws";
@@ -76,6 +76,7 @@ beforeEach(() => {
   launches = [];
   sessionsByAgent = new Map();
   vi.spyOn(codex, "probeCodexAuth").mockResolvedValue(authenticatedCodex("apiKey"));
+  vi.spyOn(LocalHost.prototype, "discoverPiModels").mockResolvedValue([]);
   vi.spyOn(FakeSession.prototype, "send").mockImplementation(function (this: FakeSession, input) {
     if (!this.sent.length) launches.push(this);
     return RecordingSession.prototype.send.call(this, input);
@@ -1494,26 +1495,21 @@ describe("server ACP proxy startup", () => {
     });
   });
 
-  it("refuses to start on a busy proxy port without rewriting the workspace index", async () => {
-    const { base, web } = seed();
-    const occupied = net.createServer();
-    await new Promise<void>((resolve) => occupied.listen(0, "127.0.0.1", resolve));
+  it("refuses to start when the ACP proxy fails to bind without rewriting the workspace index", async () => {
+    const { base, web, writeConfig } = seed();
+    writeConfig("[pi]\n");
+    const before = [...readWorkspaceMetadata(base)].map((workspace) => workspace.id);
+    expect(before.length).toBeGreaterThan(0);
+    vi.spyOn(ccpaProxy, "startCcpaProxy").mockRejectedValueOnce(new Error("EADDRINUSE"));
+    const catalog = vi.spyOn(LocalHost.prototype, "discoverPiModels").mockResolvedValue([]);
+    catalog.mockClear();
+    const server = new Server(0, base, web);
     try {
-      const before = [...readWorkspaceMetadata(base)].map((workspace) => workspace.id);
-      expect(before.length).toBeGreaterThan(0);
-      const { port } = occupied.address() as net.AddressInfo;
-      fs.appendFileSync(path.join(base, "config.toml"), `\n[pi.acp.proxy]\nport = ${port}\n`);
-      const catalog = vi.spyOn(LocalHost.prototype, "discoverPiModels").mockResolvedValue([]);
-      const server = new Server(0, base, web);
-      try {
-        await expect(server.controlReady).rejects.toThrow();
-        expect(catalog).not.toHaveBeenCalled();
-      } finally {
-        await server.close();
-      }
-      expect([...readWorkspaceMetadata(base)].map((workspace) => workspace.id)).toEqual(before);
+      await expect(server.controlReady).rejects.toThrow("EADDRINUSE");
+      expect(catalog).not.toHaveBeenCalled();
     } finally {
-      await new Promise<void>((resolve) => occupied.close(() => resolve()));
+      await server.close();
     }
+    expect([...readWorkspaceMetadata(base)].map((workspace) => workspace.id)).toEqual(before);
   });
 });

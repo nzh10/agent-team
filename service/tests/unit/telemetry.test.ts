@@ -37,7 +37,10 @@ afterEach(async () => {
 });
 
 function setEnabled(enabled: boolean) {
-  writeFileSync(join(dir, "config.toml"), `[telemetry]\nenabled = ${enabled}\n`);
+  writeFileSync(
+    join(dir, "config.toml"),
+    `[pi]\nenabled = false\n[telemetry]\nenabled = ${enabled}\n`,
+  );
 }
 
 async function start(enabled: boolean) {

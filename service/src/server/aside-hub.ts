@@ -278,15 +278,30 @@ export class AsideHub {
     );
   }
 
-  private resolveDefaultModel(parent: Workspace): string {
+  private resolveDefaultModelAndEffort(parent: Workspace): { model: string; effort?: string } {
+    const parentAgent = parent.resolveAgent();
+    if (parentAgent) return { model: parentAgent.info.model };
     const cfg = this.deps.config();
-    const models = this.modelIds();
-    return (
-      parent.resolveAgent()?.info.model ??
-      selectDefaultModel(models, cfg.projects.model ?? cfg.pi?.default_model) ??
-      MODEL_OPTIONS[0]?.id ??
-      "openai-codex/gpt-5.4"
+    const options = this.deps.models();
+    const selected = selectDefaultModel(
+      options.map((m) => m.id),
+      cfg.projects?.model,
     );
+    const model = selected ?? MODEL_OPTIONS[0]?.id ?? "openai-codex/gpt-5.4";
+    const configuredEffort = cfg.projects?.effort;
+    const levels = effortLevelsForModel(model, options);
+    const effort =
+      selected !== undefined &&
+      model === cfg.projects?.model &&
+      configuredEffort &&
+      levels?.includes(configuredEffort) !== false
+        ? configuredEffort
+        : undefined;
+    return { model, effort };
+  }
+
+  private resolveDefaultModel(parent: Workspace): string {
+    return this.resolveDefaultModelAndEffort(parent).model;
   }
 
   private resolveModelMention(candidate: string): string | undefined {
@@ -541,13 +556,14 @@ export class AsideHub {
     }
     if (classified.kind === "preset") {
       const { preset } = classified;
+      const fallback = preset.model ? undefined : this.resolveDefaultModelAndEffort(parent);
       return {
         spec: {
           name: preset.name,
-          model: preset.model ?? this.resolveDefaultModel(parent),
+          model: preset.model ?? fallback!.model,
           avatar: preset.avatar,
           color: preset.color,
-          effort: preset.effort,
+          effort: preset.effort ?? fallback?.effort,
         },
       };
     }

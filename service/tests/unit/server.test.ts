@@ -102,6 +102,8 @@ session_secret = "s"
 [hosts.local]
 label = "Local"
 type = "local"
+[pi]
+enabled = false
 `,
   );
   const state: WorkspaceState = {

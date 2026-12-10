@@ -116,7 +116,7 @@ it.each(["foreground", "explicit"])(
     const upstreamPort = await listenOnLoopback(upstream);
     seedFile(
       at("config.toml"),
-      `[pi]\noffline = true\n[pi.acp.proxy]\nport = 0\nupstream_url = "http://127.0.0.1:${upstreamPort}"\n[telemetry]\nenabled = true\n`,
+      `[pi]\noffline = true\n[pi.acp.proxy]\nupstream_url = "http://127.0.0.1:${upstreamPort}"\n[telemetry]\nenabled = true\n`,
     );
     const child = spawn(process.execPath, serverArgs, { cwd: repo, env });
     const done = once(child, "close");

@@ -445,7 +445,7 @@ export class PiSession extends HostSessionBase {
       if (c.piOffline !== false || options.catalogOnly) env.PI_OFFLINE = "1";
       else delete env.PI_OFFLINE;
 
-      env.PI_ANTIGRAVITY_BINDING_IDLE_MS ??= String((c.piAcp?.binding_idle_seconds ?? 600) * 1000);
+      env.PI_ANTIGRAVITY_BINDING_IDLE_MS ??= "600000";
       this.acpQuestionCapMs = acpQuestionTimeoutCapMs(env);
       const extraArgs = options.piArgs ?? c.piArgs ?? [];
       const providerEntry = c.piAntigravityEntryPath ?? packages.piAntigravityEntryPath;

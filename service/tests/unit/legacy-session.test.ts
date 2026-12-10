@@ -39,7 +39,7 @@ function serverDirs() {
   const web = path.join(base, "web");
   fs.mkdirSync(web, { recursive: true });
   fs.writeFileSync(path.join(web, "index.html"), "<html></html>");
-  fs.writeFileSync(path.join(base, "config.toml"), "");
+  fs.writeFileSync(path.join(base, "config.toml"), "[pi]\nenabled = false\n");
   return { base, web };
 }
 

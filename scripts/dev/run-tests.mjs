@@ -9,6 +9,7 @@ import {
   jobPreload,
   runCiTestPhases,
   runParallelChecks,
+  unsignedGitEnv,
   workerSlots,
   withTestLock,
 } from "./test-resources.mjs";
@@ -17,7 +18,7 @@ const [workspace, tier, ...args] = process.argv.slice(2);
 const script = fileURLToPath(import.meta.url);
 const repo = dirname(dirname(dirname(script)));
 
-function runAsync(args, cwd, env = process.env) {
+function runAsync(args, cwd, env = unsignedGitEnv()) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [...jobPreload(), ...args], {
       cwd,
@@ -365,7 +366,7 @@ async function runWorkspace(workspace, tier, input, cwd = process.cwd(), built =
     execArgv: jobPreload(),
     cwd,
     env: {
-      ...process.env,
+      ...unsignedGitEnv(),
       NO_COLOR: "1",
       YAAT_TEST_REPORTER_CONTEXT: JSON.stringify({ workspace, tier, args, cwd }),
     },
