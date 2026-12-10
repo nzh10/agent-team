@@ -4,11 +4,7 @@ import * as fs from "node:fs";
 import { findPackageJSON } from "node:module";
 import * as path from "node:path";
 import { promisify } from "node:util";
-import {
-  parseSessionEntries,
-  type JsonAgentSessionEvent,
-  type RpcExtensionUIRequest,
-} from "@earendil-works/pi-coding-agent";
+import type { JsonAgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
 import { PanelBridge } from "../../src/session/panel-bridge";
@@ -22,7 +18,7 @@ const run = promisify(execFile);
 const repo = path.resolve(__dirname, "../../..");
 
 it(
-  "loads the staged extension, persists paired input and handles oversized ACP compaction over RPC",
+  "loads the staged extension, persists paired input and retries transient errors over RPC",
   { timeout: 25_000 },
   async () => {
     const packageJSON = findPackageJSON("@earendil-works/pi-coding-agent", __filename);
@@ -34,7 +30,7 @@ it(
     fs.writeFileSync(
       path.join(dir, "settings.json"),
       JSON.stringify({
-        compaction: { enabled: false, reserveTokens: 275_000, keepRecentTokens: 36 },
+        compaction: { enabled: false },
         retry: { enabled: true, maxRetries: 2, baseDelayMs: 10, maxAgentDelayMs: 50 },
       }),
     );
@@ -102,29 +98,23 @@ it(
             const systemPrompt = getCurrentSystemPrompt(messages);
             const users = messages.filter(m => m.role === "user").map(m => contentText(m.content));
             const text = users.at(-1) ?? "";
-            const summary = /^(Write a context checkpoint|You are a context summarization assistant)/.test(systemPrompt);
-            const fallback = systemPrompt.startsWith("Write a context checkpoint");
-            const escaped = text.replace(${/(^|[\s\x1c-\x1f\x85])\/(?=(?:plan|usage|logout)(?:[\s\x1c-\x1f\x85]|$))/giu}, ${JSON.stringify("$1\u200b/")});
-            const bytes = Buffer.byteLength("# Pi session instructions\\n\\n" + systemPrompt + "\\n\\n---\\n\\n# Current Pi user request" + escaped);
             const bashSource = pi.getAllTools().find(t => t.name === 'bash')?.sourceInfo?.path;
-            appendFileSync(${JSON.stringify(requests)}, JSON.stringify({bashSource, systemPrompt, users, summary, fallback, bytes}) + '\\n');
-            if (!summary && !messages.some(m=>m.role==='toolResult')) {
+            appendFileSync(${JSON.stringify(requests)}, JSON.stringify({bashSource, systemPrompt, users}) + '\\n');
+            if (!messages.some(m=>m.role==='toolResult')) {
               writeFileSync(${JSON.stringify(begun)}, readFileSync(manager.getSessionFile()));
               pi.events.emit('subagent:async-complete',{runId:'demo',results:[{agent:'tester',output:'connected answer',status:'completed'}]});
             }
-            const longTurn = !summary && text.startsWith("oversized request");
-            const tool = !summary && !longTurn && messages.some(m => m.toolsAdded?.some(t => t.name === "finish_task")) &&
+            const tool = messages.some(m => m.toolsAdded?.some(t => t.name === "finish_task")) &&
               !messages.some(m => m.role === "toolResult");
-            const transient = !summary && text === "transient backend retry";
+            const transient = text === "transient backend retry";
             const transientFailure = transient && ++transientRetryAttempts === 1;
-            const fail = summary && text.includes("return incomplete summary");
             const content = transientFailure ? []
               : tool ? [{type:"toolCall", id:"call-1", name:"finish_task", arguments:{text:"offline called"}}]
-              : [{type:"text", text:transient ? "offline retry ok" : fail ? "partial output" : summary ? "offline history" : longTurn ? "kept response ".repeat(20) : "offline reply"}];
+              : [{type:"text", text:transient ? "offline retry ok" : "offline reply"}];
             const message = {role:"assistant", api:model.api, provider:model.provider, model:model.id, content,
               ...(transientFailure ? {errorMessage:"The backend is temporarily unavailable. Please retry."} : {}),
-              stopReason:transientFailure ? "error" : summary && bytes > 180000 ? "error" : fail ? "length" : tool ? "toolUse" : "stop", timestamp:Date.now(),
-              usage:{input:summary ? 3 : 0,output:summary ? 5 : 0,cacheRead:0,cacheWrite:0,totalTokens:longTurn ? 140000 : summary ? 8 : 0,
+              stopReason:transientFailure ? "error" : tool ? "toolUse" : "stop", timestamp:Date.now(),
+              usage:{input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,
                 cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}};
             const stream = createAssistantMessageEventStream();
             stream.push({type:"start",partial:message});
@@ -213,15 +203,10 @@ it(
         YAAT_PI_ANTIGRAVITY_ENTRY: fixture,
       });
       const settled = vi.fn();
-      const compactions: Extract<JsonAgentSessionEvent, { type: "compaction_end" }>[] = [];
       const retryStarts: Extract<JsonAgentSessionEvent, { type: "auto_retry_start" }>[] = [];
-      const notifications: Extract<RpcExtensionUIRequest, { method: "notify" }>[] = [];
-      rpc.on("event", (event: JsonAgentSessionEvent | RpcExtensionUIRequest) => {
+      rpc.on("event", (event: JsonAgentSessionEvent) => {
         if (event.type === "agent_settled") settled();
-        else if (event.type === "compaction_end") compactions.push(event);
         else if (event.type === "auto_retry_start") retryStarts.push(event);
-        else if (event.type === "extension_ui_request" && event.method === "notify")
-          notifications.push(event);
       });
       try {
         const ready = await bridge.waitForReady("staged", 6000);
@@ -275,9 +260,6 @@ it(
                   bashSource: string;
                   systemPrompt: string;
                   users: string[];
-                  summary: boolean;
-                  fallback: boolean;
-                  bytes: number;
                 },
             );
         const [first, toolContinuation] = projected();
@@ -325,72 +307,8 @@ it(
         );
         expect(rebuilt.users).toEqual(["human request", "worker context", "new request"]);
 
-        const oversized = "oversized request " + "漢🙂".repeat(38_000);
-        await rpc.input("prompt", oversized);
-        await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(3));
-        const { sessionFile } = await rpc.call("get_state");
-        const native = () => fs.readFileSync(sessionFile!, "utf8");
-        const before = native();
-        const lookups = () => projected().filter(({ summary }) => summary);
-        await expect(
-          rpc.call("compact", { customInstructions: "return incomplete summary" }),
-        ).rejects.toThrow("Compaction cancelled");
-        expect(native()).toBe(before);
-        // A failed single-prefix summary must not persist a checkpoint.
-        const failed = lookups();
-        expect(failed).toHaveLength(1);
-        expect(failed.every(({ bytes, fallback }) => fallback && bytes <= 180_000)).toBe(true);
-        expect(compactions).toMatchObject([{ reason: "manual", aborted: true }]);
-        expect(notifications).toContainEqual(
-          expect.objectContaining({
-            notifyType: "error",
-            message: "Antigravity compaction failed: incomplete summary (length)",
-          }),
-        );
-
-        await rpc.call("set_auto_compaction", { enabled: true });
-        await rpc.input("prompt", "continue after compaction");
-        await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(4));
-        const nativeEntries = parseSessionEntries(native());
-        const entries = nativeEntries.filter((entry) => entry.type === "compaction");
-        expect(entries).toHaveLength(1);
-        const retained = nativeEntries.find(
-          (entry) =>
-            entry.type === "message" &&
-            entry.message.role === "user" &&
-            JSON.stringify(entry.message.content).includes(oversized),
-        );
-        expect(retained).toBeDefined();
-        if (!retained || retained.type !== "message")
-          throw new Error("Missing retained user entry");
-        expect(entries[0]).toMatchObject({
-          fromHook: true,
-          firstKeptEntryId: retained.id,
-          summary: "offline history",
-          usage: { input: 3, output: 5, totalTokens: 8 },
-        });
-        expect((await rpc.call("get_messages")).messages).toContainEqual(retained.message);
-        expect(notifications).toContainEqual(
-          expect.objectContaining({
-            notifyType: "info",
-            message:
-              "Antigravity partially compacted the history; the remaining context was kept unchanged.",
-          }),
-        );
-        expect(compactions).toMatchObject([
-          { reason: "manual", aborted: true },
-          { reason: "threshold", aborted: false },
-          // Pi checked the threshold again. The next indivisible unit was still too large.
-          { reason: "threshold", aborted: true, willRetry: false },
-        ]);
-        const automatic = lookups().slice(failed.length);
-        expect(automatic).toHaveLength(1);
-        expect(automatic[0].users[0]).toContain("worker context");
-        expect(automatic[0].users[0]).not.toContain("oversized request");
-        expect(automatic.every(({ bytes, fallback }) => fallback && bytes <= 180_000)).toBe(true);
-
         await rpc.input("prompt", "transient backend retry");
-        await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(5), { timeout: 5000 });
+        await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(3), { timeout: 5000 });
         expect(retryStarts).toHaveLength(1);
         expect(retryStarts[0]).toMatchObject({ attempt: 1, maxAttempts: 2 });
         expect(retryStarts[0].errorMessage).toContain(

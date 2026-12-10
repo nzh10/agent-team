@@ -19,7 +19,6 @@ import { QuotaAdapterRegistry } from "../quota/registry";
 import type { QuotaWindow } from "../quota/schema";
 import * as provider from "./acp/adapter";
 import { ACP } from "./acp/auth";
-import { registerAcpCompaction } from "./acp/compaction";
 import {
   acpCheckpointDetector,
   projectAcpReminders,
@@ -91,7 +90,6 @@ async function registerChildExtensions(root: string, sessionId: string, acpEntry
 export default function piExtension(pi: ExtensionAPI) {
   piBashTimeout(pi);
   piTransientRetry(pi);
-  registerAcpCompaction(pi);
   const registry = new QuotaAdapterRegistry<QuotaContext>([
     provider.antigravityAdapter,
     ...oauthAdapters(),

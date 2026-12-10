@@ -62,6 +62,8 @@ Run TypeScript tools with Node when their imports use explicit extensions and th
 2. `service/src/workspace/stream-projection.ts` applies live transcript events. `TranscriptWire` sends live frames and history pages; `HistoryResidency` flushes pending writes before evicting an archive. `webview/src/state/serverClient.ts`, `webview/src/state/clientStore.ts` and `webview/src/state/stream.ts` apply live updates. `webview/src/shell/WorkspaceView.tsx` composes transcript rows with `useTranscriptReading`; it does not decide whether an incoming page restores a reading anchor or follows the tail.
 3. A replacement socket gets `init` (workspace summaries, not all history). The client requests `open_workspace`; `workspace_messages` returns the authoritative page. The selected transcript and queue actions must converge with an uninterrupted client. Preserve draft and reading position; do not resend an uncertain input. A socket reconnect is not a backend process restart.
 
+The `pi-antigravity-acp-provider` extension owns ACP-specific Pi compaction. YAAT does not supply a compaction hook; it projects Pi's standard compaction events and native session records, separately from ACP checkpoint reminders.
+
 ### One-off scheduled follow-ups
 
 From the composer, `/schedule` creates a one-off follow-up. The composer-edge list shows pending and missed items; missed items also raise sidebar attention. An agent can opt in to the [workspace-scoped schedule tool](AGENT_SCHEDULE.md). Neither path creates a transcript row or CLI wake-up at scheduling time.
