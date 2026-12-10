@@ -1,13 +1,9 @@
 import type { Project, Workspace } from "../domain/client";
 import { workspaceStatus, type GroupStatus } from "./workspaceStatus";
-import { agentState, isAgentActive } from "../workspace/agents";
-import { sessionAttention } from "./attention";
+import { isAgentActive } from "../workspace/agents";
 
 // Groups older than this default to collapsed in the sidebar.
 export const STALE_MS = 3 * 86_400_000;
-// Quiet project workers older than this fold on a fresh sidebar mount.
-export const IDLE_FOLD_MS = 60 * 60 * 1000;
-const MIN_IDLE_FOLD_WORKERS = 4;
 
 export interface WorkspaceGroup {
   // Group key = the workspace cwd, so same-folder workspaces fold together;
@@ -111,27 +107,6 @@ export function isGroupExpanded(
   return containsActive || !!group.project || group.running || now - group.lastActive < STALE_MS;
 }
 
-export function canFoldIdleWorkers(group: WorkspaceGroup): boolean {
-  const live = group.workspaces;
-  const leadRow = Number(live.some((w) => w.projectLink?.role === "lead"));
-  return (
-    !!group.project &&
-    group.project.archivedAt == null &&
-    live.length - leadRow >= MIN_IDLE_FOLD_WORKERS
-  );
-}
-
-export function canFoldWorker(ws: Workspace, activeWsId: string | null): boolean {
-  return (
-    ws.projectLink?.role === "worker" &&
-    ws.archivedAt == null &&
-    ws.id !== activeWsId &&
-    !ws.queued &&
-    !sessionAttention(ws) &&
-    !ws.agents.some((a) => a.busy || agentState(a) !== "idle")
-  );
-}
-
 // A project worktree repeats context its archived row already has. External
 // folders keep their basename so the session remains distinguishable.
 export function archivedFolderLabel(ws: Workspace, project?: Project): string | null {
@@ -155,19 +130,4 @@ export function archivedFolderLabel(ws: Workspace, project?: Project): string | 
     return null;
   }
   return folder;
-}
-
-export function initialIdleWorkers(
-  group: WorkspaceGroup,
-  activeWsId: string | null,
-  now: number,
-): string[] {
-  if (!canFoldIdleWorkers(group)) return [];
-  return group.workspaces
-    .filter(
-      (ws) =>
-        canFoldWorker(ws, activeWsId) &&
-        (ws.lastResult === "done" || now - lastActive(ws) >= IDLE_FOLD_MS),
-    )
-    .map((ws) => ws.id);
 }

@@ -553,7 +553,7 @@
     }
   }
 }
-:is(.ws-group-header, .ws-archive-toggle, .ws-idle-toggle) .events-toggle {
+:is(.ws-group-header, .ws-archive-toggle) .events-toggle {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -562,7 +562,7 @@
     transform var(--motion-quick) var(--ease-out),
     opacity var(--motion-quick) var(--ease-out);
 }
-:is(.ws-group-toggle, .ws-archive-toggle, .ws-idle-toggle)[aria-expanded="true"] > .events-toggle {
+:is(.ws-group-toggle, .ws-archive-toggle)[aria-expanded="true"] > .events-toggle {
   transform: rotate(90deg);
 }
 .ws-group-title {
@@ -708,66 +708,6 @@
     order: 1;
     flex-basis: 100%;
     justify-content: flex-start;
-  }
-}
-.ws-idle-row {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin: 1px 0 1px 4px;
-  border-radius: var(--radius);
-  transition: background-color var(--motion-quick) var(--ease-out);
-  &:hover {
-    background: var(--bg-hover);
-  }
-  &:is(:hover, :focus-within) :is(.ws-idle-toggle .events-toggle, .ws-idle-fold) {
-    opacity: 1;
-  }
-}
-.ws-idle-toggle {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: 1;
-  min-width: 0;
-  min-height: 24px;
-  padding: 3px 8px 3px 10px;
-  border-radius: var(--radius);
-  color: var(--text-secondary);
-  font-size: var(--fs-meta);
-  text-align: left;
-  &:focus-visible {
-    background: var(--bg-hover);
-  }
-  & .events-toggle {
-    color: var(--text-muted);
-    opacity: 0;
-  }
-  &[aria-expanded="true"] .events-toggle {
-    opacity: 1;
-  }
-}
-.ws-idle-fold {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 18px;
-  margin-right: 6px;
-  padding: 0 6px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  color: var(--text-muted);
-  font-size: var(--fs-tag);
-  line-height: 1;
-  opacity: 0;
-  &:focus-visible {
-    opacity: 1;
-  }
-  &:hover {
-    color: var(--text-primary);
-    border-color: var(--border-strong);
-    background: var(--bg-hover-strong);
   }
 }
 .ws-group-count {
@@ -1207,10 +1147,8 @@
     margin-left: 0;
   }
   .ws-group-pill,
-  .ws-idle-toggle .events-toggle,
   .ws-group-header.current :is(.ws-group-add, .ws-group-archive),
   .ws-archived-purge,
-  .ws-idle-fold,
   .ws-group-header.active .task-delete {
     opacity: 1;
   }
@@ -1442,11 +1380,5 @@
 @media (prefers-reduced-motion: reduce) {
   .sidebar-disclosure {
     transition: none;
-  }
-}
-
-@media (max-width: 768px), (max-height: 500px), (pointer: coarse) {
-  .ws-idle-toggle {
-    min-height: 36px;
   }
 }

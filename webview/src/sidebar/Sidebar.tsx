@@ -24,7 +24,6 @@ import { formatShortDateTime } from "./quota";
 import { collapsedAttention, sessionAttention } from "./attention";
 import { StreamSilence } from "./StreamSilence";
 import { SidebarDebug } from "./SidebarDebug";
-import { useWorkerFolding, WorkerFoldRows } from "./WorkerFoldRows";
 
 const loadUsageDashboard = () =>
   import("../usage/UsageDashboard").then((module) => ({ default: module.UsageDashboard }));
@@ -164,8 +163,6 @@ export interface SidebarProps {
   projects?: Project[];
   activeWsId: string | null;
   connected: boolean;
-  // True after an authoritative init, including one with zero workspaces.
-  snapshotReady?: boolean;
   // Mobile keeps the drawer mounted while it is translated off screen.
   sidebarOpen?: boolean;
   connectionEpoch?: number;
@@ -199,7 +196,6 @@ export interface SidebarProps {
 
 export const Sidebar = memo(function Sidebar(p: SidebarProps) {
   const now = p.now ?? Date.now();
-  const snapshotReady = p.snapshotReady ?? p.workspaces.length > 0;
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [showUsage, setShowUsage] = useState(false);
   // Keep search input state local so typing never re-renders the transcript in App.
@@ -249,7 +245,6 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
     () => groupWorkspaces(p.workspaces, p.projects),
     [p.workspaces, p.projects],
   );
-  const workerFolding = useWorkerFolding(groups, p.activeWsId, now, snapshotReady);
   const expandedDefaults = useRef(new Map<string, boolean>());
   useLayoutEffect(() => {
     for (const g of groups) {
@@ -265,7 +260,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
         );
       }
     }
-  }, [groups, p.workspaces, p.activeWsId, now, snapshotReady]);
+  }, [groups, p.activeWsId, now]);
   const archived = archivedWorkspaces(p.workspaces, p.projects);
   const [archivedOpen, setArchivedOpen] = useState(false);
   const activeIsArchived = archived.some((w) => w.id === p.activeWsId);
@@ -577,12 +572,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
         </div>
         {expanded && hasContent && (
           <div className="ws-group-items">
-            <WorkerFoldRows
-              group={g}
-              items={items}
-              folding={workerFolding}
-              renderRow={sessionRow}
-            />
+            {items.map((ws) => sessionRow(ws))}
             {past.length > 0 && archiveList(g, past)}
           </div>
         )}

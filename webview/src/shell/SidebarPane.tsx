@@ -40,7 +40,7 @@ export const SidebarPane = memo(function SidebarPane({
   const client = useServerClient();
   const workspaces = useWorkspaces();
   const projects = useProjects();
-  const { connected, snapshotReady, connectionEpoch } = useConnectionStatus();
+  const { connected, connectionEpoch } = useConnectionStatus();
   const searchResults = useServerSelector((s) => s.searchResults);
   const quota = useServerSelector((s) => s.quota);
   const systemStatus = useServerSelector((s) => s.systemStatus);
@@ -92,7 +92,6 @@ export const SidebarPane = memo(function SidebarPane({
       projects={projects}
       activeWsId={activeWsId}
       connected={connected}
-      snapshotReady={snapshotReady}
       sidebarOpen={sidebarOpen}
       connectionEpoch={connectionEpoch}
       groupOverrides={groupOverrides}

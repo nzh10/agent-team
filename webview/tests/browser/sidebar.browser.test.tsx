@@ -3,7 +3,6 @@ import { cdp, page, userEvent } from "vitest/browser";
 import type {} from "@vitest/browser-playwright";
 import pilotJson from "../../../service/tests/corpus/anon-pilot.jsonl?raw";
 import type { DebugSnapshot } from "../../src/dev/debugSnapshot";
-import { FOLDED_IDLE_STORAGE_KEY } from "../../src/sidebar/WorkerFoldRows";
 import type { Workspace } from "../../src/domain/client";
 import { initFrame, searchReply } from "../fakeSocket";
 import {
@@ -507,8 +506,14 @@ it.each(["light", "dark"])(
     const lead = teamSession("lead", {
       git: { branch: "HEAD", dirty: 0, ahead: 0, behind: 0 },
     });
-    const workers = ["Perseus", "Shorekeeper", "Third"].map((id) => teamSession(id));
-    const [first, second, third] = workers;
+    const baseCreated = Date.now();
+    const workers = ["Perseus", "Shorekeeper", "Third", "Fourth"].map((id, i) =>
+      teamSession(id, {
+        createdAt: baseCreated - i * 1000,
+        ...(i === 2 && { lastResult: "done" }),
+      }),
+    );
+    const [first, second, third, fourth] = workers;
     const archived = teamSession("Archived worker", { archivedAt: Date.now() });
     localStorage.setItem("wsGroupOverrides", JSON.stringify({ "project:team": false }));
     const { sock, historyPage } = mountTeam(lead.id, [lead, ...workers, archived]);
@@ -522,7 +527,7 @@ it.each(["light", "dark"])(
     const actions = [".ws-group-add", ".ws-group-archive", ".task-delete"].map((sel) =>
       get(sel, header),
     );
-    expect(count.textContent).toBe("3");
+    expect(count.textContent).toBe("4");
     expectPills(header, actions, count);
 
     const unfold = button("Unfold Project").element();
@@ -530,9 +535,14 @@ it.each(["light", "dark"])(
     await tapCenter(unfold, true);
     const top = row(first.name)!;
     const bottom = row(second.name)!;
-    expect(document.querySelector(".ws-idle-row")).toBeNull();
-    for (const item of [top, bottom, row(third.name)!])
-      expect(box(item).height).toBeGreaterThanOrEqual(38);
+    const items = [...document.querySelectorAll<HTMLElement>(".ws-group-items > .task-item")];
+    expect(items.map((el) => el.querySelector(".task-name-text .clip")?.textContent)).toEqual([
+      first.name,
+      second.name,
+      third.name,
+      fourth.name,
+    ]);
+    for (const item of items) expect(box(item).height).toBeGreaterThanOrEqual(38);
     expect(box(top).top).toBeGreaterThanOrEqual(box(header).bottom);
     expect(box(bottom).top - box(top).bottom).toBeGreaterThanOrEqual(2);
     expect(box(".ws-archive-toggle").height).toBeGreaterThanOrEqual(36);
@@ -580,7 +590,7 @@ it.each(["light", "dark"])(
   },
 );
 
-it("opens a folded session from search and uploads a snapshot only on explicit capture", async () => {
+it("opens a collapsed group's session from search and uploads a snapshot only on explicit capture", async () => {
   await page.viewport(1280, 800);
   const savedPath = "fixture-snapshot.json";
   const fetch = vi.fn((url: string, _options?: RequestInit) =>
@@ -590,19 +600,11 @@ it("opens a folded session from search and uploads a snapshot only on explicit c
   const uploads = () => fetch.mock.calls.filter(([url]) => url === "debug/snapshot");
   const lead = teamSession("lead");
   const worker = teamSession("Parser worker");
-  const queued = ["Queue A", "Queue B", "Queue C"].map((id) => teamSession(id, { queued: true }));
-  const { sock, receive, historyPage } = mountTeam(lead.id, [lead, worker, ...queued]);
+  const { sock, receive, historyPage } = mountTeam(lead.id, [lead, worker]);
   historyPage(lead.id, [], { hasMore: false });
 
-  const fold = button("Fold (1)");
-  await fold.click();
-  const showFolded = button("Show 1 folded session");
-  await expect.element(showFolded).toHaveAttribute("aria-expanded", "false");
+  await button("Fold Project").click();
   expect(row(worker.name)).toBeUndefined();
-  await showFolded.click();
-  await expect.element(page.elementLocator(row(worker.name)!)).toBeVisible();
-  await button("Hide 1 folded session").click();
-  expect(JSON.parse(localStorage.getItem(FOLDED_IDLE_STORAGE_KEY)!)).toEqual([worker.id]);
 
   const query = "parser";
   const target = message("parser-hit", {
@@ -627,7 +629,6 @@ it("opens a folded session from search and uploads a snapshot only on explicit c
   await expect
     .poll(() => document.querySelector(".message-highlight")?.textContent)
     .toContain(target.content);
-  expect(localStorage.getItem(FOLDED_IDLE_STORAGE_KEY)).toBeNull();
   await button("Clear search").click();
   await expect.element(search()).toHaveValue("");
   expect(document.querySelector(".search-results")).toBeNull();

@@ -129,7 +129,7 @@ Use TLS and keep authentication enabled when exposing the panel beyond localhost
 
 ### Session attention
 
-The sidebar keeps session positions fixed as turns run. Background sessions show failures or missed schedules first, then requests for input, then a numeric unread badge. Only an answer, failure, or new request for the user's input adds unread attention. The project row summarizes its lead and workers even when folded. A silent active turn shows the time since its last stream event, not a guessed cause. Read, idle workers can be folded without moving sessions that need attention.
+The sidebar keeps session positions fixed as turns run. Background sessions show failures or missed schedules first, then requests for input, then a numeric unread badge. Only an answer, failure, or new request for the user's input adds unread attention. The project row summarizes its lead and workers even when folded. A silent active turn shows the time since its last stream event, not a guessed cause.
 
 Switching sessions keeps the reader at the same message, or follows the latest reply if they were already at the bottom. Jump to latest resumes following.
 
