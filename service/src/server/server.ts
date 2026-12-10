@@ -21,7 +21,7 @@ import {
   yaatLayout,
 } from "../storage/layout";
 import { TelemetryStore } from "../storage/telemetry";
-import { recordJourney, recordUsage } from "../usage/ledger";
+import { recordUsage } from "../usage/ledger";
 import { HistoryResidency } from "../workspace/history-residency";
 import { mirrorScheduleRow } from "../workspace/schedule-handoff";
 import { ScheduleStore } from "../workspace/schedule-store";
@@ -306,6 +306,17 @@ export class Server {
         ),
       this.telemetry,
       this.push,
+      (id) => {
+        const info = this.registry.root(id)?.getInfo(false);
+        if (!info) return undefined;
+        const windows: Record<string, number> = {};
+        for (const agent of info.agents) {
+          if (agent.context?.window && agent.context.window > 0) {
+            windows[agent.id] = agent.context.window;
+          }
+        }
+        return windows;
+      },
     );
     this.httpServer = http.createServer((req, res) => this.http.handle(req, res));
     this.wss = new WebSocketServer({
@@ -392,7 +403,6 @@ export class Server {
           this.quotaService.hostCallbacks(),
           {
             recordUsage: (observation) => recordUsage(this.baseDir, observation),
-            recordJourney: (event) => recordJourney(this.baseDir, event),
           },
           () => this.ccpaProxy,
         ),

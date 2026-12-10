@@ -17,16 +17,13 @@ import { formatRelative } from "../ui/format";
 import { RoleTag } from "../workspace/RoleTag";
 import { NameInput } from "../project/NameInput";
 import { ConfirmDialog } from "../workspace/dialogs";
-import { DialogFrame } from "../workspace/DialogFrame";
-import { LazyOverlay } from "../workspace/LazyOverlay";
+import { useDialogKeys } from "../workspace/DialogFrame";
+import { createPortal } from "react-dom";
 import { QuotaPanel } from "./QuotaPanel";
 import { formatShortDateTime } from "./quota";
 import { collapsedAttention, sessionAttention } from "./attention";
 import { StreamSilence } from "./StreamSilence";
 import { SidebarDebug } from "./SidebarDebug";
-
-const loadUsageDashboard = () =>
-  import("../usage/UsageDashboard").then((module) => ({ default: module.UsageDashboard }));
 
 export function UsageFallback({
   onClose,
@@ -37,24 +34,46 @@ export function UsageFallback({
   failed?: boolean;
   retry?: () => void;
 }) {
-  return (
-    <DialogFrame title="Usage dashboard" className="usage-dialog" onClose={onClose}>
-      <div className="dialog-body usage-body" aria-busy={!failed}>
-        <p className="usage-notice" role={failed ? "alert" : "status"}>
-          {failed ? "Could not load usage. Check your connection and try again." : "Loading usage…"}
-        </p>
-      </div>
-      <div className="dialog-actions usage-actions">
-        {failed && (
-          <button type="button" className="btn-secondary" onClick={retry}>
-            Retry
+  const page = useRef<HTMLDivElement>(null);
+  useDialogKeys(page, { onEscape: onClose });
+  return createPortal(
+    <div className="board-overlay" onClick={onClose}>
+      <div
+        ref={page}
+        className="board-page usage-page"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Usage"
+        tabIndex={-1}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <header className="bp-head no-search">
+          <span className="bp-name">Usage</span>
+          <button
+            type="button"
+            className="side-panel-btn bp-close"
+            aria-label="Close"
+            data-dialog-focus
+            onClick={onClose}
+          >
+            <Icon name="close" />
           </button>
-        )}
-        <button type="button" className="btn-secondary" onClick={onClose}>
-          Close
-        </button>
+        </header>
+        <div className="bp-empty">
+          <p role={failed ? "alert" : "status"}>
+            {failed
+              ? "Could not load usage. Check your connection and try again."
+              : "Loading usage…"}
+          </p>
+          {failed && (
+            <button type="button" className="btn-secondary" onClick={retry}>
+              Retry
+            </button>
+          )}
+        </div>
       </div>
-    </DialogFrame>
+    </div>,
+    document.body,
   );
 }
 
@@ -192,12 +211,12 @@ export interface SidebarProps {
   onArchiveProject?: (projectId: string) => void;
   onRenameProject?: (projectId: string, name: string) => void;
   onRestoreProject?: (projectId: string) => void;
+  onOpenUsage?: () => void;
 }
 
 export const Sidebar = memo(function Sidebar(p: SidebarProps) {
   const now = p.now ?? Date.now();
   const [deleteId, setDeleteId] = useState<string | null>(null);
-  const [showUsage, setShowUsage] = useState(false);
   // Keep search input state local so typing never re-renders the transcript in App.
   const [searchQuery, setSearchQuery] = useState("");
   const [searchComposing, setSearchComposing] = useState(false);
@@ -588,11 +607,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
         systemStatus={p.systemStatus}
         onCreate={p.onCreate}
         onCreateProject={p.onCreateProject}
-        onUsage={() => {
-          if (showUsage) return;
-          recordTelemetry("usage.open", "open");
-          setShowUsage(true);
-        }}
+        onUsage={() => p.onOpenUsage?.()}
         onReplayDemo={p.onReplayDemo}
         onDebugSnapshot={p.onDebugSnapshot}
       >
@@ -690,16 +705,6 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
           />
         )}
       </SidebarDebug>
-      {showUsage && (
-        <LazyOverlay
-          loader={loadUsageDashboard}
-          loading={<UsageFallback onClose={() => setShowUsage(false)} />}
-          error={(retry) => (
-            <UsageFallback onClose={() => setShowUsage(false)} failed retry={retry} />
-          )}
-          properties={{ workspaces: p.workspaces, onClose: () => setShowUsage(false) }}
-        />
-      )}
       {deleting && (
         <ConfirmDialog
           telemetryAction="confirm.delete_session"

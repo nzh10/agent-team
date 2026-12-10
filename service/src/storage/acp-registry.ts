@@ -2,17 +2,24 @@ import { InvalidRegularFile, readBounded } from "./regular";
 
 const UUID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
-export function readAcpBindings(path: string) {
+export function readAcpBindings(path: string, rootDir?: string) {
   let registry: unknown;
   try {
     registry = JSON.parse(
-      readBounded(path, 2 * 1024 * 1024, "Oversized registry").bytes.toString(),
+      readBounded(path, 2 * 1024 * 1024, "Oversized registry", rootDir).bytes.toString(),
     );
   } catch (error) {
-    if (error instanceof SyntaxError || error instanceof InvalidRegularFile)
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (
+      error instanceof SyntaxError ||
+      error instanceof InvalidRegularFile ||
+      code === "ELOOP" ||
+      code === "ENOTDIR" ||
+      code === "EISDIR"
+    )
       return { status: "invalid-registry" } as const;
     return {
-      status: (error as NodeJS.ErrnoException)?.code === "ENOENT" ? "missing" : "unavailable",
+      status: code === "ENOENT" ? "missing" : "unavailable",
     } as const;
   }
   if (!Array.isArray(registry)) return { status: "invalid-registry" } as const;

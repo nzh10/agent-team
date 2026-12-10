@@ -86,6 +86,7 @@ export function useWorkspacePanels({
   const closeRawView = useCallback(() => setRawView(null), []);
   const togglePanel = useCallback(
     (id: PanelId) => {
+      const opening = openPanel !== id;
       if (activeRawView) {
         setRawView(null);
         if (openPanel === id) return;
@@ -93,7 +94,11 @@ export function useWorkspacePanels({
       } else {
         setOpenPanel(openPanel === id ? null : id);
       }
-      setMaxFor(null);
+      if (opening && id === "stats" && !window.matchMedia?.(PHONE).matches) {
+        setMaxFor(activeWsIdRef.current);
+      } else {
+        setMaxFor(null);
+      }
     },
     [activeRawView, openPanel],
   );
@@ -162,7 +167,7 @@ export function useWorkspacePanels({
     panelItem("agents", "Agents and sessions"),
     panelItem("files", "Files"),
     panelItem("changes", "Changes", { quiet: true }),
-    panelItem("stats", "Session stats"),
+    panelItem("stats", "Session context"),
   ];
   const fileScope = activeWsId ?? "";
   const files =

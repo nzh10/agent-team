@@ -12,7 +12,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import WebSocket from "ws";
 import { waitForState } from "../e2e/pilot-assertions";
 import { lifecycleWriter } from "../../src/session/lifecycle";
-import { recordJourney } from "../../src/usage/ledger";
+import { recordUsage } from "../../src/usage/ledger";
 import { saveCachedCommands } from "../../src/workspace/state";
 import { inventory, migrateArgs, read, seedFile } from "./helpers/migrate-instance";
 import { closeLoopback, listenOnLoopback } from "./helpers/http-test-scenarios";
@@ -300,15 +300,26 @@ it("keeps the command cache and both SQLite lock fallbacks in the instance", () 
   const identity = { workspaceId, sessionId: "session", source: "pi" } as const;
   const step = { turnId: "turn", stepId: "step", kind: "user" } as const;
   const writeLifecycle = lifecycleWriter({ dataDir: base, workspaceId }, "pi", () => "session")!;
-  const journey = { ...identity, id: "first", timestamp: 1, kind: "tool", name: "tool" } as const;
+  const fact = {
+    ...identity,
+    unit: "inference",
+    id: "first",
+    timestamp: 1,
+    model: null,
+    input: 10,
+    cacheRead: 0,
+    cacheWrite: 0,
+    output: 5,
+    price: { kind: "unpriced", usd: null },
+  } as const;
   writeLifecycle({ ...step, marker: "stepStart", at: 1 });
-  recordJourney(base, journey);
+  recordUsage(base, fact);
   const state = join(base, "state");
   using usage = new DatabaseSync(join(state, "usage.sqlite"));
   using lifecycle = new DatabaseSync(join(state, "lifecycle.sqlite"));
   usage.exec("BEGIN IMMEDIATE");
   lifecycle.exec("BEGIN IMMEDIATE");
-  recordJourney(base, { ...journey, id: "blocked" });
+  recordUsage(base, { ...fact, id: "blocked" });
   writeLifecycle({ ...step, marker: "stepEnd", at: 2 });
   for (const [pending, fact] of [
     ["usage-pending", { id: "blocked" }],

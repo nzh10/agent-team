@@ -1,8 +1,8 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { writeAtomicJson } from "../storage/atomic-write";
 import { join } from "node:path";
 import { yaatLayout, ensurePrivateDir, openPrivateDatabase } from "../storage/layout";
+import { readRegularDirFilesUnderRoot, withReadOnlySqliteUnderRoot } from "../storage/regular";
 
 export interface LifecycleRecord {
   turnId: string;
@@ -33,30 +33,49 @@ const identity = (f: LifecycleRecord) =>
 
 export function readLifecycle(baseDir: string, workspaceId: string): LifecycleRecord[] {
   const rows = readStored(baseDir, workspaceId);
-  const overflow = yaatLayout(baseDir).lifecycleRecoveryDir(workspaceId);
-  if (!existsSync(overflow)) return rows;
+  const layout = yaatLayout(baseDir);
+  const overflow = layout.lifecycleRecoveryDir(workspaceId);
   const seen = new Set(rows.map(identity));
-  for (const name of readdirSync(overflow)) {
-    if (!name.endsWith(".json")) continue;
-    const row = JSON.parse(readFileSync(join(overflow, name), "utf8")) as LifecycleRecord;
-    const key = identity(row);
-    if (!seen.has(key)) {
-      rows.push(row);
-      seen.add(key);
-    }
+  try {
+    readRegularDirFilesUnderRoot(
+      layout.root,
+      overflow,
+      (name) => name.endsWith(".json"),
+      (_name, bytes) => {
+        try {
+          const row = JSON.parse(bytes.toString("utf8")) as LifecycleRecord;
+          if (!row || typeof row !== "object" || Array.isArray(row)) return;
+          const key = identity(row);
+          if (!seen.has(key)) {
+            rows.push(row);
+            seen.add(key);
+          }
+        } catch {
+          return;
+        }
+      },
+      { maxFileBytes: 1024 * 1024 },
+    );
+  } catch {
+    // Recovery overflow is best-effort; the stored rows are still returned below.
   }
   return rows.sort((a, b) => a.at - b.at);
 }
 
 function readStored(baseDir: string, workspaceId: string): LifecycleRecord[] {
   const { root, lifecycleFile: path } = yaatLayout(baseDir);
-  if (!existsSync(path)) return [];
-  using db = openPrivateDatabase(path, { readOnly: true, timeout: 250 }, root);
-  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'lifecycle'").get()) return [];
-  return db
-    .prepare("SELECT fact FROM lifecycle WHERE workspace = ? ORDER BY at, rowid")
-    .all(workspaceId)
-    .map(({ fact }) => JSON.parse(String(fact)) as LifecycleRecord);
+  try {
+    return withReadOnlySqliteUnderRoot(root, path, (db) => {
+      if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'lifecycle'").get()) return [];
+      return db
+        .prepare("SELECT fact FROM lifecycle WHERE workspace = ? ORDER BY at, rowid")
+        .all(workspaceId)
+        .map(({ fact }) => JSON.parse(String(fact)) as LifecycleRecord);
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw error;
+  }
 }
 
 type Mark = Omit<LifecycleRecord, "source" | "sessionId">;

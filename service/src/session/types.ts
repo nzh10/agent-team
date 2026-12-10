@@ -224,6 +224,7 @@ export interface SessionState {
   config: SessionConfig;
   usage: UsageStats;
   sessionFile?: string | null;
+  acpBound?: boolean;
   // Observed settled admission; Codex must independently confirm the latest failed turn.
   codexRecoveryProof?: CodexRecoveryProof;
   asyncTasks?: { runId: string; taskId: string; asyncDir: string }[];

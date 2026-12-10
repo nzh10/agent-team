@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { JourneyEvent, UsageObservation } from "../../../shared/usage";
+import type { UsageObservation } from "../../../shared/usage";
 
 import { ACP } from "./acp/auth";
 
@@ -84,7 +84,6 @@ export function piAssistantUsage(
 
 export interface UsageRecorder {
   recordUsage(this: void, observation: UsageObservation): void;
-  recordJourney(this: void, event: JourneyEvent): void;
 }
 
 export function isTokenCount(value: unknown): value is number {

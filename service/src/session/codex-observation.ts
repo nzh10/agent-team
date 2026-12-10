@@ -113,7 +113,7 @@ export class CodexObservation {
     } else if (method === "thread/tokenUsage/updated") {
       this.recordTokenUsage(threadId, params, emittedAtMs, lifecycleSample);
     } else if (item) {
-      this.recordUsageItem(threadId, params, item, started, emittedAtMs);
+      this.recordUsageItem(item);
     }
   }
 
@@ -230,37 +230,14 @@ export class CodexObservation {
     );
   }
 
-  private recordUsageItem(
-    sessionId: string,
-    params: Record<string, unknown>,
-    item: ThreadItem,
-    started: boolean,
-    emittedAtMs: number | undefined,
-  ): void {
+  private recordUsageItem(item: ThreadItem): void {
     if (item.type === "subAgentActivity") {
       const childId = item.agentThreadId;
       if (typeof childId === "string" && childId && !this.usageThreads.has(childId)) {
         this.usageThreads.set(childId, {});
         if (this.lifecycle) this.childLifecycles.set(childId, { trigger: "subagent" });
       }
-      return;
     }
-    const turnId = params.turnId;
-    if (typeof turnId !== "string" || !turnId || typeof item.id !== "string" || !item.id) return;
-    const compaction = item.type === "contextCompaction";
-    if (started === compaction) return;
-    const name = codexJourneyItemName(item);
-    if (!name) return;
-    const itemTimestamp = started ? params.startedAtMs : params.completedAtMs;
-    this.usageRecorder?.recordJourney({
-      id: JSON.stringify(["codex", sessionId, turnId, item.id]),
-      source: "codex",
-      sessionId,
-      turnId,
-      timestamp: nativeTimestamp(itemTimestamp) ?? nativeTimestamp(emittedAtMs),
-      kind: compaction ? "compaction" : "tool",
-      name,
-    });
   }
 
   private recordTokenUsage(
@@ -333,29 +310,4 @@ export class CodexObservation {
 
 function nativeTimestamp(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
-function codexJourneyItemName(item: ThreadItem): string | undefined {
-  switch (item.type) {
-    case "contextCompaction":
-      return "contextCompaction";
-    case "commandExecution":
-      return "Bash";
-    case "fileChange":
-      return "Edit";
-    case "mcpToolCall":
-      return `${item.server}.${item.tool}`;
-    case "dynamicToolCall":
-      return item.namespace ? `${item.namespace}.${item.tool}` : item.tool;
-    case "webSearch":
-      return "WebSearch";
-    case "imageView":
-      return "ViewImage";
-    case "imageGeneration":
-      return "ImageGeneration";
-    case "sleep":
-      return "Sleep";
-    case "collabAgentToolCall":
-      return item.tool;
-  }
 }

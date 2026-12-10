@@ -1,23 +1,17 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
-import type { UsageJourney, UsageOverview } from "../../../shared/usage";
+import type { UsageOverview, UsageOverviewResponse } from "../../../shared/usage";
 import { syncSources } from "./sync";
-import { journey, overview } from "./queries";
+import { overview } from "./queries";
 import type { UsageRequest } from "./request";
-import { sessionStats, type StatsRequest } from "./session-stats";
-import type { SessionStatsPage } from "../../../shared/session-stats";
 
 const bundle = join(__dirname, "usage-worker.js");
-type Data = UsageOverview | UsageJourney | SessionStatsPage;
-export type UsageJob = { baseDir: string; request?: UsageRequest; stats?: StatsRequest };
+type Data = UsageOverview;
+export type UsageJob = { baseDir: string; request?: UsageRequest };
 export function runUsageJob(job: UsageJob): Data | number {
-  if (job.stats) return sessionStats(job.baseDir, job.stats);
   if (!job.request) return syncSources(job.baseDir);
-  const { view, filters, cursor } = job.request;
-  return view === "overview"
-    ? overview(job.baseDir, filters)
-    : journey(job.baseDir, filters, cursor, job.request.page);
+  return overview(job.baseDir, job.request.filters);
 }
 
 // Keep SQLite aggregation and native imports off the session event loop in the built server.
@@ -75,11 +69,10 @@ async function queuedRead(job: UsageJob) {
   }
 }
 
-export function sessionStatsView(baseDir: string, stats: StatsRequest) {
-  return queuedRead({ baseDir, stats });
-}
-
-export async function usageView(baseDir: string, request: UsageRequest) {
+export async function usageView(
+  baseDir: string,
+  request: UsageRequest,
+): Promise<UsageOverviewResponse> {
   const data = await queuedRead({ baseDir, request });
   return {
     ...data,

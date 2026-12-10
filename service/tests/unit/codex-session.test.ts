@@ -1171,12 +1171,10 @@ describe("codex app-server session", () => {
   });
 
   it("projects imageGeneration and sleep ThreadItems without leaking base64 payloads", async () => {
-    const usageJourneys: Array<{ kind: string; name: string }> = [];
     const session = new CodexSession(
       { cwd: "/tmp", backend: "codex", model: "gpt-6-astra" },
       {
         recordUsage: () => {},
-        recordJourney: (entry) => usageJourneys.push({ kind: entry.kind, name: entry.name }),
       },
     );
     const events: StreamEvent[] = [];
@@ -1342,12 +1340,6 @@ describe("codex app-server session", () => {
 
     // Base64 payload must never appear in any projected StreamEvent.
     expect(JSON.stringify(events)).not.toContain("AAAA".repeat(16));
-    expect(usageJourneys).toEqual(
-      expect.arrayContaining([
-        { kind: "tool", name: "ImageGeneration" },
-        { kind: "tool", name: "Sleep" },
-      ]),
-    );
   });
 });
 

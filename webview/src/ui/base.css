@@ -79,6 +79,28 @@
   --z-board: 100;
   --z-modal: 200;
   --z-toast: 300;
+  /* Google Material Light (500/600) data-viz tokens for Usage & Session Context. */
+  --cat-system: #9334e6;
+  --cat-schema: #f9ab00;
+  --cat-user: #34a853;
+  --cat-assistant: #4285f4;
+  --cat-tool: #12b5cb;
+  --cat-unest: #bdc1c6;
+  --usage-input: #4285f4;
+  --usage-cacheRead: #34a853;
+  --usage-cacheWrite: #9334e6;
+  --usage-output: #f9ab00;
+  --usage-line: #3c4043;
+  --usage-bridge: #80868b;
+  --usage-family-0: #4285f4;
+  --usage-family-1: #34a853;
+  --usage-family-2: #9334e6;
+  --usage-family-3: #f9ab00;
+  --usage-family-4: #e52592;
+  --usage-family-5: #80868b;
+  --timing-ttft: #4285f4;
+  --timing-model: #9334e6;
+  --timing-tool: #12b5cb;
 }
 
 :root[data-theme="dark"] {
@@ -117,6 +139,28 @@
   --bg-hover: color-mix(in srgb, var(--text-primary) 8%, transparent);
   --bg-hover-strong: color-mix(in srgb, var(--text-primary) 13%, transparent);
   --bg-hover-row: color-mix(in srgb, var(--text-primary) 8%, var(--bg-secondary));
+  /* Google Material Dark (300) tonal data-viz tokens. */
+  --cat-system: #c58af9;
+  --cat-schema: #fdd663;
+  --cat-user: #81c995;
+  --cat-assistant: #8ab4f8;
+  --cat-tool: #78d9ec;
+  --cat-unest: #5f6368;
+  --usage-input: #8ab4f8;
+  --usage-cacheRead: #81c995;
+  --usage-cacheWrite: #c58af9;
+  --usage-output: #fdd663;
+  --usage-line: #e8eaed;
+  --usage-bridge: #9aa0a6;
+  --usage-family-0: #8ab4f8;
+  --usage-family-1: #81c995;
+  --usage-family-2: #c58af9;
+  --usage-family-3: #fdd663;
+  --usage-family-4: #ff8bcb;
+  --usage-family-5: #9aa0a6;
+  --timing-ttft: #8ab4f8;
+  --timing-model: #c58af9;
+  --timing-tool: #78d9ec;
 }
 
 @media (max-width: 768px), (max-height: 500px) {

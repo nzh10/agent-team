@@ -2,7 +2,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import type {} from "@vitest/browser-playwright";
 import type { QuotaState } from "../../../shared/quota";
-import type { SessionStatsPage, StatsTurn } from "../../../shared/session-stats";
+import type {
+  SessionContextItemBody,
+  SessionContextResponse,
+} from "../../../shared/session-context";
 import { initFrame } from "../fakeSocket";
 import {
   cleanupSocketApp,
@@ -11,16 +14,9 @@ import {
   mountSocketApp,
 } from "../helpers/appBrowserKit";
 import { themedViewport } from "../helpers/browser";
-import { paintedContrast } from "../helpers/contrast";
 import { deferred } from "../helpers/deferred";
 import { workspace } from "../helpers/fixtures";
-import {
-  journeyResponse,
-  observation,
-  overview,
-  overviewResponse,
-  usageUrl,
-} from "../usageFixtures";
+import { overview, overviewResponse, recordsUntil, usageUrl } from "../usageFixtures";
 import "../../src/styles.css";
 
 const viewports = [
@@ -33,7 +29,10 @@ const unavailable = () => new Response(null, { status: 503 });
 
 function boot(request: typeof fetch = () => Promise.resolve(notFound()), quota?: QuotaState) {
   vi.stubGlobal("fetch", request);
-  return mountSocketApp(undefined, initFrame([session], { quota })).view.container;
+  return mountSocketApp(
+    undefined,
+    initFrame([session, workspace("ws-123456789", { name: "Design workspace" })], { quota }),
+  ).view.container;
 }
 
 async function openMobileSidebar(mobile: boolean) {
@@ -48,200 +47,367 @@ async function tabTo(element: HTMLElement) {
   expect(element.matches(":focus-visible")).toBe(true);
 }
 
-async function wheelDown(scroller: HTMLElement) {
-  const before = scroller.scrollTop;
-  await page.elementLocator(scroller).wheel({ delta: { y: 48 } });
-  await expect.poll(() => scroller.scrollTop).toBeGreaterThan(before);
-}
-
 afterEach(cleanupSocketApp);
 
 it.each(viewports)(
-  "Usage retains readable Records, scroll and focus from a filter failure through Refresh at $width",
+  "Usage opens as a BoardPage sheet with switching, spotlight, failure retention and session jump at $width",
   async ({ width, height, theme, mobile }) => {
     await themedViewport(width, height, theme);
     const failure = deferred<Response>();
     const retry = deferred<Response>();
-    const records = Array.from({ length: 30 }, (_, index) =>
-      index === 0
-        ? observation
-        : {
-            ...observation,
-            id: `receipt-${index}`,
-            model: `model-${index}`,
-            timestamp: observation.timestamp - index * 60_000,
-          },
-    );
-    const channelValue = "a&b";
+    let refreshes = 0;
+    const day = 86_400_000;
+    const spans: Record<string, number> = {
+      "24h": day,
+      "7d": 7 * day,
+      "30d": 30 * day,
+      "90d": 90 * day,
+    };
+    const trend = [
+      {
+        ...overview.trend[0],
+        models: [
+          { model: "example-model", tokens: 3 },
+          { model: null, tokens: 3 },
+        ],
+      },
+      {
+        ...overview.trend[1],
+        models: [
+          { model: "example-model", tokens: 100 },
+          { model: null, tokens: 4 },
+        ],
+      },
+    ];
+    const windowed = (range: string) =>
+      overviewResponse({
+        since: recordsUntil - (spans[range] ?? spans["30d"]),
+        until: recordsUntil,
+        trend,
+      });
     const request = vi.fn<typeof fetch>(async (url) => {
       const { pathname, searchParams } = usageUrl(url);
-      if (pathname === "/api/usage/overview")
-        return overviewResponse({ trend: overview.trend.slice(1) });
-      if (pathname !== "/api/usage/journey") return notFound();
-      if (searchParams.get("channel") === channelValue) {
-        return searchParams.has("refresh") ? retry.promise : failure.promise;
+      if (pathname !== "/api/usage/overview") return notFound();
+      if (searchParams.has("refresh")) {
+        refreshes += 1;
+        return refreshes === 1 ? failure.promise : retry.promise;
       }
-      return journeyResponse(records, { total: 31 });
+      return windowed(searchParams.get("range") ?? "30d");
     });
     boot(request);
     await openMobileSidebar(mobile);
     const opener = page.getByRole("button", { name: "Usage", exact: true });
     await opener.click();
-    const dialog = page.getByRole("dialog", { name: "Usage dashboard" });
-    const chart = dialog.getByRole("img", { name: "Token types by UTC day" });
-    await expect.element(chart).toBeVisible();
-    await expect.element(dialog.getByText("90%", { exact: true })).toBeVisible();
-    const line = chart.element().querySelector(".usage-share-foreground .usage-share-point")!;
-    const plotBox = chart.element().getBoundingClientRect();
-    const pointBox = line.getBoundingClientRect();
-    expect((pointBox.top - plotBox.top) / plotBox.height).toBeCloseTo(0.2);
-
-    const views = dialog.getByRole("group", { name: "Usage views" }).element();
-    // The lazy Usage override keeps Board's responsive view order out of this dialog.
-    expect(getComputedStyle(views).order).toBe("0");
-    expect(getComputedStyle(dialog.element()).paddingTop).toBe(mobile ? "14px" : "22px");
-    const recordsTab = dialog.getByRole("button", { name: "Records" });
-    await recordsTab.click();
-    const list = dialog.getByRole("list", { name: "Recorded observations and events" });
-    const summary = list.getByText(observation.model, { exact: true });
-    await expect.element(summary).toBeVisible();
+    const dialog = page.getByRole("dialog", { name: "Usage" });
+    await expect.element(dialog.getByRole("img", { name: "Token types by UTC day" })).toBeVisible();
     const frame = dialog.element() as HTMLElement;
-    const body = frame.querySelector<HTMLElement>(".usage-body")!;
-    const disclosure = summary.element().closest("summary")!;
-    const receipt = list.getByText(observation.id, { exact: true });
-    await expect.element(receipt).not.toBeVisible();
-    await document.fonts.ready;
+    expect(frame.classList.contains("usage-page")).toBe(true);
+    await expect.element(dialog.getByText("92.31%", { exact: true })).toBeVisible();
+    const hero = frame.querySelector<HTMLElement>(".usage-kpi-val")!;
+    expect(getComputedStyle(hero).fontVariantNumeric).toContain("tabular-nums");
 
-    const surface = getComputedStyle(frame).backgroundColor;
-    const expectDisclosureContrast = () => {
-      const ratio = paintedContrast(
-        getComputedStyle(disclosure, "::after").color,
-        [surface, getComputedStyle(disclosure).backgroundColor],
-        { opaque: true, validateColors: true },
-      );
-      expect(ratio).toBeGreaterThanOrEqual(4.5);
-    };
-    await page.elementLocator(disclosure).hover();
-    expect(disclosure.matches(":hover")).toBe(true);
-    expectDisclosureContrast();
-    await recordsTab.hover();
-    await tabTo(disclosure);
-    await userEvent.keyboard("{Enter}");
-    await expect.element(receipt).toBeVisible();
-    expectDisclosureContrast();
-    await userEvent.keyboard("{Enter}");
-    await expect.element(receipt).not.toBeVisible();
+    const range = dialog.getByRole("group", { name: "Range" });
+    await expect
+      .element(range.getByRole("button", { name: "30d" }))
+      .toHaveAttribute("aria-pressed", "true");
+    const channelGroup = dialog.getByRole("group", { name: "Channel" });
+    await channelGroup.getByRole("button", { name: "Codex" }).click();
+    await expect.element(dialog.getByText("UTC day · Codex")).toBeVisible();
+    let last = usageUrl(request.mock.lastCall![0]).searchParams;
+    expect(last.get("channel")).toBe("openai-codex");
+    expect(last.get("range")).toBe("30d");
 
-    const pages = dialog.getByRole("form", { name: "Record pages" });
-    const next = pages.getByRole("button", { name: "Next" });
-    await expect.element(next).toBeEnabled();
-    await dialog.getByText("Filters", { exact: true }).click();
-    const channel = dialog.getByRole("textbox", { name: "Channel contains" });
-    const requestsBeforeDraft = request.mock.calls.length;
-    await channel.fill(`  ${channelValue}  `);
-    expect(request).toHaveBeenCalledTimes(requestsBeforeDraft);
-    await wheelDown(body);
-    const scrollTop = body.scrollTop;
-    const actions = frame.querySelector<HTMLElement>(".usage-actions")!;
-    const status = dialog.getByRole("status");
+    await range.getByRole("button", { name: "7d" }).click();
+    const hourChart = dialog.getByRole("img", { name: "Token types by UTC hour" });
+    await expect.element(hourChart).toBeVisible();
+    await expect
+      .element(dialog.getByText(mobile ? "UTC 6h · hourly · Codex" : "UTC 4h · hourly · Codex"))
+      .toBeVisible();
+    expect(hourChart.element().querySelectorAll("g.usage-col")).toHaveLength(mobile ? 28 : 42);
+    last = usageUrl(request.mock.lastCall![0]).searchParams;
+    expect(last.get("range")).toBe("7d");
+    expect(last.get("granularity")).toBe("hour");
+
+    await range.getByRole("button", { name: "30d" }).click();
+    await expect.element(dialog.getByRole("img", { name: "Token types by UTC day" })).toBeVisible();
+
+    const requestsBeforeSpotlight = request.mock.calls.length;
+    await dialog.getByRole("button", { name: /^example-model/ }).click();
+    await expect
+      .element(dialog.getByRole("img", { name: "Top model families by UTC day" }))
+      .toBeVisible();
+    await expect
+      .poll(() => dialog.element().querySelectorAll(".usage-spot-trap").length)
+      .toBeGreaterThan(0);
+    expect(request).toHaveBeenCalledTimes(requestsBeforeSpotlight);
+
+    const modelsChart = dialog.getByRole("img", { name: "Top model families by UTC day" });
     const refreshButton = dialog.getByRole("button", { name: "Refresh", exact: true });
-
-    await userEvent.keyboard("{Enter}");
-    await expect.element(status).toHaveTextContent("Updating usage…");
-    expect(body).toHaveAttribute("aria-busy", "true");
-    await expect.element(channel).toHaveFocus();
-    await expect.element(summary).toBeVisible();
-    await expect.element(next).toBeDisabled();
-    expect(body.scrollTop).toBe(scrollTop);
-
-    failure.resolve(unavailable());
-    await expect.element(status).toHaveTextContent("Update failed; showing previous results");
-    expect(body).toHaveAttribute("aria-busy", "false");
-    await expect.element(channel).toHaveFocus();
-    await expect.element(summary).toBeVisible();
-    await expect.element(next).toBeDisabled();
-    expect(body.scrollTop).toBe(scrollTop);
-    expectInViewport(frame, 1);
-    expectInViewport(refreshButton.element(), 1);
-    expectNoHorizontalOverflow(1, frame, body, actions);
-
     await refreshButton.click();
-    await expect.element(status).toHaveTextContent("Updating usage…");
-    await expect.element(refreshButton).toHaveFocus();
-    expect(body.scrollTop).toBe(scrollTop);
-    retry.resolve(
-      journeyResponse([{ ...observation, model: "Filtered model", channel: channelValue }]),
-    );
-    await expect.element(list.getByText("Filtered model", { exact: true })).toBeVisible();
-    await expect.element(summary).not.toBeInTheDocument();
+    await expect.element(dialog.getByText("Updating usage…")).toBeVisible();
+    await expect.element(modelsChart).toBeVisible();
+    failure.resolve(unavailable());
+    await expect.element(dialog.getByText("Update failed; showing previous results")).toBeVisible();
+    await expect.element(modelsChart).toBeVisible();
+    await refreshButton.click();
+    await expect.element(dialog.getByText("Updating usage…")).toBeVisible();
+    retry.resolve(windowed("30d"));
+    const status = dialog.getByRole("status");
     await expect.element(status).toBeEmptyDOMElement();
-    await expect.element(refreshButton).toHaveFocus();
+    await expect.element(modelsChart).toBeVisible();
+    expectNoHorizontalOverflow(1, frame, frame.querySelector(".usage-scroll")!);
+    expectInViewport(frame, 1);
+
+    await expect.element(dialog.getByRole("button", { name: /Deleted workspace/ })).toBeDisabled();
+    await dialog.getByRole("button", { name: /^Design workspace/ }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(document.querySelector(".sidebar")?.classList.contains("sidebar-open")).toBe(false);
+
+    await openMobileSidebar(mobile);
+    await opener.click();
+    await expect.element(dialog.getByRole("img", { name: /by UTC day/ })).toBeVisible();
     await userEvent.keyboard("{Escape}");
     await expect.element(dialog).not.toBeInTheDocument();
     await expect.element(opener).toHaveFocus();
   },
 );
 
+it("keeps all six mobile channels reachable in the scrolling selector at 390px", async () => {
+  await themedViewport(390, 760, "dark");
+  const channels = [
+    "openai-codex",
+    "antigravity-acp",
+    "kimi-coding",
+    "channel-four",
+    "channel-five",
+    "a-very-long-custom-channel-id",
+  ];
+  const request = vi.fn<typeof fetch>(() =>
+    Promise.resolve(overviewResponse({ availableChannels: channels })),
+  );
+  boot(request);
+  await openMobileSidebar(true);
+  await page.getByRole("button", { name: "Usage", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Usage" });
+  await expect.element(dialog.getByRole("img", { name: "Token types by UTC day" })).toBeVisible();
+  const frame = dialog.element() as HTMLElement;
+  const selector = frame.querySelector<HTMLElement>(".usage-channel")!;
+  expect(selector.scrollWidth).toBeGreaterThan(selector.clientWidth);
+  const final = dialog
+    .getByRole("group", { name: "Channel" })
+    .getByRole("button", { name: "a-very-long-custom-channel-id" });
+  selector.scrollLeft = selector.scrollWidth;
+  await expect.element(final).toBeVisible();
+  await final.click();
+  await expect
+    .poll(() => usageUrl(request.mock.lastCall![0]).searchParams.get("channel"))
+    .toBe("a-very-long-custom-channel-id");
+  expectNoHorizontalOverflow(1, frame, frame.querySelector(".usage-scroll")!);
+});
+
 it.each([...viewports, { ...viewports[1], theme: "light" }])(
-  "Session stats keeps an expanded turn readable while retrying older turns at $width ($theme)",
+  "Session context opens maximized on desktop, loads older steps, and previews raw items at $width ($theme)",
   async ({ width, height, theme, mobile }) => {
     await themedViewport(width, height, theme);
-    const longModel = `provider/${"long-model-name-".repeat(8)}`;
-    const turns: StatsTurn[] = Array.from({ length: 20 }, (_, index) => ({
-      turnId: `turn-${21 - index}`,
-      trigger: index === 0 ? "manual" : "wake",
-      steps: index === 0 ? [{ stepId: "model", kind: "model", model: longModel }] : [],
-    }));
+    const step2: SessionContextResponse["timeline"]["steps"][number] = {
+      step: 2,
+      turn: 2,
+      entryId: "e2",
+      timestamp: Date.UTC(2026, 4, 22, 10, 5),
+      model: "openai-codex/gpt-6.2-sol",
+      promptTokens: 48_000,
+      inputTokens: 4_000,
+      cacheReadTokens: 44_000,
+      cacheWriteTokens: 0,
+      outputTokens: 600,
+      deltaTokens: 12_000,
+      durationMs: 4_200,
+      ttftMs: 600,
+      decodeMs: 2_400,
+      toolMs: 1_200,
+      event: null,
+      categories: [
+        { id: "system", tokens: 12_000 },
+        { id: "tool", tokens: 30_000 },
+      ],
+      unestimatedTokens: 6_000,
+      userSummary: "Check bundle size",
+      toolName: "read_file",
+      toolSummary: "webview/vite.budget.ts",
+      replySummary: "Initial JS is under budget.",
+    };
+    const step1 = {
+      ...step2,
+      step: 1,
+      turn: 1,
+      entryId: "e1",
+      promptTokens: 36_000,
+      deltaTokens: null,
+    };
+    const basePayload = (withOlder: boolean): SessionContextResponse => ({
+      workspaceId: session.id,
+      workspaceName: session.name,
+      agents: [
+        {
+          id: "agent-1",
+          name: "Coder",
+          avatar: "🤖",
+          color: "#4285f4",
+          model: "openai-codex/gpt-6.2-sol",
+          isDefault: true,
+          backend: "pi",
+        },
+      ],
+      selectedAgentId: "agent-1",
+      status: "ok",
+      sourceKind: "pi",
+      partial: false,
+      model: "openai-codex/gpt-6.2-sol",
+      channel: "openai-codex",
+      contextWindow: 400_000,
+      summary: {
+        totalSteps: 2,
+        totalTurns: 2,
+        cumulativeInput: 8_000,
+        cumulativeCacheRead: 76_000,
+        cumulativeCacheWrite: 0,
+        cumulativeOutput: 1_200,
+        cumulativeTotal: 85_200,
+        cacheHitRate: 76_000 / 84_000,
+        livePromptTokens: 48_000,
+        peakPromptTokens: 48_000,
+        compactionCount: 0,
+        contextEditCount: 0,
+        modelSwitchCount: 0,
+        hasRecordedSystem: true,
+      },
+      timing: {
+        available: true,
+        mode: "3-part",
+        totalActiveMs: 8_400,
+        ttftMs: 1_200,
+        ttftCalls: 2,
+        decodeMs: 4_800,
+        decodeCalls: 2,
+        toolMs: 2_400,
+        toolRuns: 2,
+        tps: 250,
+        tpsBasis: "output / decode",
+      },
+      timeline: withOlder
+        ? {
+            totalSteps: 2,
+            loadedRange: { firstStep: 2, lastStep: 2 },
+            hasOlder: true,
+            olderCount: 1,
+            nextBeforeStep: 2,
+            steps: [step2],
+          }
+        : {
+            totalSteps: 2,
+            loadedRange: { firstStep: 1, lastStep: 1 },
+            hasOlder: false,
+            olderCount: 0,
+            nextBeforeStep: null,
+            steps: [step1],
+          },
+      browser: withOlder
+        ? {
+            step: 2,
+            isLive: true,
+            measuredPromptTokens: 48_000,
+            estimatedTotalTokens: 42_000,
+            unestimatedTokens: 6_000,
+            categories: [
+              {
+                id: "tool",
+                name: "Tool Results",
+                estimatedTokens: 30_000,
+                recorded: true,
+                items: [
+                  {
+                    id: "entry:t2",
+                    category: "tool",
+                    step: 2,
+                    tag: "read",
+                    label: "webview/vite.budget.ts",
+                    timestamp: Date.UTC(2026, 4, 22, 10, 5),
+                    estimatedTokens: 30_000,
+                    ok: true,
+                    durationMs: 120,
+                    lineCount: 2,
+                    preview: "export const LIMIT = 900000;",
+                    previewKind: "code",
+                    language: "ts",
+                    hasMoreBody: true,
+                  },
+                ],
+              },
+            ],
+          }
+        : null,
+    });
+    const rawBody: SessionContextItemBody = {
+      itemId: "entry:t2",
+      title: "webview/vite.budget.ts",
+      step: 2,
+      category: "tool",
+      estimatedTokens: 30_000,
+      lineCount: 2,
+      truncated: false,
+      source: "pi-session",
+      previewKind: "code",
+      language: "ts",
+      content: "export const LIMIT = 900000;\nexport const OK = true;",
+    };
     const older = deferred<Response>();
     let requestedOlder = false;
-    const statsPage = (rows: StatsTurn[], offset: number) =>
-      Response.json({ turns: rows, total: 21, offset, limit: 20 } satisfies SessionStatsPage);
-    const statsPath = `/api/workspaces/${encodeURIComponent(session.id)}/stats`;
+    const contextPath = `/api/workspaces/${encodeURIComponent(session.id)}/context`;
+    const itemPath = `${contextPath}/item`;
     boot(async (url) => {
       const { pathname, searchParams } = usageUrl(url);
-      if (pathname !== statsPath) return notFound();
-      const offset = Number(searchParams.get("offset"));
-      if (!offset) return statsPage(turns, offset);
+      if (pathname === itemPath) return Response.json(rawBody);
+      if (pathname !== contextPath) return notFound();
+      if (!searchParams.get("beforeStep")) return Response.json(basePayload(true));
       if (!requestedOlder) {
         requestedOlder = true;
         return older.promise;
       }
-      return statsPage([{ turnId: "earliest-turn", trigger: "wake", steps: [] }], offset);
+      return Response.json(basePayload(false));
     });
 
     const rail = page.elementLocator(
       document.querySelector(mobile ? ".header-rail" : ".side-rail")!,
     );
-    const opener = rail.getByRole("button", { name: "Session stats" });
+    const opener = rail.getByRole("button", { name: "Session context" });
     expectInViewport(opener.element(), 1);
     await opener.click();
-    const panel = page.getByRole("complementary", { name: "Session stats" });
+    const panel = page.getByRole("complementary", { name: "Session context" });
     expectInViewport(panel.element(), 1);
-    await panel.getByText(/Turn \d+: manual \(1 step\)/).click();
-    const step = panel.getByText("1. Model", { exact: true });
-    const details = panel.getByText(longModel, { exact: true });
-    await expect.element(details).not.toBeVisible();
-    if (mobile) expect(step.element().getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
-    await tabTo(step.element() as HTMLElement);
-    await userEvent.keyboard("{Enter}");
-    await expect.element(details).toBeVisible();
+    if (!mobile) expect(panel.element().classList.contains("maximized")).toBe(true);
+    await expect.element(panel.getByText("Session Tokens", { exact: true })).toBeVisible();
+    await expect.element(panel.getByText("TPS 250 tok/s", { exact: true })).toBeVisible();
     expectNoHorizontalOverflow(1, panel.element().querySelector(".side-panel-body")!);
 
-    const loadOlder = panel.getByRole("button", { name: "Load older turns" });
+    if (!mobile) {
+      await panel.getByTitle("Back beside the chat").click();
+      expect(panel.element().classList.contains("maximized")).toBe(false);
+      await panel.getByTitle("Maximise over the chat").click();
+      expect(panel.element().classList.contains("maximized")).toBe(true);
+    }
+
+    const loadOlder = panel.getByRole("button", { name: "← Load older (1)" });
     await loadOlder.click();
-    await expect.element(loadOlder).toBeDisabled();
-    await expect.element(details).toBeVisible();
-    older.resolve(unavailable());
-    await expect
-      .element(panel.getByRole("alert"))
-      .toHaveTextContent("Could not load session stats.");
-    await panel.getByRole("button", { name: "Retry", exact: true }).click();
-    await expect.element(panel.getByRole("alert")).not.toBeInTheDocument();
+    older.resolve(Response.json(basePayload(false)));
     await expect.element(loadOlder).not.toBeInTheDocument();
-    await expect.element(details).toBeVisible();
-    await panel.getByText("Turn 1: wake (0 steps)", { exact: true }).click();
-    await expect.element(panel.getByText("earliest-turn", { exact: true })).toBeVisible();
-    await panel.getByRole("button", { name: "Close Session stats" }).click();
+
+    await panel.getByRole("button", { name: /webview\/vite\.budget\.ts/ }).click();
+    await panel.getByRole("button", { name: "Open raw viewer ↗" }).click();
+    await expect.element(panel.getByText("export const OK = true;")).toBeVisible();
+    await panel.getByRole("button", { name: "← Back to browser" }).click();
+    await expect.element(panel.getByText("Context Browser", { exact: true })).toBeVisible();
+
+    await panel.getByRole("button", { name: "Close Session context" }).click();
     await expect.element(panel).not.toBeInTheDocument();
   },
 );

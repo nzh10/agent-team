@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { expandHome, hostPaths } from "../../storage/host-paths";
-import { ensurePrivateDir } from "../../storage/layout";
+import { acpProfileLayout, ensurePrivateDir, rejectRawDotSegments } from "../../storage/layout";
 import { readJson, writeAtomicJson } from "../../storage/atomic-write";
 import type { SessionConfig } from "../types";
 
@@ -15,7 +15,6 @@ export const ACP_PREPARE_STEP =
 export const login =
   "Run /login antigravity-acp in standalone host Pi as the YAAT service user, then start a new YAAT Pi session.";
 type Policy = SessionConfig["piAcp"];
-const profile = "antigravity-acp-provider";
 const moveStore = "Back up and move the managed gemini directory aside.";
 
 export function inspectAcpRuntime(env = process.env, cwd = process.cwd()) {
@@ -34,14 +33,20 @@ function record(file: string) {
 }
 
 function mapping(source: string, managed: string, write = false) {
-  const host = path.resolve(source, profile, "gemini"),
-    local = path.resolve(managed, profile, "gemini");
+  const host = acpProfileLayout(source).acpGeminiDir,
+    local = acpProfileLayout(managed).acpGeminiDir;
   const src = fs.statSync(host, { throwIfNoEntry: false }),
     dest = fs.lstatSync(local, { throwIfNoEntry: false });
   if (src && !src.isDirectory()) throw new Error("host login is not a directory");
   if (host === local) return local;
   if (dest?.isSymbolicLink()) {
-    if (path.resolve(path.dirname(local), fs.readlinkSync(local)) === host) return host;
+    const linkTarget = fs.readlinkSync(local);
+    try {
+      rejectRawDotSegments(linkTarget);
+    } catch {
+      throw new Error("managed login points to another directory");
+    }
+    if (path.resolve(path.dirname(local), linkTarget) === host) return host;
     throw new Error("managed login points to another directory");
   }
   if (dest && !dest.isDirectory()) throw new Error("managed login is not a directory");
@@ -67,7 +72,7 @@ export function inspectPiAcpLocalAuth(host: string, managed: string, env: NodeJS
   try {
     store = path.join(mapping(host, managed), ACP);
   } catch (e) {
-    return result("conflict", path.join(managed, profile), String(e), moveStore);
+    return result("conflict", acpProfileLayout(managed).acpProfileDir, String(e), moveStore);
   }
 
   let file = path.join(host, "auth.json");
@@ -127,7 +132,7 @@ export function inspectPiAcpProfile(
   disableRunCommand = false,
   source?: string,
 ) {
-  const dir = path.join(agentDir, profile),
+  const dir = acpProfileLayout(agentDir).acpProfileDir,
     file = path.join(dir, "config.json");
   try {
     for (const parent of [agentDir, dir]) {

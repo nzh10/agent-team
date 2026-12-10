@@ -623,17 +623,13 @@ describe("late-step repair for split commits", () => {
 
     expect(syncAcp(base)).toBe(1);
     expect(cursor(base)).toEqual({ idx: 0, partial: 1, generation: 1 });
-    expect(
-      overview(base, { since: 0, until: 100_000, granularity: "hour", unit: "inference" }).count,
-    ).toBe(0);
+    expect(overview(base, { since: 0, until: 100_000, granularity: "hour" }).count).toBe(0);
 
     insertStep(path, 130, 30, 456_789_123);
     expect(syncAcp(base)).toBe(0);
     expect(cursor(base)).toEqual({ idx: 0, partial: 0, generation: 1 });
     expect(queryUsage(base)).toMatchObject([{ id: "0", timestamp: 30_456, model }]);
-    expect(
-      overview(base, { since: 0, until: 100_000, granularity: "hour", unit: "inference" }).count,
-    ).toBe(1);
+    expect(overview(base, { since: 0, until: 100_000, granularity: "hour" }).count).toBe(1);
 
     const spy = vi.spyOn(acpReader, "readAcpUsageRows");
     try {

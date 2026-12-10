@@ -132,6 +132,7 @@ export class PiSession extends HostSessionBase {
   readonly capabilities = PI_CAPABILITIES;
   readonly canSteer = false; // Only the explicit Pi turn boundary can claim a queued input.
   private file: string | null = null;
+  private acpBound: boolean;
 
   private life: Life = { phase: "idle" };
   // Set by send() to block concurrent sends across async startup, and retained
@@ -203,6 +204,7 @@ export class PiSession extends HostSessionBase {
     this.file = restored
       ? (restored.sessionFile ?? (str(anchor.sessionFile) || null))
       : (config.initialSession?.sessionFile ?? null);
+    this.acpBound = restored?.acpBound === true;
     if (restored) this.usage = { ...restored.usage };
     this.log = lifecycleWriter(config, "pi", () => this.sessionId);
 
@@ -308,6 +310,7 @@ export class PiSession extends HostSessionBase {
     return {
       sessionId: this.sessionId,
       sessionFile: this.file,
+      ...(this.acpBound ? { acpBound: true } : {}),
       config: { ...this.config },
       usage: { ...this.usage },
       asyncTasks: this.children.targets,
@@ -334,7 +337,9 @@ export class PiSession extends HostSessionBase {
     if (this.engine) this.bridge.notifyToolsetChanged(this.engine.key);
   }
 
-  setPiConfig = (config: Partial<host.SessionConfig>) => Object.assign(this.config, config);
+  setPiConfig = (config: Partial<host.SessionConfig>) => {
+    Object.assign(this.config, config);
+  };
 
   setModel(model: string, effort?: string) {
     const next = this.catalog.find(model)?.id ?? model;
@@ -861,6 +866,7 @@ export class PiSession extends HostSessionBase {
     if (f.type === "agent_start" && turn && this.life.phase === "running") {
       turn.steerCycleId = randomUUID();
       turn.provider = this.catalog.applied?.split("/", 1)[0];
+      if (turn.provider === ACP) this.acpBound = true;
       this.syncSteerTurn();
     } else if (f.type === "agent_end" && turn) {
       turn.steerCycleId = undefined;
@@ -912,6 +918,7 @@ export class PiSession extends HostSessionBase {
 
     if (f.type === "message_start" && msg.role === "assistant") {
       const provider = str(msg.provider);
+      if (provider === ACP || str(msg.api) === ACP) this.acpBound = true;
       if (provider) {
         turn.provider = provider;
         this.syncSteerTurn();
@@ -992,6 +999,7 @@ export class PiSession extends HostSessionBase {
         turn.reply.update(i, `${b.type}_end`, str(b[b.type]) ?? "", this.event);
     });
     const message = msg as unknown as AssistantMessage;
+    if (message.provider === ACP || str(msg.api) === ACP) this.acpBound = true;
     turn.stoppedMessage = message.stopReason === "stop" ? message : undefined;
     const classified = message.stopReason === "error" ? this.provider.classify(message) : undefined;
     turn.failure =
@@ -1298,6 +1306,7 @@ export class PiSession extends HostSessionBase {
     });
     void this.resetting.catch(() => undefined);
     this.file = this.sessionId = null;
+    this.acpBound = false;
     this.context = null;
     // Old runners belong to the retired conversation, not the next session file.
     this.children.endForeground();

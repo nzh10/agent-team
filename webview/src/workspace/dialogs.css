@@ -72,35 +72,6 @@
 .dialog-codex-setup {
   max-width: min(440px, calc(100vw - 24px));
 }
-.usage-dialog {
-  position: relative;
-  width: 960px;
-  max-width: calc(100vw - 24px);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  --usage-input: var(--accent-hover);
-  --usage-cacheRead: var(--success);
-  --usage-cacheWrite: var(--purple);
-  --usage-output: var(--warning);
-}
-.usage-dialog .dialog-title {
-  font-size: var(--fs-name);
-  color: var(--text-strong);
-}
-.usage-dialog .usage-body {
-  overflow-y: auto;
-  min-height: 0;
-}
-.usage-notice {
-  margin: 8px 0;
-}
-.usage-dialog .usage-actions {
-  flex-shrink: 0;
-  flex-wrap: wrap;
-  align-items: center;
-  margin-top: 12px;
-}
 .dialog-title {
   font-size: 15px;
   font-weight: 600;
@@ -468,12 +439,6 @@
   @starting-style {
     opacity: 0;
     scale: 0.985;
-  }
-}
-
-@media (max-width: 680px) {
-  .usage-dialog {
-    padding: 14px;
   }
 }
 

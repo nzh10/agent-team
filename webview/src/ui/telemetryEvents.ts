@@ -17,9 +17,6 @@ const clickActions = [
   "trace.subagent_toggle",
   "trace.subagent_page",
   "trace.tool_toggle",
-  "stats.turn_toggle",
-  "stats.step_toggle",
-  "stats.load_more",
 ] as const satisfies readonly TelemetryAction[];
 type DelegatedAction = (typeof clickActions)[number];
 

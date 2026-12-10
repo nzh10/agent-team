@@ -17,6 +17,37 @@ const releaseMarker = (name) => ({
   },
 });
 
+const resolvePiSessionManager = () => {
+  let dir = import.meta.dirname;
+  while (true) {
+    const candidate = path.join(
+      dir,
+      "node_modules",
+      "@earendil-works",
+      "pi-coding-agent",
+      "dist",
+      "core",
+      "session-manager.js",
+    );
+    if (fs.existsSync(candidate)) return candidate;
+    const parent = path.dirname(dir);
+    if (parent === dir)
+      throw new Error("Unable to locate @earendil-works/pi-coding-agent session-manager.js");
+    dir = parent;
+  }
+};
+
+// Server and context-worker bundles only need session-manager projection helpers from
+// @earendil-works/pi-coding-agent; resolving the subpath keeps CJS bundles self-contained (~30 KB
+// instead of pulling the 9 MB CLI/TUI/provider barrel).
+const piSessionManagerOnly = {
+  name: "pi-session-manager-only",
+  setup(build) {
+    const target = resolvePiSessionManager();
+    build.onResolve({ filter: /^@earendil-works\/pi-coding-agent$/ }, () => ({ path: target }));
+  },
+};
+
 /** @type {import('esbuild').BuildOptions} */
 const common = {
   bundle: true,
@@ -34,9 +65,14 @@ const builds = [
       server: "src/index.ts",
       "ccpa-proxy": "src/acp-proxy/cli.ts",
       "usage-worker": "src/usage/worker.ts",
+      "context-worker": "src/usage/context-worker.ts",
       "history-worker": "src/workspace/history-worker.ts",
     },
-    plugins: [releaseMarker("server")],
+    banner: {
+      js: 'var __yaat_import_meta_url = require("node:url").pathToFileURL(__filename).href;',
+    },
+    define: { "import.meta.url": "__yaat_import_meta_url" },
+    plugins: [piSessionManagerOnly, releaseMarker("server")],
   },
   {
     ...common,

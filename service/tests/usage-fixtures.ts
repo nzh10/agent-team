@@ -2,7 +2,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import TOML from "@iarna/toml";
-import type { UsageObservation, JourneyEvent } from "../../shared/usage";
+import type { UsageObservation } from "../../shared/usage";
 import { yaatLayout } from "../src/storage/layout";
 import { maintainUsageLedger, observationFromRow, withUsageSnapshot } from "../src/usage/ledger";
 
@@ -53,15 +53,5 @@ export function readUsage(baseDir: string): UsageObservation[] {
       )
       .all()
       .map(({ fact, dated, usd }) => observationFromRow({ fact, dated, usd })),
-  );
-}
-
-export function queryJourney(baseDir: string): JourneyEvent[] {
-  maintainUsageLedger(baseDir);
-  return withUsageSnapshot(baseDir, (db) =>
-    db
-      .prepare("SELECT fact FROM journey ORDER BY rowid")
-      .all()
-      .map((row) => JSON.parse(String(row.fact)) as JourneyEvent),
   );
 }

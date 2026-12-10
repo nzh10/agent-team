@@ -1,14 +1,3 @@
-export interface JourneyEvent {
-  id: string;
-  source: UsageObservation["source"];
-  sessionId: string;
-  turnId?: string;
-  timestamp: number | null;
-  workspaceId?: string;
-  kind: "tool" | "compaction";
-  name: string;
-}
-
 export type UsagePrice = {
   kind: "api-equivalent" | "channel-estimate" | "reported" | "unpriced";
   usd: number | null;
@@ -41,7 +30,6 @@ export interface UsageFilters {
   granularity?: UsageGranularity;
   since: number;
   until: number;
-  unit: UsageObservation["unit"];
   source?: UsageObservation["source"];
   channel?: string;
   model?: string;
@@ -53,12 +41,6 @@ export interface UsageFilters {
 }
 
 type TokenCounts = Pick<UsageObservation, "input" | "cacheRead" | "cacheWrite" | "output">;
-export const usageUnits = ["inference", "turn", "session"] as const;
-
-interface UsageMetadata {
-  /** Units present in the ledger, independent of the selected window and filters. */
-  availableUnits: UsageObservation["unit"][];
-}
 
 interface UsageRankTotals {
   tokens: number;
@@ -67,13 +49,20 @@ interface UsageRankTotals {
   prompt: number;
 }
 
-export interface UsageOverview extends TokenCounts, UsageMetadata {
+export interface UsageSourceStatus {
+  since: number;
+  until: number;
+  incompleteSources: number;
+  sourcesPending: boolean;
+}
+
+export interface UsageOverview extends TokenCounts {
   count: number;
   promptBearing: number;
-  eligible: number;
-  at96: number;
   unpriced: number;
   costs: Record<Exclude<UsagePrice["kind"], "unpriced">, number | null>;
+  /** Distinct non-empty channels present in the ledger, independent of channel/window filters. */
+  availableChannels: string[];
   trend: ({
     day: string;
     prompt: number;
@@ -84,10 +73,4 @@ export interface UsageOverview extends TokenCounts, UsageMetadata {
   sessionRanking: (UsageRankTotals & { workspaceId: string; workspaceName?: string })[];
 }
 
-export interface UsageJourney extends UsageMetadata {
-  rows: ((UsageObservation | JourneyEvent) & { workspaceName?: string })[];
-  total: number;
-  page: number;
-  pageSize: number;
-  nextCursor: string | null;
-}
+export interface UsageOverviewResponse extends UsageOverview, UsageSourceStatus {}

@@ -96,7 +96,6 @@ export class LocalHost implements Host {
     // Native ownership is established by the backend before emitting a fact.
     return {
       recordUsage: (fact) => recorder.recordUsage({ ...fact, workspaceId }),
-      recordJourney: (event) => recorder.recordJourney({ ...event, workspaceId }),
     };
   }
 

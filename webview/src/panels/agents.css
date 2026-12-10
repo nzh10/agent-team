@@ -457,66 +457,6 @@
   color: var(--text-muted);
 }
 
-/* Session stats inspector */
-.session-stats {
-  display: grid;
-  gap: 8px;
-  font-size: var(--fs-meta);
-  overflow-wrap: anywhere;
-  & p {
-    color: var(--text-muted);
-    &[role="alert"] {
-      color: var(--error);
-    }
-  }
-  & .panel-btn {
-    justify-self: start;
-  }
-}
-.session-stats-turn {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  & > summary {
-    padding: 10px;
-    cursor: pointer;
-    font-size: var(--fs-name);
-  }
-  & > p {
-    padding: 0 10px 10px;
-  }
-}
-.session-stats-turn-id {
-  margin: 0 10px 8px;
-}
-.session-stats-steps {
-  list-style: none;
-  & > li {
-    border-top: 1px solid var(--border);
-    padding: 8px 10px;
-  }
-}
-.session-stats-step > summary {
-  padding-block: 4px;
-  cursor: pointer;
-  font-weight: 600;
-}
-.session-stats-fields {
-  display: grid;
-  gap: 4px;
-  margin-top: 4px;
-  & > div {
-    display: grid;
-    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-    gap: 8px;
-  }
-  & dt {
-    color: var(--text-muted);
-  }
-  & dd {
-    font-variant-numeric: tabular-nums;
-  }
-}
-
 @media (max-width: 768px), (max-height: 500px) {
   @container (max-width: 440px) {
     .ap-agent-top {
@@ -592,17 +532,6 @@
   }
   .tp-stop {
     align-self: center;
-  }
-  .session-stats-steps > li {
-    padding-block: 0;
-  }
-  .session-stats-step > summary {
-    padding-block: 12px;
-    min-height: 44px;
-    align-content: center;
-  }
-  .session-stats-step[open] > dl {
-    margin-bottom: 8px;
   }
 }
 

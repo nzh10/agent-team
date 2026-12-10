@@ -35,10 +35,10 @@ import {
 import { AgentsPanel, type AgentsPanelActions } from "../panels/AgentsPanel";
 import type { CodeQuote, FilesPanel } from "../panels/FilesPanel";
 import * as filesPanelLoader from "../panels/loadFilesPanel";
+import * as sessionContextLoader from "../panels/loadSessionContext";
 import { Rail, type RailItem } from "../panels/Rail";
 import { RawTextPanel } from "../panels/RawTextPanel";
 import { workCount } from "../panels/SessionTasks";
-import { SessionStats } from "../panels/SessionStats";
 import { SidePanel } from "../panels/SidePanel";
 import {
   fileRoots,
@@ -1240,8 +1240,35 @@ export const WorkspaceView = memo(function WorkspaceView({
         </SidePanel>
       )}
       {activeWs && openPanel === "stats" && (
-        <SidePanel key={activeWs.id} title="Session stats" subtitle={activeWs.name} {...listChrome}>
-          <SessionStats workspaceId={activeWs.id} connected={connected} agents={activeWs.agents} />
+        <SidePanel
+          key={activeWs.id}
+          title="Session context"
+          subtitle={activeWs.name}
+          {...filesChrome}
+        >
+          <LazyOverlay
+            loader={sessionContextLoader.loadSessionContext}
+            contentKey={activeWs.id}
+            properties={{
+              workspaceId: activeWs.id,
+              connected,
+              agents: activeWs.agents,
+              maximized: filesChrome.maximized,
+            }}
+            loading={
+              <div className="bp-empty">
+                <p role="status">Loading session context…</p>
+              </div>
+            }
+            error={(retry) => (
+              <div className="bp-empty">
+                <p role="alert">Could not load session context.</p>
+                <button type="button" className="panel-btn" onClick={retry}>
+                  Retry
+                </button>
+              </div>
+            )}
+          />
         </SidePanel>
       )}
       {activeRawView && (

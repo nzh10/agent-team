@@ -1,760 +1,170 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import {
-  type UsageGranularity,
-  type UsageJourney,
-  type UsageObservation,
-  type UsageOverview as OverviewData,
-  usageUnits,
-} from "../../../shared/usage";
-import { DialogFrame } from "../workspace/DialogFrame";
-import { recordTelemetry } from "../ui/telemetry";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import type { UsageOverviewResponse } from "../../../shared/usage";
 import { Icon } from "../ui/Icon";
-import {
-  count,
-  priceLabel,
-  share,
-  tokenParts,
-  UsageOverview,
-  type TrendMode,
-  usd,
-} from "./UsageOverview";
+import { SegmentedControl, type SegmentedOption } from "../ui/SegmentedControl";
+import { useDialogKeys } from "../workspace/DialogFrame";
+import { UsageOverview, type TrendMode, type WorkspaceRef } from "./UsageOverview";
 import "./UsageDashboard.css";
-
-const sourceLabel: Record<UsageObservation["source"], string> = {
-  acp: "ACP",
-  pi: "Pi",
-  codex: "Codex",
-};
-const rowLabel = {
-  tool: "Tool",
-  compaction: "Compaction",
-  inference: "Inference",
-  turn: "Turn",
-  session: "Session",
-};
-type RecordFilter = "workspace" | "session" | "turn";
-
-const localTime = (timeZone?: string) =>
-  new Intl.DateTimeFormat("en-GB", {
-    year: "numeric",
-    month: "short",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-    timeZone,
-  });
-const browserTime = localTime();
-
-export function formatRecordTime(date: Date, timeZone?: string) {
-  const format = timeZone ? localTime(timeZone) : browserTime;
-  const { day, month, year, hour, minute } = Object.fromEntries(
-    format.formatToParts(date).map(({ type, value }) => [type, value]),
-  );
-  return `${day} ${month} ${year}, ${hour}:${minute}`;
+type Range = "24h" | "7d" | "30d" | "90d";
+const RANGES = (["24h", "7d", "30d", "90d"] as const).map((v) => ({ value: v, label: v }));
+const channelLabels = new Map<string, string>([
+  ["openai-codex", "Codex"],
+  ["antigravity-acp", "Antigravity"],
+  ["kimi-coding", "Kimi"],
+]);
+const compactChannel = (channel: string) => channelLabels.get(channel) ?? channel;
+type Retained = { data: UsageOverviewResponse; granularity: "hour" | "day"; channel: string };
+const COST_KINDS = ["reported", "channel-estimate", "api-equivalent"] as const;
+function validateOverview(payload: unknown): UsageOverviewResponse {
+  const d = payload as UsageOverviewResponse | null;
+  const nonNeg = (v: unknown) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+  const costOk = (v: unknown) => v === null || (typeof v === "number" && Number.isFinite(v));
+  const bad =
+    !(d && typeof d === "object" && !Array.isArray(d)) ||
+    typeof d.sourcesPending !== "boolean" ||
+    ![d.incompleteSources, d.since, d.until].every((v) => Number.isSafeInteger(v) && v >= 0) ||
+    ![d.count, d.promptBearing, d.unpriced].every(nonNeg) ||
+    ![d.input, d.cacheRead, d.cacheWrite, d.output].every(nonNeg) ||
+    d.since >= d.until ||
+    d.until - d.since > 90 * 86_400_000 ||
+    ![d.since, d.until].every((ms) => Number.isFinite(new Date(ms).getTime())) ||
+    d.availableChannels?.every((c) => typeof c === "string") !== true ||
+    [d.trend, d.ranking, d.sessionRanking].some((a) => !Array.isArray(a)) ||
+    COST_KINDS.some((k) => !costOk(d.costs?.[k]));
+  if (bad) throw new Error("Usage overview missing");
+  return d;
 }
-
-function field(label: string, value: ReactNode) {
-  return (
-    <>
-      <dt>{label}</dt>
-      <dd>{value}</dd>
-    </>
-  );
-}
-
-function selectField<T extends string>(
-  label: string,
-  value: T,
-  change: (value: T) => void,
-  options: ReactNode,
-  disabled?: boolean,
-) {
-  return (
-    <label className="dialog-field">
-      <span>{label}</span>
-      <select
-        value={value}
-        disabled={disabled}
-        onChange={(event) => change(event.target.value as T)}
-      >
-        {options}
-      </select>
-    </label>
-  );
-}
-
-const option = (value: string, label = value) => (
-  <option key={value} value={value}>
-    {label}
-  </option>
-);
-
-function JourneyRow({
-  row,
-  onFilter,
-}: {
-  row: UsageJourney["rows"][number];
-  onFilter: (field: RecordFilter, value: string) => void;
-}) {
-  const date = row.timestamp === null ? null : new Date(row.timestamp);
-  const iso = date?.toISOString();
-  const filterButton = (field: RecordFilter, value: string, label = value) => (
-    <button type="button" className="usage-filter-link" onClick={() => onFilter(field, value)}>
-      {label}
-    </button>
-  );
-  const event = "kind" in row;
-  const title = event ? row.name : (row.model ?? "Unknown model");
-  return (
-    <details className="usage-row">
-      <summary tabIndex={0}>
-        <span className="usage-row-name" title={title}>
-          {title}
-        </span>
-        <span className="usage-row-type">
-          <span>{sourceLabel[row.source]}</span>{" "}
-          <span className="usage-row-kind">{rowLabel[event ? row.kind : row.unit]}</span>
-        </span>
-        <span className="usage-row-time">
-          {date ? <time dateTime={iso}>{formatRecordTime(date)}</time> : "Timestamp unknown"}
-        </span>
-        <span className="usage-row-total">
-          {!event &&
-            `${count.format(row.input + row.cacheRead + row.cacheWrite + row.output)} tokens`}
-        </span>
-      </summary>
-      <dl className="usage-details">
-        {iso && field("Timestamp (UTC)", <time dateTime={iso}>{iso}</time>)}
-        {field("ID", row.id)}
-        {(row.workspaceId || row.workspaceName) &&
-          field(
-            "Workspace",
-            <>
-              {row.workspaceName &&
-                filterButton("workspace", row.workspaceId ?? row.workspaceName, row.workspaceName)}
-              {row.workspaceId && filterButton("workspace", row.workspaceId)}
-            </>,
-          )}
-        {field("Session ID", filterButton("session", row.sessionId))}
-        {!event &&
-          row.piSessionId &&
-          field("Pi session ID", filterButton("session", row.piSessionId))}
-        {row.turnId !== undefined && field("Turn", filterButton("turn", row.turnId))}
-        {!event && (
-          <>
-            {field("Channel", row.channel || "Unknown")}
-            {tokenParts
-              .filter(([key]) => key !== "cacheWrite" || row.cacheWrite > 0)
-              .map(([key, label]) => (
-                <Fragment key={key}>{field(label, count.format(row[key]))}</Fragment>
-              ))}
-            {row.unit === "inference" &&
-              field(
-                "Cache read share",
-                share(row.cacheRead, row.input + row.cacheRead + row.cacheWrite),
-              )}
-            <dt>Price</dt>
-            <dd>
-              {priceLabel[row.price.kind]}
-              {row.price.usd !== null && `: ${usd.format(row.price.usd)} USD`}
-              {row.price.asOf && ` (as of ${row.price.asOf})`}
-            </dd>
-            {!!row.toolCalls?.length && (
-              <>
-                <dt>Linked tools</dt>
-                <dd>
-                  <ul>
-                    {row.toolCalls.map((tool) => (
-                      <li key={tool.id}>
-                        {tool.name} ({tool.id})
-                      </li>
-                    ))}
-                  </ul>
-                </dd>
-              </>
-            )}
-          </>
-        )}
-      </dl>
-    </details>
-  );
-}
-
-const textFields = {
-  model: "Model",
-  channel: "Channel",
-  workspace: "Workspace",
-  session: "Session",
-} as const;
-type TextField = keyof typeof textFields;
-const textKeys = Object.keys(textFields) as TextField[];
-const filterLabels = { ...textFields, source: "Source", turn: "Turn" };
-type FilterField = keyof typeof filterLabels;
-const filterKeys = Object.keys(filterLabels) as FilterField[];
-const emptyDraft = { model: "", channel: "", workspace: "", session: "" };
-const emptyFilters = { ...emptyDraft, source: "", turn: "" };
-const ranges = {
-  "24h": "Last 24 hours",
-  "7d": "Last 7 days",
-  "30d": "Last 30 days",
-  "90d": "Last 90 days",
-};
-const units = { inference: "Inference", turn: "Turn", session: "Session" };
-const defaultUnit = "inference";
-type ReportingUnit = UsageObservation["unit"];
-type Range = keyof typeof ranges;
-type WorkspaceOption = { id: string; name: string };
-type View = "overview" | "journey";
-type UsageSourceStatus = {
-  incompleteSources: number;
-  sourcesPending: boolean;
-  since: number;
-  until: number;
-};
-type UsageData = UsageSourceStatus & {
-  unit: UsageObservation["unit"];
-  granularity: UsageGranularity;
-  filters: typeof emptyFilters;
-} & ({ view: "overview"; payload: OverviewData } | { view: "journey"; payload: UsageJourney });
-type UsageLoad =
-  { version: number; status: "error" } | { version: number; status: "ready"; data: UsageData };
-
-function workspaceLabel({ id, name }: WorkspaceOption) {
-  return name === id ? id : `${name} (${id.slice(0, 8)})`;
-}
-
-export function UsageDashboard({
-  onClose,
-  workspaces = [],
-}: {
+type DashboardProps = {
   onClose: () => void;
-  workspaces?: readonly WorkspaceOption[];
-}) {
-  const body = useRef<HTMLDivElement>(null);
-  const recordsTab = useRef<HTMLButtonElement>(null);
+  onSelectWorkspace?: (id: string) => void;
+  workspaces?: readonly WorkspaceRef[];
+};
+export function UsageDashboard({ onClose, onSelectWorkspace, workspaces }: DashboardProps) {
+  const page = useRef<HTMLDivElement>(null);
+  useDialogKeys(page, { onEscape: onClose });
   const [mode, setMode] = useState<TrendMode>("types");
-  const [view, setView] = useState<View>("overview");
-  const chooseView = (next: View) => {
-    if (view === next) return;
-    if (next === "journey") recordTelemetry("usage.records");
-    setView(next);
-  };
-  const [range, setRange] = useState<Range>("30d");
-  const [unit, setUnit] = useState<ReportingUnit>(defaultUnit);
-  const [availableUnits, setAvailableUnits] = useState<ReportingUnit[]>([]);
-  const [granularity, setGranularity] = useState<UsageGranularity>("day");
-  const [filters, setFilters] = useState(emptyFilters);
-  // Stage free-text substring inputs separately so typing does not fire a ledger query per keystroke.
-  const [draft, setDraft] = useState(emptyDraft);
-  const [drilldown, setDrilldown] = useState<WorkspaceOption | null>(null);
-  const [knownModels, setKnownModels] = useState<string[]>([]);
-  const [request, setRequest] = useState<{
-    version: number;
-    refresh: boolean;
-    page: number;
-    until?: number;
-  }>({
-    version: 0,
-    refresh: false,
-    page: 1,
-  });
-  const [jump, setJump] = useState("1");
-  const [load, setLoad] = useState<UsageLoad>();
-  const [retained, setRetained] = useState<Extract<UsageLoad, { status: "ready" }>>();
-  const { version } = request;
-
-  // Pin `until` when paging or drilling into a session so live incoming turns do not shift page offsets.
-  const navigate = (page = 1, until?: number, refresh = false) => {
-    setRequest((previous) => ({ version: previous.version + 1, refresh, page, until }));
-    setJump(String(page));
-  };
-
-  const changeFilter = (field: FilterField, value: string) => {
-    setFilters((previous) => ({ ...previous, [field]: value }));
-    if (field in textFields) setDraft((previous) => ({ ...previous, [field]: value }));
-    navigate(1, drilldown ? request.until : undefined);
-  };
-
-  const shortRange = range === "24h" || range === "7d";
-  const params = new URLSearchParams({ range, unit, granularity });
-  for (const field of filterKeys) if (filters[field]) params.set(field, filters[field]);
-  if (view === "journey") {
-    params.set("page", String(request.page));
-    if (drilldown) params.set("workspaceId", drilldown.id);
-  }
-  if (request.until !== undefined) params.set("until", String(request.until));
-  if (request.refresh) params.set("refresh", "1");
-  const url = `api/usage/${view}?${params}`;
-
+  const [st, setSt] = useState({ range: "30d" as Range, channel: "", version: 0, refresh: false });
+  const apply = (patch: Partial<typeof st>) =>
+    setSt((p) => ({ ...p, ...patch, refresh: patch.refresh ?? false, version: p.version + 1 }));
+  const [shown, setShown] = useState<Retained | null>(null);
+  const [keys, setKeys] = useState({ ready: "", failed: "", pending: "" });
+  const granularity = st.range === "24h" || st.range === "7d" ? "hour" : "day";
+  const url = `api/usage/overview?range=${st.range}&granularity=${granularity}${st.channel ? `&channel=${encodeURIComponent(st.channel)}` : ""}${st.refresh ? "&refresh=1" : ""}`;
   useEffect(() => {
     const controller = new AbortController();
-    async function fetchUsage() {
+    setKeys((k) => ({ ...k, pending: url }));
+    void (async () => {
       try {
         const response = await fetch(url, { signal: controller.signal, cache: "no-store" });
         if (!response.ok) throw new Error("Usage request failed");
-        const payload = (await response.json()) as Partial<
-          OverviewData & UsageJourney & UsageSourceStatus
-        > | null;
+        const payload = validateOverview(await response.json());
         if (controller.signal.aborted) return;
-        if (!payload) throw new Error("Usage response missing");
-        const { incompleteSources, since, until, availableUnits: foundUnits } = payload;
-        if (
-          incompleteSources === undefined ||
-          !Number.isSafeInteger(incompleteSources) ||
-          incompleteSources < 0 ||
-          since === undefined ||
-          !Number.isSafeInteger(since) ||
-          until === undefined ||
-          !Number.isSafeInteger(until) ||
-          since >= until
-        )
-          throw new Error("Usage source status or window missing");
-        if (!Array.isArray(foundUnits) || foundUnits.some((value) => !usageUnits.includes(value)))
-          throw new Error("Usage reporting units missing");
-        const status = {
-          incompleteSources,
-          sourcesPending: payload.sourcesPending === true,
-          since,
-          until,
-        };
-        let data: UsageData;
-        if (view === "overview") {
-          if (
-            !Array.isArray(payload.trend) ||
-            !Array.isArray(payload.ranking) ||
-            !Array.isArray(payload.sessionRanking) ||
-            !payload.costs ||
-            typeof payload.count !== "number" ||
-            typeof payload.promptBearing !== "number"
-          )
-            throw new Error("Usage overview missing");
-          const models = payload.ranking.flatMap(({ model }) => (model ? [model] : []));
-          setKnownModels((previous) => [...new Set([...previous, ...models])]);
-          data = { view, payload: payload as OverviewData, unit, granularity, filters, ...status };
-        } else {
-          const { total, page, pageSize } = payload;
-          if (
-            !Array.isArray(payload.rows) ||
-            total === undefined ||
-            !Number.isSafeInteger(total) ||
-            total < 0 ||
-            page === undefined ||
-            !Number.isSafeInteger(page) ||
-            page < 1 ||
-            pageSize === undefined ||
-            !Number.isSafeInteger(pageSize) ||
-            pageSize < 1
-          )
-            throw new Error("Records page missing");
-          data = { view, payload: payload as UsageJourney, unit, granularity, filters, ...status };
-          setJump(String(page));
-        }
-        setAvailableUnits(foundUnits);
-        // A ledger with only a non-default unit should open on the available records.
-        if (unit === defaultUnit && foundUnits.length === 1 && foundUnits[0] !== unit) {
-          setUnit(foundUnits[0]);
-          setRequest((previous) => ({
-            ...previous,
-            version: previous.version + 1,
-            refresh: false,
-            until,
-          }));
-          return;
-        }
-        const ready = { version, status: "ready" as const, data };
-        setRetained(ready);
-        setLoad(ready);
+        setShown({ data: payload, granularity, channel: st.channel });
+        setKeys((k) => ({ ...k, ready: url, failed: k.failed === url ? "" : k.failed }));
       } catch {
-        if (!controller.signal.aborted) setLoad({ version, status: "error" });
+        if (controller.signal.aborted) return;
+        setKeys((k) => ({ ...k, failed: url }));
       }
-    }
-    void fetchUsage();
+      setKeys((k) => (k.pending === url ? { ...k, pending: "" } : k));
+    })();
     return () => controller.abort();
-  }, [url, version, view, filters, granularity, unit]);
-
-  const current = load?.version === version ? load : undefined;
-  const previous = retained?.data.view === view ? retained : undefined;
-  const displayed = current?.status === "ready" ? current : previous;
-  const data = displayed?.data ?? null;
-  const journey = data?.view === "journey" ? data.payload : null;
-
-  const activeFilters = filterKeys.filter((field) => filters[field]);
-  const activeCount = activeFilters.length + Number(drilldown !== null);
-  const lastPage = journey ? Math.max(1, Math.ceil(journey.total / journey.pageSize)) : 1;
-  // Block page jumps while a filter change is in flight so `lastPage` cannot be evaluated against stale totals.
-  const canPaginate = current?.status === "ready";
-
-  const goToPage = (page: number) => {
-    if (
-      canPaginate &&
-      journey &&
-      data &&
-      Number.isSafeInteger(page) &&
-      page >= 1 &&
-      page <= lastPage &&
-      page !== journey.page
-    )
-      navigate(page, request.until ?? data.until);
-  };
-
-  const pageButton = (
-    icon: "first" | "previous" | "next" | "last",
-    label: string,
-    target: number,
-    blocked: boolean,
-  ) => (
-    <button
-      type="button"
-      className="btn-secondary usage-page-button"
-      aria-label={label}
-      title={`${label} page`}
-      disabled={!canPaginate || !journey || blocked}
-      onClick={() => goToPage(target)}
-    >
-      <Icon name={icon} />
-    </button>
+  }, [url, granularity, st.channel, st.version]);
+  const data = shown?.data ?? null;
+  const fetching = keys.pending === url,
+    isFailed = keys.failed === url;
+  const loadState =
+    [
+      data && fetching && "Updating usage…",
+      data && isFailed && "Update failed; showing previous results",
+    ].find(Boolean) ?? "";
+  const channels = shown?.data.availableChannels ?? [];
+  const channelOptions: SegmentedOption<string>[] = [
+    { value: "", label: "All", title: "All channels" },
+    ...channels.map((id) => ({ value: id, label: compactChannel(id), title: id })),
+  ];
+  const emptyText =
+    fetching || !isFailed ? "Loading usage…" : "Could not load usage. Use Refresh to try again.";
+  const partialTitle = `${data?.incompleteSources ?? 0} source(s) unavailable or partially read`;
+  const scanChip = (
+    <span className="bp-chip warn" role="status">
+      Scan pending
+    </span>
   );
-
-  const page = journey?.page ?? request.page;
-  const selectedWorkspace = workspaces.find(({ id }) => id === filters.workspace);
-  const loadState = data
-    ? !current
-      ? "Updating usage…"
-      : current.status === "error"
-        ? "Update failed; showing previous results"
-        : ""
-    : "";
-
-  return (
-    <DialogFrame
-      title="Usage dashboard"
-      className="usage-dialog"
-      onClose={onClose}
-      titleAside={
-        <span
-          className={`usage-load-state${data && current?.status === "error" ? " usage-warning" : ""}`}
-          role="status"
-          aria-live="polite"
-          aria-atomic="true"
-        >
-          {loadState}
-        </span>
-      }
-    >
-      <div className="usage-toolbar">
-        <div className="bp-views usage-views" role="group" aria-label="Usage views">
-          {(
-            [
-              ["overview", "Overview"],
-              ["journey", "Records"],
-            ] as const
-          ).map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              ref={value === "journey" ? recordsTab : undefined}
-              aria-pressed={view === value}
-              onClick={() => {
-                if (view !== value) {
-                  chooseView(value);
-                  setDrilldown(null);
-                  const pinned =
-                    request.until ?? (current?.status === "ready" ? data?.until : undefined);
-                  if (drilldown && body.current) body.current.scrollTop = 0;
-                  navigate(1, drilldown ? pinned : undefined);
-                }
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <div className="usage-quick-filters">
-          {selectField(
-            "Window (UTC)",
-            range,
-            (next) => {
-              setRange(next);
-              setGranularity(next === "24h" ? "hour" : "day");
-              navigate();
-            },
-            Object.entries(ranges).map(([value, label]) => option(value, label)),
-          )}
-          {selectField(
-            "Granularity",
-            granularity,
-            (next) => {
-              setGranularity(next);
-              navigate();
-            },
-            <>
-              {option("day", "Day")}
-              {shortRange && option("hour", "Hour")}
-            </>,
-            !shortRange,
-          )}
-          {(unit !== defaultUnit || availableUnits.length > 1) &&
-            selectField(
-              "Reporting unit",
-              unit,
-              (next) => {
-                setUnit(next);
-                navigate(1, request.until);
-              },
-              usageUnits
-                .filter((value) => value === unit || availableUnits.includes(value))
-                .map((value) => option(value, units[value])),
-            )}
-        </div>
-      </div>
-      <div ref={body} className="dialog-body usage-body" aria-busy={!current}>
-        <details className="usage-filters">
-          <summary tabIndex={0}>Filters{activeCount > 0 && ` (${activeCount} active)`}</summary>
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              const applied = {
-                model: draft.model.trim(),
-                channel: draft.channel.trim(),
-                workspace: draft.workspace.trim(),
-                session: draft.session.trim(),
-              };
-              setDraft(applied);
-              setFilters((previous) => ({ ...previous, ...applied }));
-              navigate(1, drilldown ? request.until : undefined);
-            }}
-          >
-            <div className="usage-filter-grid">
-              {selectField(
-                "Source",
-                filters.source,
-                (value) => changeFilter("source", value),
-                <>
-                  {option("", "All sources")}
-                  {Object.entries(sourceLabel).map(([value, label]) => option(value, label))}
-                </>,
+  return createPortal(
+    <div className="board-overlay" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div
+        ref={page}
+        className="board-page usage-page"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Usage"
+      >
+        <header className="bp-head usage-head">
+          <span className="bp-name">Usage</span>
+          {data && (data.sourcesPending || data.incompleteSources > 0) && (
+            <span className="bp-statuses">
+              {data.sourcesPending && scanChip}
+              {data.incompleteSources > 0 && (
+                <span className="bp-chip warn" title={partialTitle}>
+                  {data.incompleteSources} partial
+                </span>
               )}
-              {selectField(
-                "Workspace",
-                filters.workspace,
-                (value) => changeFilter("workspace", value),
-                <>
-                  {option("", "All workspaces")}
-                  {!selectedWorkspace &&
-                    filters.workspace &&
-                    option(filters.workspace, `Text filter: ${filters.workspace}`)}
-                  {workspaces.map((workspace) => option(workspace.id, workspaceLabel(workspace)))}
-                </>,
-              )}
-              {selectField(
-                "Model",
-                filters.model,
-                (value) => changeFilter("model", value),
-                <>
-                  {option("", "All models")}
-                  {filters.model &&
-                    !knownModels.includes(filters.model) &&
-                    option(filters.model, `Text filter: ${filters.model}`)}
-                  {knownModels.map((model) => option(model))}
-                </>,
-              )}
-              {textKeys.map((field) => (
-                <label className="dialog-field" key={field}>
-                  <span>
-                    {field === "session"
-                      ? "Session ID (Pi / ACP / Codex) contains"
-                      : `${textFields[field]} contains`}
-                  </span>
-                  <input
-                    maxLength={256}
-                    value={draft[field]}
-                    onChange={(event) =>
-                      setDraft((previous) => ({ ...previous, [field]: event.target.value }))
-                    }
-                  />
-                </label>
-              ))}
-            </div>
-            <div className="usage-controls">
-              <button type="submit" className="btn-secondary">
-                {textKeys.some((field) => draft[field] !== filters[field])
-                  ? "Apply changes"
-                  : "Apply filters"}
-              </button>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => {
-                  setDraft(emptyDraft);
-                  setFilters(emptyFilters);
-                  setDrilldown(null);
-                  navigate(1, drilldown ? request.until : undefined);
-                }}
-              >
-                Clear filters
-              </button>
-            </div>
-          </form>
-        </details>
-        {activeCount > 0 && (
-          <ul className="bp-chips usage-chips" aria-label="Active filters">
-            {drilldown && (
-              <li>
-                <button
-                  type="button"
-                  className="bp-chip"
-                  aria-pressed={true}
-                  aria-label={`Remove panel session filter: ${workspaceLabel(drilldown)}`}
-                  onClick={() => {
-                    setDrilldown(null);
-                    navigate(1, request.until);
-                  }}
-                >
-                  Panel session: {workspaceLabel(drilldown)} <span aria-hidden="true">×</span>
-                </button>
-              </li>
-            )}
-            {activeFilters.map((field) => {
-              const value =
-                field === "workspace" && selectedWorkspace
-                  ? workspaceLabel(selectedWorkspace)
-                  : field === "source"
-                    ? sourceLabel[filters.source as UsageObservation["source"]]
-                    : filters[field];
-              return (
-                <li key={field}>
-                  <button
-                    type="button"
-                    className="bp-chip"
-                    aria-pressed={true}
-                    aria-label={`Remove ${filterLabels[field].toLowerCase()} filter: ${value}`}
-                    onClick={() => changeFilter(field, "")}
-                  >
-                    {filterLabels[field]}: {value} <span aria-hidden="true">×</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-        {!current && !data && (
-          <p className="usage-notice" role="status">
-            Loading usage…
-          </p>
-        )}
-        {current?.status === "error" && !data && (
-          <p className="usage-notice" role="status">
-            Could not load usage. Use Refresh to try again.
-          </p>
-        )}
-        {data?.view === "journey" && data.sourcesPending && (
-          <p className="usage-notice usage-warning" role="status">
-            Source scan pending
-          </p>
-        )}
-        {data?.view === "journey" && data.incompleteSources > 0 && (
-          <p className="usage-notice usage-warning">
-            {count.format(data.incompleteSources)}{" "}
-            {data.incompleteSources === 1 ? "source" : "sources"} unavailable or partially read
-          </p>
-        )}
-        {data?.view === "overview" && (
-          <UsageOverview
-            mode={mode}
-            setMode={setMode}
-            data={data.payload}
-            incompleteSources={data.incompleteSources}
-            sourcesPending={data.sourcesPending}
-            since={data.since}
-            until={data.until}
-            granularity={data.granularity}
-            unit={data.unit}
-            model={data.filters.model}
-            onModelChange={(model: string) => changeFilter("model", model)}
-            canOpenSession={current?.status === "ready"}
-            onSessionSelect={({ workspaceId, workspaceName }) => {
-              if (body.current) body.current.scrollTop = 0;
-              recordsTab.current?.focus({ preventScroll: true });
-              setDrilldown({ id: workspaceId, name: workspaceName || workspaceId });
-              chooseView("journey");
-              navigate(1, data.until);
-            }}
-          />
-        )}
-        {journey && data && (
-          <section aria-label="Records">
-            <p className="usage-journey-note">
-              Newest first. Local time shown; expand for UTC.
-              {(data.filters.model || data.filters.channel) &&
-                " Events excluded by model or channel filter."}
-            </p>
-            {!journey.rows.length ? (
-              <p className="usage-notice" role="status">
-                No records match these filters.
-              </p>
-            ) : (
-              <ol
-                className="usage-journey"
-                aria-label="Recorded observations and events"
-                role="list"
-                key={displayed?.version}
-              >
-                {journey.rows.map((row) => (
-                  <li key={JSON.stringify(["kind" in row, row.source, row.sessionId, row.id])}>
-                    <JourneyRow row={row} onFilter={changeFilter} />
-                  </li>
-                ))}
-              </ol>
-            )}
-          </section>
-        )}
-      </div>
-      <div className="dialog-actions usage-actions">
-        {view === "journey" && (
-          <form
-            className="usage-controls usage-pages"
-            aria-label="Record pages"
-            onSubmit={(event) => {
-              event.preventDefault();
-              goToPage(Number(jump));
-            }}
-          >
-            <span aria-live="polite">
-              {journey
-                ? `Page ${journey.page} of ${lastPage} (${count.format(journey.total)} records)`
-                : `Page ${request.page}`}
             </span>
-            {pageButton("first", "First", 1, page <= 1)}
-            {pageButton("previous", "Previous", page - 1, page <= 1)}
-            <input
-              aria-label="Page number"
-              type="number"
-              min={1}
-              max={lastPage}
-              value={jump}
-              disabled={!canPaginate || !journey}
-              required
-              onChange={(event) => setJump(event.target.value)}
-            />
-            <button type="submit" className="btn-secondary" disabled={!canPaginate || !journey}>
-              Jump
+          )}
+          <SegmentedControl
+            className="usage-range"
+            label="Range"
+            value={st.range}
+            options={RANGES}
+            onChange={(next) => apply({ range: next })}
+          />
+          <SegmentedControl
+            className="usage-channel"
+            label="Channel"
+            value={st.channel}
+            options={channelOptions}
+            onChange={(next) => apply({ channel: next })}
+          />
+          <div className="usage-head-actions">
+            <span className="usage-load-state" role="status" aria-live="polite" aria-atomic="true">
+              {loadState}
+            </span>
+            <button type="button" className="panel-btn" onClick={() => apply({ refresh: true })}>
+              Refresh
             </button>
-            {pageButton("next", "Next", page + 1, page >= lastPage)}
-            {pageButton("last", "Last", lastPage, page >= lastPage)}
-          </form>
-        )}
-        <button
-          type="button"
-          className="btn-secondary"
-          onClick={() => navigate(1, undefined, true)}
-        >
-          Refresh
-        </button>
-        <button type="button" className="btn-secondary" onClick={onClose}>
-          Close
-        </button>
+            <button
+              className="side-panel-btn bp-close"
+              aria-label="Close"
+              data-dialog-focus
+              onClick={onClose}
+            >
+              <Icon name="close" />
+            </button>
+          </div>
+        </header>
+        <div className="usage-scroll" aria-busy={fetching || (keys.ready !== url && !isFailed)}>
+          {!data && (
+            <div className="bp-empty">
+              <p role="status">{emptyText}</p>
+            </div>
+          )}
+          {data && shown && (
+            <UsageOverview
+              data={data}
+              since={data.since}
+              granularity={shown.granularity}
+              until={data.until}
+              channelLabel={compactChannel(shown.channel) || (st.channel ? "All channels" : "")}
+              mode={mode}
+              setMode={setMode}
+              workspaces={workspaces}
+              onSessionSelect={(row) => onSelectWorkspace?.(row.workspaceId)}
+            />
+          )}
+        </div>
       </div>
-    </DialogFrame>
+    </div>,
+    document.body,
   );
 }

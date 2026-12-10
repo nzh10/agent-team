@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
-import { Sidebar } from "../sidebar/Sidebar";
+import { Sidebar, UsageFallback } from "../sidebar/Sidebar";
 import { groupWorkspaces } from "../sidebar/groups";
 import {
   useConnectionStatus,
@@ -8,7 +8,57 @@ import {
   useServerSelector,
   useWorkspaces,
 } from "../state/serverContext";
+import { recordTelemetry } from "../ui/telemetry";
+import type { WorkspaceRef } from "../usage/UsageOverview";
+import { LazyOverlay } from "../workspace/LazyOverlay";
 import { writeSetting } from "../workspace/viewSettings";
+
+const loadUsageDashboard = () =>
+  import("../usage/UsageDashboard").then((module) => ({ default: module.UsageDashboard }));
+
+// Mounted only while the Usage sheet is open so SidebarPane never re-renders
+// on aside traffic or snapshot-ready transitions when Usage is closed.
+function UsageOverlayHost({
+  onClose,
+  onSelectWorkspace,
+}: {
+  onClose: () => void;
+  onSelectWorkspace: (id: string) => void;
+}) {
+  const { snapshotReady } = useConnectionStatus();
+  const workspaces = useWorkspaces();
+  const asides = useServerSelector((s) => s.asides);
+  const liveEntries = useMemo<readonly WorkspaceRef[] | undefined>(
+    () =>
+      snapshotReady
+        ? [
+            ...workspaces,
+            ...asides.map((a) => ({
+              id: a.id,
+              name: a.name,
+              archivedAt: a.archivedAt,
+              targetWorkspaceId: a.aside?.parentWorkspaceId ?? null,
+            })),
+          ]
+        : undefined,
+    [snapshotReady, workspaces, asides],
+  );
+  return (
+    <LazyOverlay
+      loader={loadUsageDashboard}
+      loading={<UsageFallback onClose={onClose} />}
+      error={(retry) => <UsageFallback onClose={onClose} failed retry={retry} />}
+      properties={{
+        workspaces: liveEntries,
+        onClose,
+        onSelectWorkspace: (id: string) => {
+          onClose();
+          onSelectWorkspace(id);
+        },
+      }}
+    />
+  );
+}
 
 export interface SidebarPaneProps {
   activeWsId: string | null;
@@ -77,6 +127,16 @@ export const SidebarPane = memo(function SidebarPane({
     // oxlint-disable-next-line react/exhaustive-deps
   }, [activeWsId]);
 
+  const [showUsage, setShowUsage] = useState(false);
+  const onOpenUsage = useCallback(() => {
+    setShowUsage((open) => {
+      if (open) return true;
+      recordTelemetry("usage.open", "open");
+      return true;
+    });
+  }, []);
+  const onCloseUsage = useCallback(() => setShowUsage(false), []);
+
   const onArchiveProject = useCallback(
     (projectId: string) => client.archiveProject(projectId, true),
     [client],
@@ -87,34 +147,38 @@ export const SidebarPane = memo(function SidebarPane({
   );
 
   return (
-    <Sidebar
-      workspaces={workspaces}
-      projects={projects}
-      activeWsId={activeWsId}
-      connected={connected}
-      sidebarOpen={sidebarOpen}
-      connectionEpoch={connectionEpoch}
-      groupOverrides={groupOverrides}
-      searchResults={searchResults}
-      quota={quota}
-      onRefreshQuota={client.refreshQuota}
-      systemStatus={systemStatus}
-      onSelect={onSelect}
-      onDelete={onDelete}
-      onDeleteProject={onDeleteProject}
-      onToggleGroup={toggleGroup}
-      onSearch={client.searchServer}
-      onJump={onJump}
-      onCreate={onCreate}
-      onCreateProject={onCreateProject}
-      onCreateIn={onCreate}
-      onReplayDemo={onReplayDemo}
-      onPurgeArchived={onPurgeArchived}
-      onArchiveWorkspace={client.archiveWorkspace}
-      onArchiveProject={onArchiveProject}
-      onRenameProject={client.renameProject}
-      onRestoreProject={onRestoreProject}
-      onDebugSnapshot={onDebugSnapshot}
-    />
+    <>
+      <Sidebar
+        workspaces={workspaces}
+        projects={projects}
+        activeWsId={activeWsId}
+        connected={connected}
+        sidebarOpen={sidebarOpen}
+        connectionEpoch={connectionEpoch}
+        groupOverrides={groupOverrides}
+        searchResults={searchResults}
+        quota={quota}
+        onRefreshQuota={client.refreshQuota}
+        systemStatus={systemStatus}
+        onSelect={onSelect}
+        onDelete={onDelete}
+        onDeleteProject={onDeleteProject}
+        onToggleGroup={toggleGroup}
+        onSearch={client.searchServer}
+        onJump={onJump}
+        onCreate={onCreate}
+        onCreateProject={onCreateProject}
+        onCreateIn={onCreate}
+        onReplayDemo={onReplayDemo}
+        onPurgeArchived={onPurgeArchived}
+        onArchiveWorkspace={client.archiveWorkspace}
+        onArchiveProject={onArchiveProject}
+        onRenameProject={client.renameProject}
+        onRestoreProject={onRestoreProject}
+        onDebugSnapshot={onDebugSnapshot}
+        onOpenUsage={onOpenUsage}
+      />
+      {showUsage && <UsageOverlayHost onClose={onCloseUsage} onSelectWorkspace={onSelect} />}
+    </>
   );
 });

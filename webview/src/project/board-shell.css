@@ -58,19 +58,39 @@
   white-space: nowrap;
 }
 .bp-views {
+  position: relative;
   display: flex;
   flex-shrink: 0;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   overflow: hidden;
+  & .bp-thumb {
+    position: absolute;
+    inset-block: 0;
+    left: 0;
+    background: var(--bg-active);
+    pointer-events: none;
+    z-index: 0;
+    transition:
+      transform var(--motion-fade) var(--ease-out),
+      width var(--motion-fade) var(--ease-out);
+  }
   & button {
+    position: relative;
+    z-index: 1;
     padding: 4px 10px;
     font-size: var(--fs-meta);
     color: var(--text-secondary);
+    white-space: nowrap;
     &[aria-pressed="true"] {
       color: var(--text-primary);
       background: var(--bg-active);
     }
+  }
+  &.has-thumb button[aria-pressed="true"] {
+    color: var(--text-strong);
+    font-weight: 600;
+    background: transparent;
   }
   & .bp-mode-secondary:not([aria-pressed="true"]):not(:hover, :focus-visible) {
     color: var(--text-muted);
@@ -168,7 +188,7 @@
   .bp-views button {
     min-height: 40px;
   }
-  .bp-views:not(.bp-modes) {
+  .bp-head > .bp-views:not(.bp-modes) {
     order: 6;
   }
   .bp-chip {

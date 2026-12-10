@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { beforeEach, expect, it } from "vitest";
-import { recordJourney, withLedger } from "../../src/usage/ledger";
+import { recordUsage, withLedger } from "../../src/usage/ledger";
 import { syncPi, syncSources } from "../../src/usage/sync";
 import { saveIndex } from "../../src/workspace/state";
 
@@ -70,13 +70,18 @@ it("backfills only exact Codex session IDs from indexed YAAT workspace metadata"
     writeFileSync(join(folder, `${id}.json`), JSON.stringify({ id, cwd: "/same-cwd", agents }));
   }
   for (const sessionId of [thread, unrelated, ambiguous, wrongBackend]) {
-    recordJourney(base, {
+    recordUsage(base, {
       source: "codex",
+      unit: "inference",
       sessionId,
-      id: "tool",
-      kind: "tool",
-      name: "test",
+      id: "inf-1",
       timestamp: null,
+      model: null,
+      input: 10,
+      cacheRead: 0,
+      cacheWrite: 0,
+      output: 5,
+      price: { kind: "unpriced", usd: null },
     });
   }
   expect(syncSources(base)).toBe(0);

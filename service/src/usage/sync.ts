@@ -80,10 +80,11 @@ function syncCodexWorkspaceBindings(baseDir: string): void {
   const bindings = storedCodexWorkspaceBindings(baseDir);
   if (!bindings.size) return;
   withLedger(baseDir, (db) => {
-    const existing = db.prepare(`SELECT 1 FROM observations WHERE source='codex' AND session=?
-      UNION ALL SELECT 1 FROM journey WHERE source='codex' AND session=? LIMIT 1`);
+    const existing = db.prepare(
+      "SELECT 1 FROM observations WHERE source='codex' AND session=? LIMIT 1",
+    );
     for (const [sessionId, workspaceId] of bindings) {
-      if (workspaceId && existing.get(sessionId, sessionId))
+      if (workspaceId && existing.get(sessionId))
         recordWorkspaceBinding(db, "codex", sessionId, workspaceId);
     }
   });

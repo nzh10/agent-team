@@ -1,40 +1,13 @@
-import type {
-  JourneyEvent,
-  UsageJourney,
-  UsageObservation,
-  UsageOverview,
-} from "../../shared/usage";
+import type { UsageOverview, UsageOverviewResponse } from "../../shared/usage";
 
 import overviewData from "./fixtures/usage-overview.json";
 
-export const overview: UsageOverview = { ...overviewData, availableUnits: ["inference", "turn"] };
-export const observation = {
-  id: "inference-receipt",
-  source: "pi",
-  unit: "inference",
-  sessionId: "pi-session",
-  turnId: "turn-1",
-  piSessionId: "native-pi-session",
-  workspaceId: "ws-123456789",
-  workspaceName: "Design workspace",
-  timestamp: Date.UTC(2026, 5, 3),
-  model: "example-model",
-  input: 0,
-  cacheRead: 96,
-  cacheWrite: 4,
-  output: 4,
-  price: { kind: "api-equivalent", usd: 0.125, asOf: "2026-06-01" },
-} satisfies UsageObservation & UsageJourney["rows"][number];
-export const compaction: JourneyEvent = {
-  id: "compaction-receipt",
-  source: "pi",
-  sessionId: "pi-session",
-  timestamp: null,
-  kind: "compaction",
-  name: "Context compacted",
-};
+export const overview: UsageOverview = overviewData;
 export const recordsUntil = Date.UTC(2026, 5, 4);
-const responseStatus = {
+const responseStatus: Pick<
+  UsageOverviewResponse,
+  "incompleteSources" | "sourcesPending" | "since" | "until"
+> = {
   incompleteSources: 0,
   sourcesPending: false,
   since: Date.UTC(2026, 4, 5),
@@ -42,19 +15,6 @@ const responseStatus = {
 };
 export const overviewResponse = (fields: Record<string, unknown> = {}) =>
   Response.json({ ...overview, ...responseStatus, ...fields });
-export const journeyResponse = (
-  rows: UsageJourney["rows"],
-  fields: Partial<Omit<UsageJourney, "rows"> & typeof responseStatus> = {},
-) =>
-  Response.json({
-    ...responseStatus,
-    availableUnits: overview.availableUnits,
-    rows,
-    page: 1,
-    pageSize: 30,
-    total: rows.length,
-    ...fields,
-  });
 
 export function usageUrl(url: Parameters<typeof fetch>[0]) {
   if (typeof url !== "string") throw new Error("Expected a usage URL");

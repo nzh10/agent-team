@@ -13,7 +13,7 @@ import { it, expect } from "vitest";
 import { loadUsagePricing } from "../../src/config/config";
 import { createPiBranchedSession } from "../../src/session/pi-storage";
 import { piUsage } from "../../src/session/usage-observation";
-import { queryUsage, queryJourney } from "../usage-fixtures";
+import { queryUsage } from "../usage-fixtures";
 import { recordUsage, withLedger } from "../../src/usage/ledger";
 import { importPiFile } from "../../src/usage/pi-history";
 import { syncPi } from "../../src/usage/sync";
@@ -33,32 +33,26 @@ it("joins live and persisted Pi evidence once, resuming after an incomplete line
     usage: { input: 1, output: 2, cacheWrite: 3, cacheRead: 4, cost: { total: 0.01 } },
   };
   const line = (v: unknown) => JSON.stringify(v) + "\n";
+  const entry3 = line({
+    type: "message",
+    id: "entry3",
+    message: { ...msg, responseId: "ref-3" },
+  });
   writeFileSync(
     path,
     line({ type: "session", version: 3, id }) +
       line({ type: "message", id: "entry", message: msg }) +
       line({ type: "message", id: "entry2", message: { ...msg, responseId: undefined } }) +
       line({ type: "message", id: "acp", message: { ...msg, provider: "antigravity-acp" } }) +
-      '{"type":"compact',
+      entry3.slice(0, 20),
   );
   recordUsage(base, piUsage(id, msg)!);
   expect(syncPi(base)).toBe(0);
   expect(queryUsage(base)).toHaveLength(2);
-  expect(queryJourney(base)).toEqual([]);
-  appendFileSync(path, 'ion","id":"native-entry","timestamp":"2026-01-01T00:00:00Z"}\n');
+  appendFileSync(path, entry3.slice(20));
   expect(syncPi(base)).toBe(0);
   expect(syncPi(base)).toBe(0);
-  expect(queryUsage(base)).toHaveLength(2);
-  expect(queryJourney(base)).toEqual([
-    {
-      source: "pi",
-      sessionId: id,
-      id: "native-entry",
-      kind: "compaction",
-      name: "Context compaction",
-      timestamp: Date.UTC(2026, 0, 1),
-    },
-  ]);
+  expect(queryUsage(base)).toHaveLength(3);
 });
 
 it("imports fresh subagent usage with lineage, but not copied forks or symlinked runs", () => {
@@ -150,7 +144,7 @@ function branchedParentAndFork(base: string) {
   return { parentId, parentFile, fork };
 }
 
-it("counts a fork's inherited parent usage and compaction once, then its own turn", () => {
+it("counts a fork's inherited parent usage once, then its own turn", () => {
   const base = testDirectory("pi-fork-usage-");
   const { parentId, parentFile, fork } = branchedParentAndFork(base);
   expect(JSON.parse(readFileSync(fork.file, "utf8").split("\n")[0])).toMatchObject({
@@ -162,11 +156,6 @@ it("counts a fork's inherited parent usage and compaction once, then its own tur
   const parentOnly = queryUsage(base);
   expect(parentOnly).toMatchObject([{ source: "pi", sessionId: parentId, input: 1, output: 2 }]);
   expect(parentOnly.filter((o) => o.sessionId === fork.id)).toEqual([]);
-  const parentJourney = queryJourney(base);
-  expect(parentJourney).toMatchObject([
-    { source: "pi", sessionId: parentId, id: "c1", kind: "compaction" },
-  ]);
-  expect(parentJourney.filter((e) => e.sessionId === fork.id)).toEqual([]);
 
   appendFileSync(
     fork.file,
@@ -203,8 +192,6 @@ it("counts a fork's inherited parent usage and compaction once, then its own tur
   expect(replayed.filter((o) => o.sessionId === fork.id)).toMatchObject([
     { input: 10, output: 20 },
   ]);
-  expect(queryJourney(fresh).filter((e) => e.sessionId === parentId)).toHaveLength(1);
-  expect(queryJourney(fresh).filter((e) => e.sessionId === fork.id)).toEqual([]);
 });
 
 it("keeps a truncated fork cursor at zero until the inherited boundary is seen", () => {
@@ -222,22 +209,18 @@ it("keeps a truncated fork cursor at zero until the inherited boundary is seen",
     const observations = db
       .prepare("SELECT COUNT(*) AS total FROM observations WHERE session=?")
       .get(fork.id) as unknown as { total: number };
-    const compactions = db
-      .prepare("SELECT COUNT(*) AS total FROM journey WHERE session=?")
-      .get(fork.id) as unknown as { total: number };
     return {
       imported,
       offset: Number(cursor?.offset ?? -1),
       observations: Number(observations.total),
-      compactions: Number(compactions.total),
     };
   });
-  expect(result).toEqual({ imported: false, offset: 0, observations: 0, compactions: 0 });
+  expect(result).toEqual({ imported: false, offset: 0, observations: 0 });
 
   // Append the remaining inherited entries (a1 plus the c1 boundary) and a
   // valid fork assistant turn to the same file (same inode). The byte-0
   // rescan must clear `partial`, consume the whole file, and import only
-  // the fork's own observation (inherited usage/compaction stay skipped).
+  // the fork's own observation (inherited usage stays skipped).
   appendFileSync(
     truncated,
     lines.slice(2).filter(Boolean).join("\n") +
@@ -269,21 +252,16 @@ it("keeps a truncated fork cursor at zero until the inherited boundary is seen",
       .map(
         (row) => JSON.parse((row as unknown as { fact: string }).fact) as Record<string, unknown>,
       );
-    const compactions = db
-      .prepare("SELECT COUNT(*) AS total FROM journey WHERE session=?")
-      .get(fork.id) as unknown as { total: number };
     return {
       imported,
       offset: Number(cursor?.offset ?? -1),
       partial: Number(cursor?.partial ?? -1),
       fileSize: statSync(truncated).size,
       observations: facts.map((fact) => ({ input: fact.input, output: fact.output })),
-      compactions: Number(compactions.total),
     };
   });
   expect(recovered.imported).toBe(true);
   expect(recovered.partial).toBe(0);
   expect(recovered.offset).toBe(recovered.fileSize);
   expect(recovered.observations).toEqual([{ input: 10, output: 20 }]);
-  expect(recovered.compactions).toBe(0);
 });

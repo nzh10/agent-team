@@ -64,8 +64,8 @@ it("measures ACP streaming without inventing usage and keeps Pi compaction in th
   ).toEqual(["user", "retry"]);
 });
 
-it("records Codex usage and joins native journey items by source, thread, turn and step ID", async () => {
-  const { rows, journey, usage } = await fixture("codex", "resume");
+it("records Codex usage and lifecycle compaction/tool markers by source, thread, turn and step ID", async () => {
+  const { rows, usage } = await fixture("codex", "resume");
   const inferred = rows.filter(({ inferenceId }) => inferenceId);
   expect(inferred.map(({ inferenceId }) => inferenceId)).toEqual(usage.map(({ id }) => id));
   expect(inferred.map(({ promptTokens }) => promptTokens)).toEqual(
@@ -75,11 +75,6 @@ it("records Codex usage and joins native journey items by source, thread, turn a
     ({ marker }) => marker === "toolStart" || marker === "compaction",
   );
   expect(projectedItems.some(({ marker }) => marker === "compaction")).toBe(true);
-  expect(
-    projectedItems.map(({ source, sessionId, turnId, stepId }) =>
-      JSON.stringify([source, sessionId, turnId, stepId]),
-    ),
-  ).toEqual(journey.map(({ id }) => id));
 });
 
 it("does not record a read on steer acknowledgement; late Codex results keep their original turn", async () => {

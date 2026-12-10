@@ -1,26 +1,40 @@
 import type { UsageFilters } from "../../../shared/usage";
 
-export type UsageRequest = {
-  view: "overview" | "journey";
-  filters: UsageFilters;
-  cursor?: string;
-  page?: number;
-  refresh?: true;
-};
+export type UsageRequest = { filters: UsageFilters; refresh?: true };
 const DAY = 86_400_000;
 
+const USAGE_CONTROL_CHAR = /\p{Cc}/u;
+
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i++;
+      else return true;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isValidUsageFilterValue(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value.length <= 256 &&
+    !USAGE_CONTROL_CHAR.test(value) &&
+    !hasLoneSurrogate(value)
+  );
+}
+
 /** Windows have an exclusive UTC end. Pin `until` to continue a page across midnight. */
-export function parseUsageRequest(
-  view: UsageRequest["view"],
-  params: URLSearchParams,
-  now = Date.now(),
-): UsageRequest {
+export function parseUsageRequest(params: URLSearchParams, now = Date.now()): UsageRequest {
   const allowed = new Set([
     "range",
     "granularity",
     "refresh",
     "until",
-    "unit",
     "source",
     "channel",
     "model",
@@ -28,21 +42,14 @@ export function parseUsageRequest(
     "workspaceId",
     "session",
     "turn",
-    ...(view === "journey" ? ["cursor", "page"] : []),
   ]);
   // Delete each allowed key as it is seen so duplicate query parameters fail closed.
   for (const [key, value] of params) {
-    if (
-      !allowed.delete(key) ||
-      !value ||
-      value.length > (key === "cursor" ? 4096 : 256) ||
-      Array.from(value).some((c) => c.charCodeAt(0) < 32)
-    )
+    if (!allowed.delete(key) || !isValidUsageFilterValue(value))
       throw new RangeError("Invalid usage filter");
   }
 
   const range = params.get("range") ?? "30d";
-  const unit = params.get("unit") ?? "inference";
   const source = params.get("source");
   if (!["24h", "7d", "30d", "90d"].includes(range)) throw new RangeError("Invalid usage range");
   const granularity = params.get("granularity") ?? (range === "24h" ? "hour" : "day");
@@ -51,15 +58,6 @@ export function parseUsageRequest(
     throw new RangeError("Hourly range too long");
   if (params.has("refresh") && params.get("refresh") !== "1")
     throw new RangeError("Invalid refresh");
-
-  const page = params.get("page");
-  if (
-    page !== null &&
-    (!/^[1-9]\d*$/.test(page) || !Number.isSafeInteger(Number(page)) || params.has("cursor"))
-  )
-    throw new RangeError("Invalid page");
-  if (unit !== "inference" && unit !== "turn" && unit !== "session")
-    throw new RangeError("Invalid reporting unit");
   if (source !== null && source !== "pi" && source !== "acp" && source !== "codex")
     throw new RangeError("Invalid backend source");
 
@@ -75,7 +73,6 @@ export function parseUsageRequest(
     since: until - (range === "24h" ? DAY : parseInt(range, 10) * DAY),
     granularity,
     until,
-    unit,
     ...(source && { source }),
   };
   for (const key of ["channel", "model", "workspace", "workspaceId", "session", "turn"] as const) {
@@ -84,10 +81,7 @@ export function parseUsageRequest(
   }
 
   return {
-    view,
     filters,
     ...(params.has("refresh") && { refresh: true }),
-    ...(page !== null && { page: Number(page) }),
-    ...(params.has("cursor") && { cursor: params.get("cursor")! }),
   };
 }

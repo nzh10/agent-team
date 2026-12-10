@@ -9,7 +9,11 @@ import * as path from "path";
 import * as zlib from "zlib";
 import { Auth } from "../../src/server/auth";
 import { HttpHandler } from "../../src/server/http";
+import { setContextWorkerTestConfig } from "../../src/usage/context-service";
+import { withLedger } from "../../src/usage/ledger";
 import { validatePiAttachments } from "../../src/session/pi-storage";
+import { saveIndex, saveWorkspace } from "../../src/workspace/state";
+import type { WorkspaceState } from "../../src/workspace/types";
 import { resolveFilePath } from "../../src/repo/files";
 import { lsofBinary } from "../lsof";
 import {
@@ -81,7 +85,7 @@ beforeAll(async () => {
     web,
     uploads,
     base,
-    undefined,
+    (id) => (id === "ws-ctx" ? base : undefined),
     undefined,
     undefined,
     undefined,
@@ -169,7 +173,6 @@ it.each([
   ["POST", "/upload"],
   ["POST", "/debug/snapshot"],
   ["GET", "/api/usage/overview"],
-  ["GET", "/api/usage/journey"],
 ])("returns JSON rather than a login redirect for unauthenticated %s %s", async (method, route) => {
   const res = await request(route, { method });
   expect(res.status).toBe(401);
@@ -200,21 +203,252 @@ it.each([
 
 it("requires auth for bounded usage queries and never serves the retired full-history response", async () => {
   expect((await authenticated("/api/usage")).status).toBe(404);
-  expect((await authenticated("/api/usage/overview?unit=all")).status).toBe(400);
-  expect((await authenticated("/api/usage/journey?cursor=invalid")).status).toBe(400);
+  expect((await authenticated("/api/usage/journey")).status).toBe(404);
+  expect((await authenticated("/api/workspaces/ws-ctx/stats")).status).toBe(404);
+  expect((await authenticated("/api/usage/overview?unit=inference")).status).toBe(400);
   const overview = await authenticated("/api/usage/overview");
   expect(overview.status).toBe(200);
   expect(overview.headers["cache-control"]).toBe("no-store");
-  expect(json(overview)).toMatchObject({ count: 0, ranking: [], incompleteSources: 0 });
-  expect(json(overview)).not.toHaveProperty("observations");
-  const page = await authenticated("/api/usage/journey?unit=turn&session=sample");
-  expect(json(page)).toMatchObject({
-    rows: [],
-    nextCursor: null,
-    total: 0,
-    page: 1,
-    pageSize: 30,
+  const body = json<Record<string, unknown>>(overview);
+  expect(body).toMatchObject({
+    count: 0,
+    ranking: [],
+    availableChannels: [],
+    incompleteSources: 0,
   });
+  expect(typeof body.sourcesPending).toBe("boolean");
+  expect(typeof body.since).toBe("number");
+  expect(typeof body.until).toBe("number");
+  expect(body).not.toHaveProperty("observations");
+});
+
+it("serves read-only session context and lazy item bodies behind auth", async () => {
+  expect((await request("/api/workspaces/ws-ctx/context")).status).toBe(401);
+  expect((await authenticated("/api/workspaces/missing/context")).status).toBe(404);
+  expect((await authenticated("/api/workspaces/ws-ctx/context?limit=0")).status).toBe(400);
+  expect((await authenticated("/api/workspaces/ws-ctx/context/item")).status).toBe(400);
+
+  const sessionId = "00000000-0000-4000-9000-222222222222";
+  const sessionDir = path.join(base, "logs", "pi-sessions", "ws-ctx");
+  const cacheDir = path.join(base, "cache", "workspaces");
+  fs.mkdirSync(sessionDir, { recursive: true });
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const sessionFile = path.join(sessionDir, `ctx_${sessionId}.jsonl`);
+  fs.writeFileSync(
+    sessionFile,
+    [
+      { type: "session", version: 3, id: sessionId, timestamp: "2026-05-22T10:00:00Z", cwd: base },
+      {
+        type: "message",
+        id: "u1",
+        parentId: null,
+        timestamp: "2026-05-22T10:00:01Z",
+        message: { role: "user", content: "hello context" },
+      },
+      {
+        type: "message",
+        id: "a1",
+        parentId: "u1",
+        timestamp: "2026-05-22T10:00:02Z",
+        message: {
+          role: "assistant",
+          provider: "example",
+          model: "gpt-6.2-sol",
+          content: [{ type: "text", text: "hi back" }],
+          usage: { input: 100, cacheRead: 200, cacheWrite: 0, output: 12 },
+        },
+      },
+    ]
+      .map((row) => JSON.stringify(row))
+      .join("\n") + "\n",
+  );
+  fs.writeFileSync(
+    path.join(base, "cache", "index.json"),
+    JSON.stringify({ workspaceIds: ["ws-ctx"] }),
+  );
+  fs.writeFileSync(
+    path.join(cacheDir, "ws-ctx.json"),
+    JSON.stringify({
+      id: "ws-ctx",
+      name: "Context test",
+      project: "yaat",
+      hostId: "local",
+      cwd: base,
+      createdAt: 1,
+      agents: [
+        {
+          id: "a-main",
+          name: "Coder",
+          model: "openai-codex/gpt-6.2-sol",
+          avatar: "🤖",
+          color: "#4285f4",
+          isDefault: true,
+          session: {
+            sessionId,
+            sessionFile,
+            config: { cwd: base, backend: "pi", model: "openai-codex/gpt-6.2-sol" },
+            usage: {
+              input_tokens: 0,
+              output_tokens: 0,
+              cache_read_tokens: 0,
+              cache_creation_tokens: 0,
+              turns: 0,
+              duration_ms: 0,
+            },
+          },
+        },
+      ],
+    }),
+  );
+
+  setContextWorkerTestConfig({ allowInline: true });
+  try {
+    const res = await authenticated("/api/workspaces/ws-ctx/context");
+    expect(res.status).toBe(200);
+    expect(res.headers["cache-control"]).toBe("no-store");
+    expect(json<Record<string, unknown>>(res)).toMatchObject({
+      status: "ok",
+      sourceKind: "pi",
+      selectedAgentId: "a-main",
+    });
+    const badQuery = await authenticated("/api/workspaces/ws-ctx/context?limit=0");
+    expect(badQuery.status).toBe(400);
+    expect(json<Record<string, unknown>>(badQuery)).toEqual({ error: "Invalid context query" });
+    const outOfRange = await authenticated("/api/workspaces/ws-ctx/context?step=99&browserOnly=1");
+    expect(outOfRange.status).toBe(400);
+    expect(json<Record<string, unknown>>(outOfRange)).toEqual({
+      error: "Step out of range",
+      code: "step_out_of_range",
+    });
+    expect((await authenticated("/api/workspaces/ws-ctx/context?agentId=unknown")).status).toBe(
+      404,
+    );
+    const item = await authenticated("/api/workspaces/ws-ctx/context/item?itemId=entry:u1");
+    expect(item.status).toBe(200);
+    expect(json<Record<string, unknown>>(item)).toMatchObject({
+      itemId: "entry:u1",
+      content: "hello context",
+    });
+    expect((await authenticated("/api/workspaces/ws-ctx/context/item?itemId=missing")).status).toBe(
+      404,
+    );
+    const itemOor = await authenticated(
+      "/api/workspaces/ws-ctx/context/item?itemId=entry:u1&step=2",
+    );
+    expect(itemOor.status).toBe(400);
+    expect(json<Record<string, unknown>>(itemOor)).toEqual({
+      error: "Step out of range",
+      code: "step_out_of_range",
+    });
+
+    const acpPiSid = "00000000-0000-4000-9000-333333333333";
+    withLedger(base, (db) => {
+      db.prepare("INSERT INTO observations(source,session,id,fact) VALUES('acp',?,?,?)").run(
+        acpPiSid,
+        "obs-acp-1",
+        JSON.stringify({
+          source: "acp",
+          sessionId: acpPiSid,
+          unit: "inference",
+          id: "obs-acp-1",
+          timestamp: 1000,
+          input: 10,
+          cacheRead: 5,
+          cacheWrite: 0,
+          output: 3,
+          model: "antigravity-acp/m1",
+          price: { kind: "unpriced", usd: null },
+        }),
+      );
+    });
+    const wsWithAcp = JSON.parse(read(path.join(cacheDir, "ws-ctx.json"))) as WorkspaceState;
+    wsWithAcp.agents.push({
+      id: "a-acp",
+      name: "ACP",
+      model: "antigravity-acp/m1",
+      avatar: "A",
+      color: "#fff",
+      isDefault: false,
+      session: {
+        sessionId: acpPiSid,
+        sessionFile: null,
+        config: { backend: "pi", cwd: base, model: "antigravity-acp/m1" },
+        usage: {
+          input_tokens: 0,
+          output_tokens: 0,
+          cache_read_tokens: 0,
+          cache_creation_tokens: 0,
+          turns: 0,
+          duration_ms: 0,
+        },
+      },
+    });
+    saveWorkspace(base, wsWithAcp);
+    const acpOk = await authenticated(
+      "/api/workspaces/ws-ctx/context?agentId=a-acp&step=1&browserOnly=1",
+    );
+    expect(acpOk.status).toBe(200);
+    expect(json<Record<string, unknown>>(acpOk)).toMatchObject({
+      status: "fallback",
+      sourceKind: "acp-usage-fallback",
+    });
+    const acpOor = await authenticated(
+      "/api/workspaces/ws-ctx/context?agentId=a-acp&step=2&browserOnly=1",
+    );
+    expect(acpOor.status).toBe(400);
+    expect(json<Record<string, unknown>>(acpOor)).toEqual({
+      error: "Step out of range",
+      code: "step_out_of_range",
+    });
+  } finally {
+    setContextWorkerTestConfig(null);
+  }
+});
+
+it("serves workspace session context and item routes only to authenticated known workspaces", async () => {
+  const wsId = "ws-ctx";
+  const sid = "ctx-http-session";
+  const folder = path.join(base, "logs", "pi-sessions", wsId);
+  fs.mkdirSync(folder, { recursive: true });
+  const sessionFile = path.join(folder, "s.jsonl");
+  const ts = "2026-01-01T00:00:00.000Z";
+  const rows = [
+    `{"type":"session","version":3,"id":"${sid}","timestamp":"${ts}","cwd":${JSON.stringify(base)}}`,
+    `{"type":"message","id":"u1","parentId":null,"timestamp":"${ts}","message":{"role":"user","content":"hello","timestamp":1}}`,
+    `{"type":"message","id":"a1","parentId":"u1","timestamp":"${ts}","message":{"role":"assistant","content":[{"type":"text","text":"hi"}],"api":"x","provider":"p","model":"m1","usage":{"input":100,"output":10,"cacheRead":0,"cacheWrite":0,"totalTokens":110,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":2}}`,
+  ];
+  fs.writeFileSync(sessionFile, rows.join("\n") + "\n");
+  const ws = JSON.parse(
+    `{"id":"${wsId}","name":"Ctx","project":"p","hostId":"h","cwd":${JSON.stringify(base)},"createdAt":1,"agents":[{"id":"a1","name":"A","model":"m1","avatar":"A","color":"#fff","isDefault":true,"session":{"sessionId":"${sid}","sessionFile":${JSON.stringify(sessionFile)},"config":{"backend":"pi","cwd":${JSON.stringify(base)},"model":"m1"},"usage":{"input_tokens":0,"output_tokens":0,"cache_read_tokens":0,"cache_creation_tokens":0,"turns":0,"duration_ms":0}}}]}`,
+  ) as WorkspaceState;
+  saveWorkspace(base, ws);
+  saveIndex(base, [wsId]);
+  const original = handler;
+  handler = new HttpHandler(new Auth(() => authConfig), web, uploads, base, (id) =>
+    id === wsId ? base : undefined,
+  );
+  setContextWorkerTestConfig({ allowInline: true });
+  try {
+    const ctx = `/api/workspaces/${wsId}/context`;
+    expect((await request(ctx)).status).toBe(401);
+    expect((await authenticated("/api/workspaces/nope/context")).status).toBe(404);
+    for (const bad of [`${ctx}?limit=0`, `${ctx}?unknown=1`, `${ctx}/item`]) {
+      expect((await authenticated(bad)).status, bad).toBe(400);
+    }
+    const res = await authenticated(ctx);
+    expect(res.status).toBe(200);
+    expect(res.headers["cache-control"]).toBe("no-store");
+    const body = json<{ status: string; sourceKind: string; browser: unknown }>(res);
+    expect(body).toMatchObject({ status: "ok", sourceKind: "pi" });
+    expect(body.browser).not.toBeNull();
+    expect(
+      (await authenticated(`${ctx}/item?itemId=${encodeURIComponent("entry:u1")}`)).status,
+    ).toBe(200);
+    expect((await authenticated(`${ctx}/item?itemId=entry:nope`)).status).toBe(404);
+  } finally {
+    setContextWorkerTestConfig(null);
+    handler = original;
+  }
 });
 
 it("imports a newly arrived native fact only on an explicit usage refresh", async () => {
@@ -249,15 +483,9 @@ it("imports a newly arrived native fact only on an explicit usage refresh", asyn
       ranking: [{ model: "refresh-proof", tokens: 10 }],
     });
   }
-  const page = await authenticated(
-    `/api/usage/journey?range=24h&until=${until}&session=111111111112&page=7`,
-  );
-  expect(json(page)).toMatchObject({
-    total: 1,
-    page: 1,
-    pageSize: 30,
-    rows: [{ model, sessionId: id }],
-  });
+  expect(
+    json(await authenticated(`/api/usage/overview?range=24h&until=${until}&session=111111111112`)),
+  ).toMatchObject({ count: 1, ranking: [{ model: "refresh-proof" }] });
 });
 
 it("serves the same runtime facts in both formats only after authentication", async () => {

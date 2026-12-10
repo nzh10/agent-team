@@ -1,281 +1,438 @@
-import { useId } from "react";
-import type {
-  UsageObservation,
-  UsageOverview as OverviewData,
-  UsagePrice,
-} from "../../../shared/usage";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { UsageOverview as OverviewData } from "../../../shared/usage";
+import { SegmentedControl } from "../ui/SegmentedControl";
 import "./UsageOverview.css";
-
 export const count = new Intl.NumberFormat("en");
 const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
-export const usd = new Intl.NumberFormat("en", {
-  style: "currency",
-  currency: "USD",
-  maximumSignificantDigits: 10,
-});
 const percent = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 2 });
 export const share = (numerator: number, denominator: number) =>
   denominator > 0 ? percent.format(numerator / denominator) : "Not available";
-
-export const tokenParts = [
-  ["input", "Uncached input"],
-  ["cacheRead", "Cache read"],
-  ["cacheWrite", "Cache write"],
-  ["output", "Output"],
-] as const;
-const priceBases = ["reported", "channel-estimate", "api-equivalent"] as const;
-export const priceLabel: Record<UsagePrice["kind"], string> = {
-  reported: "Reported",
-  "channel-estimate": "Channel estimate",
-  "api-equivalent": "API-equivalent",
-  unpriced: "Unpriced",
-};
-const totalTokens = (row: Pick<OverviewData, (typeof tokenParts)[number][0]>) =>
-  row.input + row.cacheRead + row.cacheWrite + row.output;
-
-const shortDate = new Intl.DateTimeFormat("en-GB", {
-  month: "short",
-  day: "numeric",
-  timeZone: "UTC",
-});
-const shortHour = new Intl.DateTimeFormat("en-GB", {
-  month: "short",
-  day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-  timeZone: "UTC",
-});
-const HOUR = 3_600_000;
-const DAY = 24 * HOUR;
-// Seven days of hourly buckets straddling a non-hour-aligned `since`/`until` spans at most 169 UTC hours.
-const MAX_HOURLY_BUCKETS = 169;
-const modelLimit = 6;
-const modelName = (model: string | null) => model || "Unknown model";
-const recordUnit = {
-  inference: "Inference",
-  turn: "Turn",
-  session: "Session",
-} satisfies Record<UsageObservation["unit"], string>;
-
-type TrendRow = OverviewData["trend"][number];
-type TrendWindow = { since: number; until: number; granularity: "day" | "hour" };
-type Series = { label: string; fill: string; tokens: (row: TrendRow) => number };
-
-const cacheReadShare = "Cache read share";
-
-const tokenSeries: Series[] = tokenParts.map(([key, label]) => ({
-  label,
-  fill: `usage-fill-${key}`,
-  tokens: (row) => row[key],
-}));
-
-function modelSeries(rows: TrendRow[]): Series[] {
-  const totals = new Map<string | null, number>();
-  for (const row of rows) {
-    for (const { model, tokens } of row.models) {
-      if (tokens > 0) totals.set(model, (totals.get(model) ?? 0) + tokens);
-    }
-  }
-  return [
-    ...Array.from(totals)
-      .sort((a, b) => b[1] - a[1] || modelName(a[0]).localeCompare(modelName(b[0])))
-      .map<Series>(([model], index) => ({
-        label: modelName(model),
-        fill: `usage-overview-family-${index % modelLimit}`,
-        tokens: (row) => row.models.find((entry) => entry.model === model)?.tokens ?? 0,
-      })),
-    ...(rows.some((row) => row.other > 0)
-      ? [{ label: "Other", fill: "usage-overview-other", tokens: (row: TrendRow) => row.other }]
-      : []),
-  ];
+export function formatUsd(amount: number): string {
+  return amount === 0
+    ? "$0"
+    : amount >= 1
+      ? `$${amount.toLocaleString("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+      : `$${amount.toFixed(3)}`;
 }
-
+const tokenKeys = ["input", "cacheRead", "cacheWrite", "output"] as const;
+type TokenKey = (typeof tokenKeys)[number];
+type TrendRow = OverviewData["trend"][number];
+const totalTokens = (row: Pick<OverviewData, TokenKey>) =>
+  tokenKeys.reduce((sum, key) => sum + row[key], 0);
+const dtf = (options: Intl.DateTimeFormatOptions) =>
+  new Intl.DateTimeFormat("en-GB", { ...options, timeZone: "UTC" });
+const shortDate = dtf({ month: "short", day: "numeric" });
+const shortHour = dtf({ month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+function useMedia(query: string): boolean {
+  return useSyncExternalStore(
+    (cb) => {
+      const mq = typeof window !== "undefined" ? window.matchMedia?.(query) : undefined;
+      mq?.addEventListener?.("change", cb);
+      return () => mq?.removeEventListener?.("change", cb);
+    },
+    () => typeof window !== "undefined" && window.matchMedia?.(query).matches === true,
+    () => false,
+  );
+}
+// Copy-safe rolling digits: one real text node at rest; aria-hidden reel overlay on change (320ms, skipped if reduced).
+function RollingText({ value }: { value: string }) {
+  const reduced = useMedia("(prefers-reduced-motion: reduce)");
+  const [prev, setPrev] = useState(value);
+  useLayoutEffect(() => {
+    if (prev === value) return;
+    const t = setTimeout(() => setPrev(value), 320);
+    return () => clearTimeout(t);
+  }, [value, prev]);
+  const digits = !reduced && prev !== value ? rollDigits(value) : null;
+  return (
+    <span className={`usage-roll${digits ? " rolling" : ""}`}>
+      <span className="usage-roll-text">{value}</span>
+      {digits && (
+        <span className="usage-roll-overlay" aria-hidden="true">
+          {digits}
+        </span>
+      )}
+    </span>
+  );
+}
+function rollDigits(to: string) {
+  return Array.from({ length: to.length }, (_, i) => {
+    const ch = to[i];
+    if (!/\d/.test(ch)) return <span key={i}>{ch === " " ? "\u00a0" : ch}</span>;
+    const n = Number(ch),
+      seq = [(n + 7) % 10, (n + 8) % 10, (n + 9) % 10, n];
+    return (
+      <span className="usage-roll-col" key={i}>
+        <span className="usage-roll-stack" style={{ animationDelay: `${Math.min(70, i * 16)}ms` }}>
+          {seq.map((digit, s) => (
+            <span key={s}>{digit}</span>
+          ))}
+        </span>
+      </span>
+    );
+  });
+}
+const tokenSeries = tokenKeys.map((key) => ({
+  label:
+    key === "input"
+      ? "Uncached input"
+      : `${key.charAt(0).toUpperCase()}${key.slice(1).replace(/([a-z])([A-Z])/, "$1 $2")}`,
+  fill: `usage-fill-${key}`,
+  paint: `var(--usage-${key})`,
+  tokens: (row: TrendRow) => row[key],
+}));
+type Series = (typeof tokenSeries)[number] & { model?: string | null };
+function modelSeries(rows: TrendRow[], modelColors: ReadonlyMap<string | null, number>): Series[] {
+  const totals = new Map<string | null, number>();
+  for (const { model, tokens } of rows.flatMap((r) => r.models))
+    if (tokens > 0) totals.set(model, (totals.get(model) ?? 0) + tokens);
+  const top = Array.from(totals)
+    .sort(
+      (a, b) =>
+        b[1] - a[1] ||
+        (modelColors.get(a[0]) ?? Number.MAX_SAFE_INTEGER) -
+          (modelColors.get(b[0]) ?? Number.MAX_SAFE_INTEGER),
+    )
+    .slice(0, 6)
+    .map(([model]) => model);
+  const topSet = new Set(top);
+  const folded = (row: TrendRow) =>
+    row.other + row.models.reduce((sum, e) => (topSet.has(e.model) ? sum : sum + e.tokens), 0);
+  let fallback = modelColors.size;
+  const series: Series[] = top.map((model) => {
+    const colorIndex = modelColors.get(model) ?? fallback++;
+    return {
+      label: model || "Unknown model",
+      fill: `usage-overview-family-${colorIndex % 6}`,
+      paint: `var(--usage-family-${colorIndex % 6})`,
+      model,
+      tokens: (row: TrendRow) => row.models.find((e) => e.model === model)?.tokens ?? 0,
+    };
+  });
+  if (rows.some((row) => folded(row) > 0))
+    series.push({
+      label: "Other",
+      fill: "usage-overview-other",
+      paint: "var(--text-secondary)",
+      tokens: folded,
+    });
+  return series;
+}
 export type TrendMode = "types" | "models";
-type TrendControl = { mode: TrendMode; setMode: (mode: TrendMode) => void };
-
-function TokenTrend({
-  trend,
+export type WorkspaceRef = {
+  id: string;
+  name?: string | null;
+  archivedAt?: number | null;
+  // When set (e.g. an aside room), jumping selects this target workspace instead;
+  // `null` keeps the entry visible as existing without making it jumpable.
+  targetWorkspaceId?: string | null;
+};
+function TrendChart({
+  data,
   since,
   until,
   granularity,
-  mode,
-  setMode,
-}: TrendWindow & TrendControl & { trend: TrendRow[] }) {
-  const description = useId();
-  const step = granularity === "hour" ? HOUR : DAY;
+  ui,
+}: {
+  data: OverviewData;
+  since: number;
+  until: number;
+  granularity: "day" | "hour";
+  ui: {
+    mode: TrendMode;
+    setMode: (mode: TrendMode) => void;
+    label?: string;
+    spot: string | null;
+    onSpot: (model: string) => void;
+    colors: ReadonlyMap<string | null, number>;
+  };
+}) {
+  const { mode, setMode, label: channelLabel, spot: rawSpot, onSpot, colors } = ui;
+  const mobile = useMedia("(max-width: 768px), (max-height: 500px)");
+  const reduced = useMedia("(prefers-reduced-motion: reduce)");
+  const step = granularity === "hour" ? 3_600_000 : 86_400_000;
   const first = Math.floor(since / step) * step;
   const bucketCount = Math.ceil((until - first) / step);
-  const valid = until > since && (granularity !== "hour" || bucketCount <= MAX_HOURLY_BUCKETS);
-  const rows = new Map(trend.map((row) => [Date.parse(row.day), row]));
-  const position = (time: number) => ((time - since) / (until - since)) * 100;
-
-  const buckets = Array.from({ length: valid ? bucketCount : 0 }, (_, index) => {
-    const start = first + index * step;
-    const row = rows.get(start);
-    const left = position(Math.max(since, start));
-    const width = position(Math.min(until, start + step)) - left;
-    return { start, row, left, width, center: left + width / 2 };
+  const valid = until > since && (granularity !== "hour" || bucketCount <= 169);
+  const byStart = new Map(data.trend.map((row) => [Date.parse(row.day), row]));
+  // Densify hourly detail into readable display bars; raw window validation above stays hourly.
+  const groupSize = Math.max(
+    granularity === "hour" && bucketCount > 48 ? (mobile ? 6 : 4) : 1,
+    granularity === "hour" && mobile && bucketCount > 12 ? 2 : 1,
+    granularity === "day" && mobile && bucketCount > 45 ? 7 : 1,
+  );
+  const rawCount = valid ? bucketCount : 0;
+  const displayRows = Array.from({ length: Math.ceil(rawCount / groupSize) }, (_, gi) => {
+    const present = Array.from({ length: groupSize }, (_, j) =>
+      byStart.get(first + (gi * groupSize + j) * step),
+    ).filter((r): r is TrendRow => r !== undefined);
+    if (!present.length) return undefined;
+    const models = new Map<string | null, number>();
+    for (const { model, tokens } of present.flatMap((r) => r.models))
+      models.set(model, (models.get(model) ?? 0) + tokens);
+    const out = {
+      day: present[0].day,
+      models: Array.from(models, ([model, tokens]) => ({ model, tokens })),
+    } as TrendRow;
+    for (const key of ["input", "cacheRead", "cacheWrite", "output", "prompt", "other"] as const)
+      out[key] = present.reduce((sum, row) => sum + row[key], 0);
+    return out;
   });
-
-  const series =
+  const presentRows = displayRows.flatMap((r) => (r ? [r] : []));
+  const series: Series[] =
     mode === "types"
       ? tokenSeries.filter(
           ({ fill }) =>
-            fill !== "usage-fill-cacheWrite" ||
-            buckets.some(({ row }) => row && row.cacheWrite > 0),
+            fill !== "usage-fill-cacheWrite" || presentRows.some((r) => r.cacheWrite > 0),
         )
-      : modelSeries(buckets.flatMap(({ row }) => (row ? [row] : [])));
-  const peak = Math.max(0, ...buckets.map(({ row }) => (row ? totalTokens(row) : 0)));
-
-  const minShare = buckets.reduce(
-    (min, { row }) => (row && row.prompt > 0 ? Math.min(min, row.cacheRead / row.prompt) : min),
-    1,
-  );
-  const floor = minShare >= 0.8 ? 80 : minShare >= 0.6 ? 60 : 0;
-
-  // Break the cache-share overlay across buckets with zero prompt tokens instead of interpolating across idle gaps.
-  const runs: string[][] = [];
-  let run: string[] | undefined;
-  for (const { row, center } of buckets) {
-    if (!row || !(row.prompt > 0)) {
-      run = undefined;
-      continue;
+      : modelSeries(presentRows, colors);
+  const peak = Math.max(0, ...presentRows.map((r) => totalTokens(r)));
+  const spot = rawSpot && series.some(({ model }) => model === rawSpot) ? rawSpot : null;
+  const drawSeries = spot
+    ? [...series].sort((a, b) => Number(b.model === spot) - Number(a.model === spot))
+    : series;
+  const spotSeries = series.find(({ model }) => model === spot);
+  const floor =
+    [80, 60, 0].find((f) =>
+      presentRows.every((r) => r.prompt === 0 || r.cacheRead / r.prompt >= f / 100),
+    ) ?? 0;
+  const ribbon: { points: string; gap: boolean }[] = [],
+    solid: string[] = [];
+  const bridges: { x1: number; y1: number; x2: number; y2: number }[] = [];
+  let prevSlice: [number, number, number, number] | undefined;
+  let prevMeasured: { index: number; center: number; y: number } | undefined;
+  const buckets = displayRows.map((row, index) => {
+    const start = first + index * groupSize * step;
+    const left = ((Math.max(since, start) - since) / (until - since)) * 100,
+      right =
+        ((Math.min(until, start + Math.min(groupSize, rawCount - index * groupSize) * step) -
+          since) /
+          (until - since)) *
+        100;
+    const center = (left + right) / 2,
+      bar = Math.min((right - left) * 0.82, 12);
+    const startLabel = (granularity === "hour" ? shortHour : shortDate).format(start);
+    const end = Math.min(start + (groupSize - 1) * step, first + (bucketCount - 1) * step),
+      lastLabel = (granularity === "hour" ? shortHour : shortDate).format(end);
+    const label =
+      groupSize === 1
+        ? (row?.day ?? startLabel)
+        : [startLabel, lastLabel].filter((v, i, a) => i === 0 || v !== a[0]).join(" – ");
+    let stacked = 0;
+    const parts = row
+      ? drawSeries.map((s) => {
+          const value = s.tokens(row);
+          const yBot = peak ? (1 - stacked / peak) * 100 : 100;
+          stacked += value;
+          const yTop = peak ? (1 - stacked / peak) * 100 : 100;
+          if (value && peak && spot && s.model === spot) {
+            if (prevSlice)
+              ribbon.push({
+                points: `${prevSlice[1]} ${prevSlice[2]} ${center - bar / 2} ${yTop} ${center - bar / 2} ${yBot} ${prevSlice[1]} ${prevSlice[3]}`,
+                gap: index - prevSlice[0] > 1,
+              });
+            prevSlice = [index, center + bar / 2, yTop, yBot];
+          }
+          return { ...s, value, yTop, height: peak ? (value / peak) * 100 : 0, bar };
+        })
+      : [];
+    if (row && row.prompt > 0) {
+      const yRaw = ((1 - row.cacheRead / row.prompt) / (1 - floor / 100)) * 100,
+        y = yRaw < 0 ? 0 : yRaw > 100 ? 100 : yRaw;
+      if (prevMeasured) {
+        if (index - prevMeasured.index === 1)
+          solid.push(`${prevMeasured.center} ${prevMeasured.y} L ${center} ${y}`);
+        else bridges.push({ x1: prevMeasured.center, y1: prevMeasured.y, x2: center, y2: y });
+      }
+      prevMeasured = { index, center, y };
     }
-    if (!run) runs.push((run = []));
-    const y = ((1 - row.cacheRead / row.prompt) / (1 - floor / 100)) * 100;
-    run.push(`${center} ${Math.max(0, Math.min(100, y))}`);
-  }
-  const sharePath = runs
-    .filter((points) => points.length > 1)
-    .map((points) => `M ${points.join(" L ")}`)
-    .join(" ");
-  // A tiny round-capped stroke stays circular in CSS pixels under the non-uniform SVG scaling.
-  const sharePoints = runs
-    .filter((points) => points.length === 1)
-    .map(([point]) => `M ${point} h .001`)
-    .join(" ");
-
-  const axisFormat = granularity === "hour" ? shortHour : shortDate;
-  const chartLabel = `${mode === "types" ? "Token types" : "Top model families"} by UTC ${granularity}`;
-
+    return {
+      iso: new Date(start).toISOString(),
+      row,
+      left,
+      width: right - left,
+      center,
+      label,
+      parts,
+    };
+  });
+  const solidPath = solid.length ? `M ${solid.join(" M ")}` : "";
+  const previousCentres = useRef(new Map<string, number>());
+  const [glide, setGlide] = useState<ReadonlyMap<string, number> | null>(null);
+  const bucketKey = buckets.map((b) => `${b.iso}@${b.center}`).join(",");
+  useLayoutEffect(() => {
+    const current = new Map(
+      bucketKey
+        .split(",")
+        .filter(Boolean)
+        .map((entry) => {
+          const at = entry.lastIndexOf("@");
+          return [entry.slice(0, at), Number(entry.slice(at + 1))] as [string, number];
+        }),
+    );
+    if (reduced) {
+      setGlide(null);
+      previousCentres.current = current;
+      return;
+    }
+    const offsets = new Map<string, number>();
+    for (const [iso, center] of current) {
+      const prev = previousCentres.current.get(iso);
+      if (prev !== undefined && prev !== center) offsets.set(iso, prev - center);
+    }
+    previousCentres.current = current;
+    if (!offsets.size) {
+      setGlide(null);
+      return;
+    }
+    setGlide(offsets);
+    let frame2 = 0;
+    const frame1 = requestAnimationFrame(
+      () => (frame2 = requestAnimationFrame(() => setGlide(null))),
+    );
+    return () => (cancelAnimationFrame(frame1), cancelAnimationFrame(frame2));
+  }, [bucketKey, reduced]);
+  const subText = `${groupSize === 7 ? "UTC week" : groupSize > 1 && granularity === "hour" ? `UTC ${groupSize}h · hourly` : `UTC ${granularity}`}${channelLabel ? ` · ${channelLabel}` : ""}`;
+  const spotTokens = presentRows.reduce((sum, row) => sum + (spotSeries?.tokens(row) ?? 0), 0);
+  const descText = `${new Date(since).toISOString()} to ${new Date(until).toISOString()} (end exclusive). ${bucketCount} UTC ${granularity} buckets. ${peak > 0 ? `Peak ${count.format(peak)} tokens.` : "No dated tokens returned."} Cache read share uses the right axis, ${floor}% to 100%. Gaps have no prompt tokens.`;
   return (
-    <figure className="usage-card usage-chart">
-      <figcaption className="usage-overview-caption">
-        <div>
-          <h3>Token usage over time</h3>
-          <span>Tokens by UTC {granularity}</span>
+    <figure className="usage-chart">
+      <figcaption className="usage-chart-head">
+        <div className="usage-chart-title">
+          <span className="usage-chart-sub">{subText}</span>
+          {spot && spotSeries && (
+            <button type="button" className="usage-spot-chip" onClick={() => onSpot(spot)}>
+              <span className="usage-legend-swatch" style={{ background: spotSeries.paint }} />
+              {`${spot} · ${compact.format(spotTokens)} (${presentRows.reduce((s, r) => s + totalTokens(r), 0) > 0 ? ((spotTokens / presentRows.reduce((s, r) => s + totalTokens(r), 0)) * 100).toFixed(1) : "0.0"}%) ×`}
+            </button>
+          )}
         </div>
-        <div className="bp-views usage-overview-modes" role="group" aria-label="Chart breakdown">
-          <button type="button" aria-pressed={mode === "types"} onClick={() => setMode("types")}>
-            Token types
-          </button>
-          <button type="button" aria-pressed={mode === "models"} onClick={() => setMode("models")}>
-            Top models
-          </button>
-        </div>
+        <SegmentedControl
+          label="Chart mode"
+          value={mode}
+          options={[
+            { value: "types", label: "Token types" },
+            { value: "models", label: "Top models" },
+          ]}
+          onChange={(next) => (setMode(next), next === "types" && spot && onSpot(spot))}
+        />
       </figcaption>
-      <ul className="usage-legend" role="list" aria-label={`${chartLabel} legend`}>
-        {series.map(({ label, fill }, index) => (
-          <li key={index}>
-            <i className={fill} aria-hidden="true" />
-            {label}
+      <ul
+        className="usage-legend"
+        role="list"
+        aria-label={`${mode === "types" ? "Token types" : "Top model families"} by UTC ${granularity} legend`}
+      >
+        {series.map((s) => {
+          const active = typeof s.model === "string" && spot === s.model;
+          const inner = (
+            <>
+              <i className={`usage-legend-swatch ${s.fill}`} style={{ background: s.paint }} />
+              {s.label}
+              {active ? " ×" : ""}
+            </>
+          );
+          return (
+            <li key={`${s.fill}:${s.label}`}>
+              {typeof s.model === "string" ? (
+                <button
+                  className={`usage-legend-btn${active ? " active" : ""}${spot && !active ? " dimmed" : ""}`}
+                  onClick={() => onSpot(s.model as string)}
+                >
+                  {inner}
+                </button>
+              ) : (
+                <span className="usage-legend-btn">{inner}</span>
+              )}
+            </li>
+          );
+        })}
+        {[
+          ["usage-share-key", "Cache read share"],
+          ["usage-bridge-key", "No-call bridge"],
+        ].map(([cls, label]) => (
+          <li key={cls}>
+            <span className="usage-legend-btn">
+              <i className={cls} aria-hidden="true" />
+              {label}
+            </span>
           </li>
         ))}
-        <li>
-          <i className="usage-share-key" aria-hidden="true" />
-          {cacheReadShare}
-        </li>
       </ul>
       {valid ? (
         <div className="usage-trend">
-          <div className="usage-axis" aria-hidden="true">
-            {peak > 0 && (
-              <>
-                <span>{compact.format(peak)}</span>
-                <span>0</span>
-              </>
-            )}
-          </div>
-          <div className="usage-plot">
-            <svg
-              role="img"
-              aria-label={chartLabel}
-              aria-describedby={description}
-              viewBox="0 0 100 100"
-              preserveAspectRatio="none"
-            >
-              <desc id={description}>
-                {`${new Date(since).toISOString()} to ${new Date(until).toISOString()} (end exclusive). ${bucketCount} UTC ${granularity} buckets. ${peak > 0 ? `Peak ${count.format(peak)} tokens.` : "No dated tokens returned."} Cache read share uses the right axis, ${floor}% to 100%. Gaps have no prompt tokens.`}
-              </desc>
-              {[0, 50, 100].map((y) => (
-                <line key={y} x1="0" x2="100" y1={y} y2={y} vectorEffect="non-scaling-stroke" />
-              ))}
-              {buckets.map(({ start, row, left, width, center }) => {
-                const bar = Math.min(width * 0.82, 12);
-                const parts = row
-                  ? series.map((part) => ({ ...part, value: part.tokens(row) }))
-                  : [];
-                const label = row?.day ?? axisFormat.format(start);
-                const counts = parts.length
-                  ? parts.map(({ label, value }) => `${label}: ${count.format(value)}`).join(", ")
-                  : "No tokens";
-                let stacked = 0;
-                return (
-                  <g key={start}>
-                    <title>{`${label} UTC — ${counts}; ${cacheReadShare}: ${share(row?.cacheRead ?? 0, row?.prompt ?? 0)}`}</title>
-                    <rect
-                      className="usage-overview-bucket-hit"
-                      x={left}
-                      y="0"
-                      width={width}
-                      height="100"
-                    />
-                    {parts.map(({ fill, value }, index) => {
-                      if (!value) return null;
-                      stacked += value;
-                      return (
-                        <rect
-                          key={index}
-                          className={fill}
-                          x={center - bar / 2}
-                          y={(1 - stacked / peak) * 100}
-                          width={bar}
-                          height={(value / peak) * 100}
-                        />
-                      );
-                    })}
-                  </g>
-                );
-              })}
-              {[false, true].map((foreground) => (
-                <g
-                  key={String(foreground)}
-                  className={foreground ? "usage-share-foreground" : "usage-share-halo"}
-                  aria-hidden="true"
-                >
-                  {sharePath && <path d={sharePath} vectorEffect="non-scaling-stroke" />}
-                  {sharePoints && (
-                    <path
-                      className="usage-share-point"
-                      d={sharePoints}
-                      vectorEffect="non-scaling-stroke"
-                    />
-                  )}
+          <div className="usage-chart-wrap">
+            <div className="usage-plot">
+              <svg
+                role="img"
+                aria-label={`${mode === "types" ? "Token types" : "Top model families"} by UTC ${granularity}`}
+                aria-describedby="usage-chart-desc"
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+              >
+                <desc id="usage-chart-desc">{descText}</desc>
+                {buckets.map((bucket) => {
+                  const offset = glide?.get(bucket.iso);
+                  const gStyle =
+                    offset !== undefined
+                      ? { transform: `translateX(${offset}px)`, transition: "none" }
+                      : undefined;
+                  return (
+                    <g key={bucket.iso} className="usage-col" style={gStyle}>
+                      <title>{`${bucket.label} UTC — ${bucket.row && totalTokens(bucket.row) > 0 ? bucket.parts.map((p) => `${p.label}: ${count.format(p.value)}`).join(", ") : "No tokens"}; Cache read share: ${share(bucket.row?.cacheRead ?? 0, bucket.row?.prompt ?? 0)}`}</title>
+                      <g key={mode} className="usage-col-morph">
+                        {bucket.parts
+                          .filter((p) => p.value > 0 && peak > 0)
+                          .map((p) => (
+                            <rect
+                              key={`${p.fill}:${p.label}`}
+                              className={p.fill}
+                              x={bucket.center - p.bar / 2}
+                              y={p.yTop}
+                              width={p.bar}
+                              height={p.height}
+                              style={{ fill: p.paint }}
+                              opacity={spot && p.model !== spot ? 0.22 : undefined}
+                            />
+                          ))}
+                      </g>
+                      <rect
+                        className="usage-bucket-hit"
+                        x={bucket.left}
+                        y={0}
+                        width={bucket.width}
+                        height={100}
+                      />
+                    </g>
+                  );
+                })}
+                {ribbon.map(({ points, gap }, index) => (
+                  <polygon
+                    key={index}
+                    className={`usage-spot-trap${gap ? " usage-spot-gap" : ""}`}
+                    points={points}
+                    style={{ fill: spotSeries?.paint }}
+                  />
+                ))}
+                <g className="usage-share-foreground" aria-hidden="true">
+                  {solidPath && <path d={solidPath} vectorEffect="non-scaling-stroke" />}
                 </g>
-              ))}
-            </svg>
-            {peak === 0 && <span className="usage-chart-empty">No dated tokens returned</span>}
+                {bridges.map((s, index) => (
+                  <line
+                    key={index}
+                    className="usage-share-bridge"
+                    strokeDasharray="3.5 3"
+                    vectorEffect="non-scaling-stroke"
+                    {...s}
+                  />
+                ))}
+              </svg>
+              {peak === 0 && <span className="usage-chart-empty">No dated tokens returned</span>}
+            </div>
           </div>
           <div className="usage-axis usage-share-axis" aria-hidden="true">
-            <span>100%</span>
-            <span>{(100 + floor) / 2}%</span>
-            <span>{floor}%</span>
-          </div>
-          <div className="usage-dates">
-            <time dateTime={new Date(since).toISOString()}>{axisFormat.format(since)}</time>
-            {axisFormat.format(since) !== axisFormat.format(until) && (
-              <time dateTime={new Date(until).toISOString()}>{axisFormat.format(until)}</time>
-            )}
+            {[100, (100 + floor) / 2, floor].map((v) => (
+              <span key={v}>{v}%</span>
+            ))}
           </div>
         </div>
       ) : (
@@ -284,235 +441,242 @@ function TokenTrend({
     </figure>
   );
 }
-
-type Rank = Pick<OverviewData["ranking"][number], "tokens" | "calls" | "cacheRead" | "prompt"> & {
-  id: string | null;
-  name: string;
-  onSelect?: () => void;
-  selected?: boolean;
-  disabled?: boolean;
-};
-
-function Ranking({ entity, rows }: { entity: "model" | "session"; rows: Rank[] }) {
+const fmtCalls = (calls: number) => (calls >= 10_000 ? compact.format(calls) : count.format(calls));
+function Ranking({
+  entity,
+  rows,
+  spotlight,
+  onSpot,
+  onSelect,
+  workspaces,
+  remainder,
+  modelColors,
+}: {
+  entity: "model" | "session";
+  rows: OverviewData["ranking" | "sessionRanking"];
+  spotlight?: string | null;
+  onSpot: (model: string) => void;
+  onSelect?: (row: OverviewData["sessionRanking"][number]) => void;
+  workspaces?: readonly WorkspaceRef[];
+  remainder?: number;
+  modelColors?: ReadonlyMap<string | null, number>;
+}) {
   const isSession = entity === "session";
   const visible = rows.slice(0, 6);
-  const peak = Math.max(1, ...visible.map(({ tokens }) => tokens));
+  const liveById = workspaces !== undefined ? new Map(workspaces.map((w) => [w.id, w])) : null;
   return (
-    <figure className="usage-card usage-chart">
-      <figcaption>
-        <h3>Top {entity}s</h3>
-        <span>{isSession ? "Select a session to see its records" : "Ranked by total tokens"}</span>
-      </figcaption>
+    <div className="usage-rank-pane">
+      <h3>Top {isSession ? "sessions" : "models"}</h3>
       {visible.length > 0 ? (
-        <ol className="usage-overview-ranking" role="list" aria-label={`Ranked ${entity} totals`}>
-          {visible.map(
-            ({ id, name, tokens, calls, cacheRead, prompt, onSelect, selected, disabled }) => {
-              const contents = (
-                <>
-                  <span className="usage-overview-rank-label">
-                    <span title={isSession && id !== name ? `${name} (${id})` : name}>{name}</span>{" "}
-                    <strong>{count.format(tokens)} tokens</strong>
+        <div className="usage-rank-rows" aria-label={`Ranked ${entity} totals`}>
+          {visible.map((row, index) => {
+            const model = isSession ? null : (row as OverviewData["ranking"][number]).model;
+            const session = row as OverviewData["sessionRanking"][number];
+            const paint = isSession
+              ? "var(--accent-solid)"
+              : `var(--usage-family-${(modelColors?.get(model) ?? index) % 6})`;
+            const active = !isSession && model !== null && spotlight === model;
+            const live = liveById?.get(session.workspaceId);
+            const deleted = isSession && (liveById !== null ? !live : !session.workspaceName);
+            const targetId =
+              live && live.targetWorkspaceId !== undefined
+                ? live.targetWorkspaceId
+                : session.workspaceId;
+            const canJump =
+              isSession &&
+              !deleted &&
+              targetId !== null &&
+              (liveById === null || liveById.has(targetId));
+            const label = isSession
+              ? deleted
+                ? "Deleted workspace"
+                : session.workspaceName || live?.name || session.workspaceId
+              : model || "Unknown model";
+            const title = isSession && deleted ? session.workspaceId : label;
+            const showTag = isSession && !deleted && live?.archivedAt != null;
+            const showJump = canJump;
+            return (
+              <button
+                key={isSession ? session.workspaceId : JSON.stringify(model)}
+                className={`usage-rank-row${active ? " active" : ""}`}
+                aria-pressed={!isSession && model !== null ? active : undefined}
+                disabled={isSession ? !canJump : model === null}
+                onClick={() =>
+                  isSession
+                    ? canJump && targetId && onSelect?.({ ...session, workspaceId: targetId })
+                    : model && onSpot(model)
+                }
+              >
+                <span className="usage-rank-name">
+                  {!isSession && <span className="usage-rank-dot" style={{ background: paint }} />}
+                  <span className="usage-rank-name-text" title={title}>
+                    {label}
+                    {active && (
+                      <span className="usage-rank-clear" aria-hidden="true">
+                        ×
+                      </span>
+                    )}
                   </span>
-                  <span className="usage-overview-rank-meta">
-                    {count.format(calls)} {calls === 1 ? "call" : "calls"},{" "}
-                    {prompt > 0
-                      ? `${share(cacheRead, prompt)} cache read share`
-                      : "cache read share unavailable"}
-                  </span>
-                  <span
-                    className="usage-overview-rank-bar"
-                    aria-hidden="true"
-                    style={{ width: `${(100 * tokens) / peak}%` }}
-                  />
-                </>
-              );
-              return (
-                <li key={JSON.stringify(id)}>
-                  {onSelect ? (
-                    <button
-                      type="button"
-                      aria-pressed={selected}
-                      disabled={disabled}
-                      onClick={onSelect}
-                    >
-                      {contents}
-                    </button>
-                  ) : (
-                    <div className="usage-overview-rank-static">{contents}</div>
+                  {showTag && <span className="usage-rank-tag">archived</span>}
+                  {showJump && (
+                    <span className="usage-rank-jump" aria-hidden="true">
+                      ↗
+                    </span>
                   )}
-                </li>
-              );
-            },
-          )}
-        </ol>
+                </span>
+                <span className="usage-rank-num">{fmtCalls(row.calls)}</span>
+                <span className="usage-rank-tok">{compact.format(row.tokens)}</span>
+              </button>
+            );
+          })}
+        </div>
       ) : (
         <p>No {entity} totals returned</p>
       )}
-    </figure>
+      {isSession && remainder !== undefined && (
+        <div className="usage-rank-foot">
+          <span>
+            {remainder > 0
+              ? "Unattributed / unranked sessions"
+              : "All tokens attributed to listed workspaces"}
+          </span>
+          <strong>{remainder > 0 ? compact.format(remainder) : "0"}</strong>
+        </div>
+      )}
+    </div>
   );
 }
-
 export function UsageOverview({
   data,
-  incompleteSources,
-  sourcesPending,
   since,
   until,
   granularity,
-  unit,
-  model,
-  onModelChange,
-  onSessionSelect,
-  canOpenSession = true,
+  channelLabel = "",
   mode,
   setMode,
-}: TrendWindow &
-  TrendControl & {
-    data: OverviewData;
-    incompleteSources: number;
-    sourcesPending?: boolean;
-    unit: UsageObservation["unit"];
-    model: string;
-    onModelChange: (model: string) => void;
-    onSessionSelect: (session: OverviewData["sessionRanking"][number]) => void;
-    canOpenSession?: boolean;
-  }) {
+  onSessionSelect,
+  workspaces,
+}: {
+  data: OverviewData;
+  since: number;
+  until: number;
+  granularity: "day" | "hour";
+  channelLabel?: string;
+  mode: TrendMode;
+  setMode: (mode: TrendMode) => void;
+  onSessionSelect: (session: OverviewData["sessionRanking"][number]) => void;
+  workspaces?: readonly WorkspaceRef[];
+}) {
+  const [spotlight, setSpotlight] = useState<string | null>(null);
   const prompt = data.input + data.cacheRead + data.cacheWrite;
-  const priced = priceBases.flatMap((kind) => {
+  const total = totalTokens(data);
+  const priced = (["reported", "channel-estimate", "api-equivalent"] as const).flatMap((kind) => {
     const amount = data.costs[kind];
-    return amount === null ? [] : [{ kind, amount }];
+    const label =
+      kind === "reported" ? "Reported" : kind === "channel-estimate" ? "Channel" : "API-equiv";
+    return amount === null ? [] : [{ kind, label, amount }];
   });
+  const rankedTokens = data.sessionRanking.reduce((sum, row) => sum + row.tokens, 0);
+  const remainder = Math.max(0, total - rankedTokens);
+  const modelColors = new Map<string | null, number>();
+  for (const row of data.ranking.slice(0, 6))
+    if (!modelColors.has(row.model)) modelColors.set(row.model, modelColors.size);
+  const toggleSpotlight = (model: string) => (
+    setSpotlight(spotlight === model ? null : model),
+    spotlight !== model && setMode("models")
+  );
+  const sub1 = `${compact.format(prompt)} prompt · ${compact.format(data.output)} output`;
+  const sub2 = `${count.format(data.cacheRead)} / ${count.format(prompt)} prompt tokens`;
+  const sub3 = `${count.format(data.count - data.unpriced)} / ${count.format(data.count)} priced`;
   return (
     <section className="usage-overview" aria-label="Overview">
-      {!data.count && (
-        <p className="usage-notice" role="status">
-          No usage records returned.
-        </p>
-      )}
       <div className="usage-kpis">
-        <div className="usage-card">
-          <h3>Total tokens</h3>
-          <strong title={count.format(totalTokens(data))}>
-            {compact.format(totalTokens(data))}
-          </strong>
-          <p>
-            {compact.format(prompt)} prompt, {compact.format(data.output)} output
-          </p>
-        </div>
-        <div className="usage-card">
-          <h3>Weighted cache read share</h3>
-          <strong>{share(data.cacheRead, prompt)}</strong>
-          <p>
-            {count.format(data.promptBearing)} of {count.format(data.count)} records with prompt
-            tokens
-          </p>
-        </div>
-        <div className="usage-card usage-prices">
-          <h3>
-            Cost by basis <small>USD</small>
-          </h3>
-          {priced.length ? (
-            <>
-              <dl>
-                {priced.map(({ kind, amount }) => (
-                  <div key={kind}>
-                    <dt>
-                      {kind === "api-equivalent" ? "API-equivalent estimate" : priceLabel[kind]}
-                    </dt>
-                    <dd>{usd.format(amount)}</dd>
-                  </div>
+        <div className="usage-kpi">
+          <div className="usage-kpi-label">
+            <span>Total tokens</span>
+            <span>{count.format(data.count)} calls</span>
+          </div>
+          <div className="usage-kpi-val" title={count.format(total)}>
+            <RollingText value={compact.format(total)} />
+          </div>
+          <div className="usage-kpi-sub">{sub1}</div>
+          <div className="usage-mini-stack" aria-hidden="true">
+            {total > 0 &&
+              tokenKeys
+                .filter((key) => key !== "cacheWrite" || data.cacheWrite > 0)
+                .map((key) => (
+                  <span
+                    key={key}
+                    style={{
+                      width: `${(data[key] / total) * 100}%`,
+                      background: `var(--usage-${key})`,
+                    }}
+                  />
                 ))}
-              </dl>
-              <p>
-                {count.format(data.count - data.unpriced)} of {count.format(data.count)} records
-                priced
-              </p>
-            </>
+          </div>
+        </div>
+        <div className="usage-kpi">
+          <div className="usage-kpi-label">
+            <span>Weighted cache read</span>
+          </div>
+          <div className="usage-kpi-val">
+            <RollingText value={share(data.cacheRead, prompt)} />
+          </div>
+          <div className="usage-kpi-sub">{sub2}</div>
+        </div>
+        <div className="usage-kpi">
+          <div className="usage-kpi-label">
+            <span>Cost by basis</span>
+            <span>USD</span>
+          </div>
+          {priced.length ? (
+            <div className="usage-cost-rows">
+              {priced.map(({ kind, label, amount }) => (
+                <div className="usage-cost-row" key={kind}>
+                  <span>{label}</span>
+                  <strong>
+                    <RollingText value={formatUsd(amount)} />
+                  </strong>
+                </div>
+              ))}
+            </div>
           ) : (
-            <p>No priced records in this window</p>
+            <div className="usage-cost-amt">No priced records in this window</div>
           )}
-        </div>
-        <div className="usage-card">
-          <h3>Usage records</h3>
-          <strong>{count.format(data.count)}</strong>
-          <p>{recordUnit[unit]} records</p>
-          {sourcesPending && (
-            <p className="usage-warning" role="status">
-              Source scan pending
-            </p>
-          )}
-          {incompleteSources > 0 && (
-            <p className="usage-warning">
-              {count.format(incompleteSources)} {incompleteSources === 1 ? "source" : "sources"}{" "}
-              unavailable or partially read
-            </p>
-          )}
-          {!sourcesPending && incompleteSources === 0 && <p>No source issues reported</p>}
+          <div className="usage-kpi-sub">{sub3}</div>
         </div>
       </div>
-      <div className="usage-charts">
-        <TokenTrend
-          mode={mode}
-          setMode={setMode}
-          trend={data.trend}
-          since={since}
-          until={until}
-          granularity={granularity}
+      <TrendChart
+        data={data}
+        since={since}
+        until={until}
+        granularity={granularity}
+        ui={{
+          mode,
+          setMode,
+          label: channelLabel,
+          spot: spotlight,
+          onSpot: toggleSpotlight,
+          colors: modelColors,
+        }}
+      />
+      <div className="usage-rank-split">
+        <Ranking
+          entity="model"
+          rows={data.ranking}
+          spotlight={spotlight}
+          onSpot={toggleSpotlight}
+          modelColors={modelColors}
         />
-        <div className="usage-rankings">
-          <Ranking
-            entity="model"
-            rows={data.ranking.map((row) => ({
-              ...row,
-              id: row.model,
-              name: modelName(row.model),
-              selected: row.model ? model === row.model : undefined,
-              onSelect: row.model
-                ? () => onModelChange(model === row.model ? "" : row.model!)
-                : undefined,
-            }))}
-          />
-          <Ranking
-            entity="session"
-            rows={data.sessionRanking.map((row) => ({
-              ...row,
-              id: row.workspaceId,
-              name: row.workspaceName || row.workspaceId,
-              disabled: !canOpenSession,
-              onSelect: () => onSessionSelect(row),
-            }))}
-          />
-        </div>
+        <Ranking
+          entity="session"
+          rows={data.sessionRanking}
+          onSpot={toggleSpotlight}
+          onSelect={onSessionSelect}
+          workspaces={workspaces}
+          remainder={remainder}
+        />
       </div>
-      <details className="usage-method">
-        <summary tabIndex={0}>Measurement details and benchmarks</summary>
-        <dl>
-          {tokenParts
-            .filter(([key]) => key !== "cacheWrite" || data.cacheWrite > 0)
-            .map(([key, label]) => (
-              <div key={key}>
-                <dt>{label}</dt>
-                <dd>{count.format(data[key])}</dd>
-              </div>
-            ))}
-        </dl>
-        <p>
-          Weighted cache read share: {count.format(data.cacheRead)} cache-read /{" "}
-          {count.format(prompt)} prompt tokens (uncached input, cache reads and cache writes). The
-          98% benchmark is for reference only.
-        </p>
-        {unit === "inference" && (
-          <p>
-            Inferences with ≥96% cache reads: {share(data.at96, data.eligible)} (
-            {count.format(data.at96)} of {count.format(data.eligible)} eligible). Only inferences
-            with prompt tokens are eligible. The 99% benchmark is for reference only.
-          </p>
-        )}
-        <p>
-          Each amount covers only records priced on that basis. API-equivalent estimates are not
-          account charges.
-        </p>
-      </details>
     </section>
   );
 }

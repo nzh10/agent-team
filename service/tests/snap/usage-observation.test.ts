@@ -42,7 +42,7 @@ it("records only terminal Pi responses, with catalog price and native identities
 });
 
 it("records each native Codex thread's last sample once, only after native ownership proof", async () => {
-  const { usage, journey, result } = await fixture("codex", "tools", (rec) => {
+  const { usage, result } = await fixture("codex", "tools", (rec) => {
     const indices = tokenFrameIndices(rec);
     // Repeat a recorded root update and deliver a recorded child update before its ownership proof.
     rec.entries.splice(indices[0] + 1, 0, rec.entries[indices[0]], rec.entries[indices[4]]);
@@ -58,15 +58,10 @@ it("records each native Codex thread's last sample once, only after native owner
     input: 6989,
     output: 30,
   });
-  expect(journey.find((row) => row.name === "panel.lookup_code")).toMatchObject({
-    kind: "tool",
-    sessionId: root,
-    turnId: parent[0].turnId,
-  });
 });
 
-it("keeps stable Codex usage identity across restore and records compaction only as a journey event", async () => {
-  const { usage, journey, result } = await fixture("codex", "resume", (rec) => {
+it("keeps stable Codex usage identity across restore", async () => {
+  const { usage, result } = await fixture("codex", "resume", (rec) => {
     const indices = tokenFrameIndices(rec);
     // Redeliver the first inference after replay's workspace has rebuilt the session.
     rec.entries.splice(indices[1], 0, rec.entries[indices[0]]);
@@ -81,11 +76,4 @@ it("keeps stable Codex usage identity across restore and records compaction only
   } finally {
     rmSync(baseDir, { recursive: true, force: true });
   }
-  expect(journey.filter((row) => row.kind === "compaction")).toEqual([
-    expect.objectContaining({
-      source: "codex",
-      sessionId: usage[0].sessionId,
-      name: "contextCompaction",
-    }),
-  ]);
 });

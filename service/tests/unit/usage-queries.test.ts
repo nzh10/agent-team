@@ -3,26 +3,16 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, expect, it } from "vitest";
-import type {
-  JourneyEvent,
-  UsageFilters,
-  UsageObservation,
-  UsageOverview,
-  UsageJourney,
-} from "../../../shared/usage";
-import {
-  maintainUsageLedger,
-  recordJourney,
-  recordUsage,
-  withLedger,
-} from "../../src/usage/ledger";
+import type { UsageFilters, UsageObservation, UsageOverview } from "../../../shared/usage";
+import { maintainUsageLedger, recordUsage, withLedger } from "../../src/usage/ledger";
 import { withCompetingWriter, writePricing } from "../usage-fixtures";
-import { journey, overview } from "../../src/usage/queries";
+import { overview } from "../../src/usage/queries";
+import { parseUsageRequest } from "../../src/usage/request";
 import { saveIndex, saveWorkspace } from "../../src/workspace/state";
 
 const DAY = 86_400_000;
 const since = Date.UTC(2026, 3, 10);
-const q: UsageFilters = { since, until: since + 2 * DAY, unit: "inference" };
+const q: UsageFilters = { since, until: since + 2 * DAY };
 const obs: UsageObservation & { channel: string } = {
   id: "response",
   source: "pi",
@@ -37,15 +27,6 @@ const obs: UsageObservation & { channel: string } = {
   cacheWrite: 1,
   output: 10,
   price: { kind: "unpriced", usd: null },
-};
-const event: JourneyEvent = {
-  id: "tool",
-  source: obs.source,
-  sessionId: obs.sessionId,
-  turnId: obs.turnId,
-  timestamp: obs.timestamp,
-  kind: "tool",
-  name: "Read",
 };
 type Bucket = UsageOverview["trend"][number];
 const bucket = (
@@ -63,21 +44,12 @@ const bucket = (
   other: 0,
   ...totals,
 });
-const lastPage = (rows: UsageJourney["rows"], overrides: Partial<UsageJourney> = {}) => ({
-  rows,
-  availableUnits: ["inference"],
-  total: rows.length,
-  page: 1,
-  pageSize: 30,
-  nextCursor: null,
-  ...overrides,
-});
 let dir: string;
 beforeEach(() => {
   dir = testDirectory("yaat-usage-query-");
 });
 
-it("aggregates exactly one unit, disjoint counts, eligible inference shares, and UTC trend buckets", () => {
+it("aggregates inference only, disjoint counts, and UTC trend buckets", () => {
   for (const fact of [
     obs,
     {
@@ -96,7 +68,6 @@ it("aggregates exactly one unit, disjoint counts, eligible inference shares, and
     { ...obs, id: "undated", timestamp: null },
   ] satisfies UsageObservation[])
     recordUsage(dir, fact);
-  recordJourney(dir, { ...event, timestamp: null });
   expect(overview(dir, q)).toEqual({
     count: 2,
     input: 3,
@@ -104,11 +75,9 @@ it("aggregates exactly one unit, disjoint counts, eligible inference shares, and
     cacheWrite: 1,
     output: 20,
     promptBearing: 1,
-    eligible: 1,
-    at96: 1,
     unpriced: 2,
     costs: { reported: null, "channel-estimate": null, "api-equivalent": null },
-    availableUnits: ["inference", "turn", "session"],
+    availableChannels: ["gateway"],
     sessionRanking: [],
     trend: [
       bucket("2026-04-10", [{ model: "example", tokens: 110 }], {
@@ -125,17 +94,23 @@ it("aggregates exactly one unit, disjoint counts, eligible inference shares, and
       { model: null, tokens: 10, calls: 1, cacheRead: 0, prompt: 0 },
     ],
   });
-  expect(overview(dir, { ...q, unit: "turn" })).toMatchObject({
-    count: 1,
-    promptBearing: 1,
-    eligible: 0,
-    at96: 0,
+  expect(() => overview(dir, { ...q, until: q.since })).toThrow(RangeError);
+  expect(() => overview(dir, { ...q, until: q.since + 90 * DAY + 1 })).toThrow(RangeError);
+});
+
+it("availableChannels includes undated inference facts while dated totals exclude them", () => {
+  recordUsage(dir, obs);
+  recordUsage(dir, {
+    ...obs,
+    id: "undated-chan-fact",
+    channel: "undated-chan",
+    timestamp: null,
+    input: 999,
+    output: 999,
   });
-  const availableUnits: UsageJourney["availableUnits"] = ["inference", "turn", "session"];
-  expect(journey(dir, { ...q, unit: "session" })).toEqual(
-    lastPage([{ ...obs, id: "session", unit: "session" }], { availableUnits }),
-  );
-  expect(journey(dir, { ...q, source: "codex" })).toEqual(lastPage([], { availableUnits }));
+  const r = overview(dir, q);
+  expect(r.availableChannels).toEqual(expect.arrayContaining(["gateway", "undated-chan"]));
+  expect(r).toMatchObject({ count: 1, input: 3, cacheRead: 96, output: 10 });
 });
 
 it("returns only the top six models without dropping other models from token and cost totals", () => {
@@ -166,7 +141,7 @@ it("returns only the top six models without dropping other models from token and
   });
 });
 
-it("reconciles each ranked panel session with exact Records under the same filters", () => {
+it("reconciles ranked panel sessions with exact workspace totals, exact channels, and availableChannels", () => {
   const panel = {
     id: "panel",
     name: "Matching archive",
@@ -182,29 +157,18 @@ it("reconciles each ranked panel session with exact Records under the same filte
   const base = { ...obs, source: "codex", model: "example-high" } as const;
   for (const fact of [
     { ...base, workspaceId: "panel" },
-    { ...base, id: "inferred-binding", timestamp: q.until - 1 },
+    { ...base, id: "second", workspaceId: "panel" },
     { ...base, id: "prefix", sessionId: "session-prefix", workspaceId: "panel-other", output: 75 },
-    { ...base, id: "ambiguous-binding", sessionId: "session-ambiguous", output: 500 },
     { ...base, id: "before", workspaceId: "panel", timestamp: since - 1 },
     { ...base, id: "after", workspaceId: "panel", timestamp: q.until },
     { ...base, id: "other-unit", workspaceId: "panel", unit: "turn" },
     { ...base, id: "other-turn", workspaceId: "panel", turnId: "turn-next" },
     { ...base, id: "other-model", workspaceId: "panel", model: "unrelated" },
-    { ...base, id: "other-channel", workspaceId: "panel", channel: "other" },
+    { ...base, id: "other-channel", workspaceId: "panel", channel: "gateway-extra" },
     { ...base, id: "other-source", workspaceId: "panel", source: "pi" },
     { ...base, id: "other-session", workspaceId: "panel", sessionId: "foreign" },
   ] satisfies UsageObservation[])
     recordUsage(dir, fact);
-  for (const workspaceId of ["panel", "panel-other"])
-    recordJourney(dir, { ...event, source: "codex", sessionId: "session-ambiguous", workspaceId });
-  const panelEvent = {
-    ...event,
-    source: "codex",
-    workspaceId: panel.id,
-    turnId: "tool-turn",
-  } as const;
-  recordJourney(dir, panelEvent);
-  recordJourney(dir, { ...panelEvent, id: "no-turn", turnId: undefined });
   const scope = {
     ...q,
     source: base.source,
@@ -215,7 +179,7 @@ it("reconciles each ranked panel session with exact Records under the same filte
     channel: base.channel,
   };
   const result = overview(dir, scope);
-  expect(result.count).toBe(4);
+  expect(result.count).toBe(3);
   expect(result.sessionRanking).toEqual([
     {
       workspaceId: "panel",
@@ -228,73 +192,75 @@ it("reconciles each ranked panel session with exact Records under the same filte
     { workspaceId: "panel-other", tokens: 175, calls: 1, cacheRead: 96, prompt: 100 },
   ]);
   for (const rank of result.sessionRanking) {
-    const rows = journey(dir, { ...scope, workspaceId: rank.workspaceId }).rows;
-    let tokens = 0,
-      cacheRead = 0,
-      prompt = 0;
-    for (const row of rows) {
-      if ("kind" in row) throw new Error("Model filter should exclude events");
-      expect(row.workspaceId).toBe(rank.workspaceId);
-      const rowPrompt = row.input + row.cacheRead + row.cacheWrite;
-      tokens += rowPrompt + row.output;
-      prompt += rowPrompt;
-      cacheRead += row.cacheRead;
-    }
-    expect(rank).toMatchObject({ calls: rows.length, tokens, cacheRead, prompt });
+    const exact = overview(dir, { ...scope, workspaceId: rank.workspaceId });
+    expect(rank).toMatchObject({
+      calls: exact.count,
+      tokens: exact.input + exact.cacheRead + exact.cacheWrite + exact.output,
+      cacheRead: exact.cacheRead,
+      prompt: exact.input + exact.cacheRead + exact.cacheWrite,
+    });
   }
-  expect(journey(dir, { ...scope, workspaceId: "PANEL" }).total).toBe(0);
-  expect(journey(dir, { ...scope, workspace: "unrelated", workspaceId: "panel" }).total).toBe(0);
-  const turn = {
-    ...q,
-    unit: "turn",
-    workspace: "Matching archive",
-    turn: panelEvent.turnId,
-  } as const;
-  expect(journey(dir, turn).rows.filter((row) => "kind" in row)).toEqual([
-    { ...panelEvent, workspaceName: panel.name },
-  ]);
-  expect(journey(dir, { ...turn, model: "example" }).rows).toEqual([]);
-  expect(journey(dir, { ...turn, channel: obs.channel }).rows).toEqual([]);
+  expect(overview(dir, { ...scope, workspaceId: "PANEL" }).count).toBe(0);
+  expect(overview(dir, { ...scope, workspace: "unrelated", workspaceId: "panel" }).count).toBe(0);
+  recordUsage(dir, { ...base, id: "upper-channel", workspaceId: "panel", channel: "GATEWAY" });
+  expect(overview(dir, scope).count).toBe(3);
+  expect(overview(dir, { ...scope, channel: "GATEWAY" }).count).toBe(1);
+  expect(overview(dir, { ...q, channel: "gate" }).count).toBe(0);
+  for (const [channel, n] of [
+    ["alpha", 2],
+    ["beta", 3],
+  ] as const)
+    for (let i = 0; i < n; i++)
+      recordUsage(dir, { ...obs, id: `${channel}-${i}`, channel, timestamp: since - 1 });
+  recordUsage(dir, { ...obs, id: "empty-channel", channel: "", timestamp: since - 1 });
+  recordUsage(dir, { ...obs, id: "long-channel", channel: "c".repeat(257), timestamp: since });
+  recordUsage(dir, { ...obs, id: "ctrl-channel", channel: "bad\u0007chan", timestamp: since });
+  recordUsage(dir, { ...obs, id: "undated-channel", channel: "undatedchan", timestamp: null });
+  recordUsage(dir, { ...obs, id: "turn-channel", channel: "turnchan", unit: "turn" });
+  const channels = ["gateway", "beta", "alpha", "GATEWAY", "gateway-extra", "undatedchan"];
+  expect(overview(dir, scope).availableChannels).toEqual(channels);
+  expect(overview(dir, { ...scope, channel: "alpha" }).availableChannels).toEqual(channels);
+  for (const ch of channels) {
+    const parsed = parseUsageRequest(new URLSearchParams({ channel: ch }));
+    expect(parsed.filters.channel).toBe(ch);
+  }
+  expect(() => overview(dir, { ...scope, channel: "c".repeat(257) })).toThrow(RangeError);
+  expect(() => overview(dir, { ...scope, channel: "bad\u0007chan" })).toThrow(RangeError);
+  expect(() => overview(dir, { ...scope, channel: "" })).toThrow(RangeError);
 });
 
-it("orders the complete identity DESC and pages across an event and observation with the same key", () => {
-  for (let i = 34; i >= 0; i--) recordUsage(dir, { ...obs, id: String(i).padStart(2, "0") });
-  recordJourney(dir, { ...event, id: "06" });
-  const newest = { ...event, id: "00", timestamp: since + 1 };
-  recordJourney(dir, newest);
-  const first = journey(dir, q);
-  expect(first).toMatchObject({ total: 37, pageSize: 30, page: 1 });
-  expect(first.rows).toEqual([
-    newest,
-    ...Array.from({ length: 28 }, (_, i) => ({ ...obs, id: String(34 - i).padStart(2, "0") })),
-    { ...event, id: "06" },
-  ]);
-  expect(first.nextCursor).toEqual(expect.any(String));
-  const second = lastPage(
-    Array.from({ length: 7 }, (_, i) => ({ ...obs, id: `0${6 - i}` })),
-    { total: 37, page: 2 },
-  );
-  expect(journey(dir, q, first.nextCursor!)).toEqual(second);
-  expect(journey(dir, q, undefined, 2)).toEqual(second);
-  expect(journey(dir, q, undefined, 99)).toEqual(second);
-  expect(journey(dir, { ...q, model: "no match" }, undefined, 99)).toEqual(lastPage([]));
-  expect(() => journey(dir, q, "invalid")).toThrow(RangeError);
-  expect(() => journey(dir, q, Buffer.from("{}").toString("base64url"))).toThrow(RangeError);
-  expect(() => overview(dir, { ...q, until: q.since + 90 * DAY + 1 })).toThrow(RangeError);
-  expect(() => journey(dir, { ...q, until: q.since })).toThrow(RangeError);
+it("availableChannels only emits JSON text channels and ignores numeric channels", () => {
+  const numDir = testDirectory("usage-num-chan-");
+  withLedger(numDir, (db) => {
+    db.prepare("INSERT INTO observations(source,session,id,fact) VALUES(?,?,?,?)").run(
+      "pi",
+      "s1",
+      "num-only",
+      JSON.stringify({ ...obs, id: "num-only", channel: 42 }),
+    );
+  });
+  expect(overview(numDir, q).availableChannels).toEqual([]);
+  withLedger(numDir, (db) => {
+    db.prepare("INSERT INTO observations(source,session,id,fact) VALUES(?,?,?,?)").run(
+      "pi",
+      "s1",
+      "str-42",
+      JSON.stringify({ ...obs, id: "str-42", channel: "42" }),
+    );
+  });
+  expect(overview(numDir, q).availableChannels).toEqual(["42"]);
+  expect(overview(numDir, { ...q, channel: "42" }).count).toBe(1);
 });
 
-it("orders tied sources and sessions DESC and never repeats events after an observation cursor", () => {
-  const second = { ...obs, id: "z", sessionId: "a" };
-  const third = { ...obs, id: "z", source: "codex" } as const;
-  for (const row of [second, third, obs]) recordUsage(dir, row);
-  const tied = { ...event, id: obs.id };
-  recordJourney(dir, tied);
-  const cursor = Buffer.from(
-    JSON.stringify([obs.timestamp, obs.source, obs.sessionId, obs.id, 0]),
-  ).toString("base64url");
-  expect(journey(dir, q).rows).toEqual([tied, obs, second, third]);
-  expect(journey(dir, q, cursor).rows).toEqual([second, third]);
+it("exact channel filter requires JSON text and does not count array channels", () => {
+  const arrDir = testDirectory("usage-arr-chan-");
+  withLedger(arrDir, (db) => {
+    const ins = db.prepare("INSERT INTO observations(source,session,id,fact) VALUES(?,?,?,?)");
+    ins.run("pi", "s1", "arr", JSON.stringify({ ...obs, id: "arr", channel: ["x"] }));
+    ins.run("pi", "s1", "str", JSON.stringify({ ...obs, id: "str", channel: '["x"]' }));
+  });
+  expect(overview(arrDir, q).availableChannels).toEqual(['["x"]']);
+  expect(overview(arrDir, { ...q, channel: '["x"]' }).count).toBe(1);
 });
 
 it("reads only committed facts and prices until collector maintenance replays pending facts and receipts", () => {
@@ -311,22 +277,11 @@ it("reads only committed facts and prices until collector maintenance replays pe
       },
     ],
   });
-  withCompetingWriter(dir, () => {
-    recordUsage(dir, { ...obs, workspaceId: "a" });
-    recordJourney(dir, event);
-  });
+  withCompetingWriter(dir, () => recordUsage(dir, { ...obs, workspaceId: "a" }));
   writePricing(dir, {});
   const scope = { ...q, workspace: "a" };
-  expect(journey(dir, scope).rows).toEqual([]);
+  expect(overview(dir, scope).count).toBe(0);
   maintainUsageLedger(dir);
-  expect(journey(dir, scope).rows).toEqual([
-    { ...event, workspaceId: "a" },
-    {
-      ...obs,
-      workspaceId: "a",
-      price: { kind: "channel-estimate", usd: 0.00011, asOf: "2026-04-01" },
-    },
-  ]);
   expect(overview(dir, scope).costs).toEqual({
     reported: null,
     "channel-estimate": 0.00011,
@@ -345,9 +300,7 @@ it("reads only committed facts and prices until collector maintenance replays pe
     costs: { reported: 0, "channel-estimate": null },
   });
   writePricing(dir, {});
-  expect(journey(dir, scope).rows[1]).toMatchObject({
-    price: { kind: "reported", usd: 0, asOf: "2026-04-11" },
-  });
+  expect(overview(dir, scope).costs.reported).toBe(0);
 });
 
 it("migrates v1 JSON facts, supporting dated indexes without changing stored data", () => {
@@ -362,14 +315,10 @@ it("migrates v1 JSON facts, supporting dated indexes without changing stored dat
     old
       .prepare("INSERT INTO observations VALUES(?,?,?,?)")
       .run(obs.source, obs.sessionId, obs.id, JSON.stringify(obs));
-    old
-      .prepare("INSERT INTO journey VALUES(?,?,?,?)")
-      .run(event.source, event.sessionId, event.id, JSON.stringify(event));
   } finally {
     old.close();
   }
-  expect(overview(dir, q)).toMatchObject({ count: 1, at96: 1 });
-  expect(journey(dir, q)).toEqual(lastPage([event, obs]));
+  expect(overview(dir, q)).toMatchObject({ count: 1, cacheRead: 96 });
   expect(withLedger(dir, (db) => db.prepare("PRAGMA user_version").get()?.user_version)).toBe(3);
 });
 
@@ -428,12 +377,12 @@ it("floors epoch ms to UTC hours across midnight and merges effort variants befo
     ),
   ]);
   recordUsage(dir, { ...obs, id: "previous-epoch", timestamp: -1 });
-  expect(
-    overview(dir, { since: -hour, until: 1, unit: q.unit, granularity: "hour" }).trend[0]?.day,
-  ).toBe("1969-12-31T23:00:00Z");
+  expect(overview(dir, { since: -hour, until: 1, granularity: "hour" }).trend[0]?.day).toBe(
+    "1969-12-31T23:00:00Z",
+  );
 });
 
-it("matches literal substrings in model, channel, workspace name and IDs without guessing workspaces", () => {
+it("matches literal substrings in model, session and workspace without guessing workspaces", () => {
   const active = {
     id: "ws-active",
     name: "Café %_ Active",
@@ -453,6 +402,7 @@ it("matches literal substrings in model, channel, workspace name and IDs without
     channel: "EDGE_%West",
     sessionId: "native-SESSION",
     piSessionId: "Parent-ABC",
+    workspaceId: archived.id,
   };
   const next = {
     ...first,
@@ -461,38 +411,24 @@ it("matches literal substrings in model, channel, workspace name and IDs without
     sessionId: "another",
     workspaceId: active.id,
   };
-  const own = { ...first, id: "own", workspaceId: archived.id };
+  const own = { ...first, id: "own" };
   recordUsage(dir, first);
   recordUsage(dir, own);
   recordUsage(dir, next);
-  recordJourney(dir, { ...event, sessionId: first.sessionId });
   const scope = {
     ...q,
     model: "%_mOD",
-    channel: "e_%w",
+    channel: "EDGE_%West",
     session: "ve-sess",
     workspace: "OR %_ WO",
   };
   expect(overview(dir, scope).count).toBe(2);
-  expect(journey(dir, { ...scope, session: "ENT-aBC" }).rows).toEqual([
-    { ...first, workspaceId: archived.id, workspaceName: archived.name },
-    { ...own, workspaceName: archived.name },
-  ]);
-  expect(journey(dir, { ...q, workspace: "CAFÉ %_" }).rows).toEqual([
-    { ...next, workspaceName: active.name },
-  ]);
-  const archivedRows = journey(dir, { ...q, workspace: "WS-OL" });
-  expect(archivedRows.total).toBe(3);
-  expect(archivedRows.rows[0]).toEqual({
-    ...event,
-    sessionId: first.sessionId,
-    workspaceId: archived.id,
-    workspaceName: archived.name,
-  });
+  expect(overview(dir, { ...scope, channel: "e_%w" }).count).toBe(0);
+  expect(overview(dir, { ...scope, channel: "edge_%west" }).count).toBe(0);
+  expect(overview(dir, { ...q, workspace: "CAFÉ %_" }).count).toBe(1);
+  expect(overview(dir, { ...q, workspace: "WS-OL" }).count).toBe(2);
   expect(overview(dir, { ...scope, workspace: "%_no" }).count).toBe(0);
   expect(overview(dir, { ...scope, turn: "TURN" }).count).toBe(0);
   expect(overview(dir, { ...scope, turn: "ur" }).count).toBe(0);
   expect(overview(dir, { ...scope, turn: "turn" }).count).toBe(2);
-  recordUsage(dir, { ...first, workspaceId: active.id });
-  expect(journey(dir, scope).rows).toEqual([first, { ...own, workspaceName: archived.name }]);
 });

@@ -91,10 +91,6 @@ it("keeps Board and Usage fallback shells and their shared controls eager", () =
     ".bp-head",
     ".bp-name",
     ".bp-empty",
-    ".usage-dialog",
-    ".usage-dialog .usage-body",
-    ".usage-notice",
-    ".usage-dialog .usage-actions",
     ".bp-views",
     ".bp-chip",
     ".issue-ref",
@@ -107,7 +103,7 @@ it("keeps Board and Usage fallback shells and their shared controls eager", () =
     expect(board.has(selector), selector).toBe(true);
     expect(eager.has(selector), selector).toBe(false);
   }
-  for (const selector of [".usage-toolbar", ".usage-charts", ".usage-row", ".usage-pages"]) {
+  for (const selector of [".usage-kpis", ".usage-chart", ".usage-rank-split", ".usage-scroll"]) {
     expect(usage.has(selector), selector).toBe(true);
     expect(eager.has(selector), selector).toBe(false);
   }
@@ -117,14 +113,14 @@ it("uses semantic size tokens for Usage text except the responsive KPI figure", 
   const usage = [...componentRules, ...usageRules].filter(({ selectorText }) =>
     selectorText.includes(".usage-"),
   );
-  const hero = ".usage-kpis .usage-card > strong";
+  const hero = ".usage-kpis .usage-kpi-val";
   expect(usage.some(({ selectorText }) => selectorText === hero)).toBe(true);
   const sized = usage.filter(({ style }) => style.getPropertyValue("font-size"));
   expect(sized.length).toBeGreaterThan(1);
   for (const { selectorText, style } of sized) {
     const size = style.getPropertyValue("font-size");
     if (selectorText === hero) {
-      expect(size).toBe("clamp(16px, 3vw, 25px)");
+      expect(size).toBe("clamp(16px, 3vw, 21px)");
       expect(style.getPropertyValue("font-variant-numeric")).toBe("tabular-nums");
     } else expect(size, selectorText).toMatch(/^(?:inherit|var\(--fs-(?:name|text|meta|tag)\))$/);
   }

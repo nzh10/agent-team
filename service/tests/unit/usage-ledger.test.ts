@@ -3,13 +3,12 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { piUsage } from "../../src/session/usage-observation";
 import {
   queryUsage,
-  queryJourney,
   readUsage,
   usageObservation as obs,
   withCompetingWriter,
   writePricing,
 } from "../usage-fixtures";
-import { recordUsage, recordJourney, withLedger } from "../../src/usage/ledger";
+import { recordUsage, withLedger } from "../../src/usage/ledger";
 import { syncSources } from "../../src/usage/sync";
 import type { UsageObservation } from "../../../shared/usage";
 
@@ -28,23 +27,13 @@ const rate = {
 const estimate = (usd: number, asOf: string) => ({ kind: "channel-estimate", usd, asOf });
 
 describe("durable usage", () => {
-  it("preserves live-only observations and events across a competing writer and reopen", () => {
+  it("preserves live-only observations across a competing writer and reopen", () => {
     withLedger(dir, () => {});
     const fact = { ...obs, source: "codex" as const };
-    const event = {
-      id: "item",
-      source: "codex" as const,
-      sessionId: fact.sessionId,
-      timestamp: null,
-      kind: "tool" as const,
-      name: "command",
-    };
     withCompetingWriter(dir, () => {
       recordUsage(dir, fact);
-      recordJourney(dir, event);
     });
     expect(queryUsage(dir)).toEqual([fact]);
-    expect(queryJourney(dir)).toEqual([event]);
     expect(queryUsage(dir)).toEqual([fact]);
   });
   it("does not count an aborted Pi placeholder as a native inference", () => {

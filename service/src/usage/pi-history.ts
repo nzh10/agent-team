@@ -72,27 +72,6 @@ export function importPiFile(
         else if (row.type === "message" && row.message && typeof row.message === "object") {
           const fact = piUsage(sessionId, row.message as Record<string, unknown>, row.id);
           if (fact) insertObservation(db, fact, prices);
-        } else if (row.type === "compaction") {
-          const t =
-            typeof row.timestamp === "number"
-              ? row.timestamp
-              : typeof row.timestamp === "string"
-                ? Date.parse(row.timestamp)
-                : NaN;
-          const event = {
-            id: row.id,
-            source: "pi",
-            sessionId,
-            kind: "compaction",
-            name: "Context compaction",
-            timestamp: Number.isFinite(new Date(t).getTime()) ? t : null,
-          };
-          db.prepare("INSERT OR IGNORE INTO journey VALUES(?,?,?,?)").run(
-            "pi",
-            sessionId,
-            row.id,
-            JSON.stringify(event),
-          );
         }
 
         consumed = offset + lf + 1;

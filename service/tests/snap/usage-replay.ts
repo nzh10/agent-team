@@ -1,4 +1,4 @@
-import type { JourneyEvent, UsageObservation } from "../../../shared/usage";
+import type { UsageObservation } from "../../../shared/usage";
 import { loadFixture, readRecording, recordingPath, replay, type Backend } from "./harness";
 
 export async function replayWithUsage(
@@ -10,7 +10,6 @@ export async function replayWithUsage(
   const rec = readRecording(recordingPath(backend, name));
   modify?.(rec);
   const usage: UsageObservation[] = [];
-  const journey: JourneyEvent[] = [];
   const result = await replay(
     backend,
     rec,
@@ -18,9 +17,8 @@ export async function replayWithUsage(
     undefined,
     {
       recordUsage: (row) => usage.push(row),
-      recordJourney: (row) => journey.push(row),
     },
     dataDir,
   );
-  return { rec, result, usage, journey };
+  return { rec, result, usage };
 }

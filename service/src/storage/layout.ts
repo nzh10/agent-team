@@ -3,16 +3,49 @@ import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { FileHandle } from "node:fs/promises";
 
-const acpProfileDir = (piAgentDir: string) => path.resolve(piAgentDir, "antigravity-acp-provider");
+export class InvalidRegularFile extends Error {}
+
+export function rejectRawDotSegments(rawPath: string): void {
+  const separator = process.platform === "win32" ? /[\\/]+/ : "/";
+  if (rawPath.split(separator).some((part) => part === "." || part === ".."))
+    throw new InvalidRegularFile(`Invalid path component in: ${rawPath}`);
+}
+
+export const ACP_PROFILE_DIR = "antigravity-acp-provider";
+export const ACP_GEMINI_DIR = "gemini";
+
+/** Transcript path relative to the ACP `gemini` dir (the pinned ACP root). */
+export function acpTranscriptRelativeParts(sessionId: string): readonly string[] {
+  return ["antigravity-acp", "brain", sessionId, ".system_generated", "logs", "transcript.jsonl"];
+}
+
+export function acpFullTranscriptRelativeParts(sessionId: string): readonly string[] {
+  return [
+    "antigravity-acp",
+    "brain",
+    sessionId,
+    ".system_generated",
+    "logs",
+    "transcript_full.jsonl",
+  ];
+}
+
+const acpProfileDir = (piAgentDir: string) => path.resolve(piAgentDir, ACP_PROFILE_DIR);
 
 export function acpProfileLayout(piAgentDir: string) {
+  rejectRawDotSegments(piAgentDir);
   const profile = acpProfileDir(piAgentDir);
-  const runtime = path.join(profile, "gemini", "antigravity-acp");
+  const gemini = path.join(profile, ACP_GEMINI_DIR);
+  const runtime = path.join(gemini, "antigravity-acp");
   return {
+    acpProfileDir: profile,
+    acpGeminiDir: gemini,
     acpSessionRegistry: path.join(profile, "sessions.json"),
     acpConversationsDir: path.join(runtime, "conversations"),
     acpTranscriptFile: (sessionId: string) =>
-      path.join(runtime, "brain", sessionId, ".system_generated", "logs", "transcript.jsonl"),
+      path.join(gemini, ...acpTranscriptRelativeParts(sessionId)),
+    acpFullTranscriptFile: (sessionId: string) =>
+      path.join(gemini, ...acpFullTranscriptRelativeParts(sessionId)),
   };
 }
 
@@ -21,11 +54,14 @@ export const PRIVATE_DIR_MODE = 0o700;
 export const PROJECT_INSTRUCTIONS_FILE = "AGENTS.md";
 
 export function resolveInstanceDir(explicit?: string, cwd = process.cwd()): string {
+  if (explicit) rejectRawDotSegments(explicit);
+  rejectRawDotSegments(cwd);
   return path.resolve(cwd, explicit || ".yaat");
 }
 
 /** An explicit instance directory is already the root; never append another .yaat. */
 export function yaatLayout(instanceDir: string) {
+  rejectRawDotSegments(instanceDir);
   const root = path.resolve(instanceDir);
   const projectsDir = path.join(root, "projects");
   const stateDir = path.join(root, "state");
@@ -36,7 +72,14 @@ export function yaatLayout(instanceDir: string) {
   const logsDir = path.join(root, "logs");
   const piSessionsDir = path.join(logsDir, "pi-sessions");
   const piHomeDir = path.join(stateDir, "pi-home");
-  const { acpSessionRegistry, acpConversationsDir } = acpProfileLayout(piHomeDir);
+  const {
+    acpProfileDir,
+    acpGeminiDir,
+    acpSessionRegistry,
+    acpConversationsDir,
+    acpTranscriptFile,
+    acpFullTranscriptFile,
+  } = acpProfileLayout(piHomeDir);
   const workspaceLogsDir = path.join(logsDir, "workspaces");
   const runDir = path.join(root, "run");
   const releasesDir = path.join(root, "releases");
@@ -59,8 +102,12 @@ export function yaatLayout(instanceDir: string) {
     subscriptionsFile: path.join(pushDir, "subscriptions.json"),
     uploadsDir: path.join(stateDir, "uploads"),
     piHomeDir,
+    acpProfileDir,
+    acpGeminiDir,
     acpSessionRegistry,
     acpConversationsDir,
+    acpTranscriptFile,
+    acpFullTranscriptFile,
     cacheDir,
     historyFile: path.join(cacheDir, "history.db"),
     historyIndexFile: path.join(cacheDir, "history-index.db"),

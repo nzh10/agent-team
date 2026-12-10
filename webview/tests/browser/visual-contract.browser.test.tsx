@@ -1122,7 +1122,7 @@ function checkRail(header: HTMLElement, short: boolean) {
   const branch = get(".ws-info-branch", header);
   const buttons = [...rail.querySelectorAll(".rail-btn")];
   expect(buttons).toHaveLength(5);
-  expect(buttons[4]).toHaveAccessibleName("Session stats");
+  expect(buttons[4]).toHaveAccessibleName("Session context");
   let right = box(branch).right;
   for (const button of buttons) {
     const mark = box(button);

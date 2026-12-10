@@ -5,10 +5,9 @@
   "cacheWrite": 4,
   "output": 6,
   "promptBearing": 2,
-  "eligible": 2,
-  "at96": 1,
   "unpriced": 1,
   "costs": { "reported": null, "api-equivalent": 0.125, "channel-estimate": null },
+  "availableChannels": ["openai-codex", "antigravity-acp"],
   "trend": [
     {
       "day": "2026-06-01",
@@ -43,6 +42,7 @@
       "calls": 1,
       "cacheRead": 96,
       "prompt": 100
-    }
+    },
+    { "workspaceId": "ws-deleted", "tokens": 6, "calls": 1, "cacheRead": 0, "prompt": 4 }
   ]
 }

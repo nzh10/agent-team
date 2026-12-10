@@ -39,7 +39,7 @@ function Host({ kind, loader }: { kind: "board" | "usage"; loader: () => Promise
 
 it.each([
   ["board", "Demo objectives"],
-  ["usage", "Usage dashboard"],
+  ["usage", "Usage"],
 ] as const)(
   "cancels a cold %s chunk without losing focus or accepting a late result",
   async (kind, label) => {

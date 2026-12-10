@@ -8,9 +8,14 @@ import type * as http from "http";
 import * as path from "path";
 import { pipeline } from "stream";
 import * as zlib from "zlib";
+import {
+  ContextNotFoundError,
+  parseContextItemRequest,
+  parseContextRequest,
+} from "../usage/context-request";
+import { sessionContextItemView, sessionContextView } from "../usage/context-service";
 import { parseUsageRequest, type UsageRequest } from "../usage/request";
-import { sessionStatsView, usageView } from "../usage/service";
-import { statsRequest } from "../usage/session-stats";
+import { usageView } from "../usage/service";
 import { PushStore, SubscriptionLimit } from "../push/store";
 import { InvalidSubscription } from "../push/transport";
 import type { Auth } from "./auth";
@@ -85,6 +90,8 @@ export class HttpHandler {
     private diagnostics?: () => RuntimeReport,
     private telemetry?: TelemetryStore,
     private push = new PushStore(baseDir),
+    private contextWindowsOf: (workspaceId: string) => Record<string, number> | undefined = () =>
+      undefined,
   ) {}
 
   handle(req: http.IncomingMessage, res: http.ServerResponse): void {
@@ -144,16 +151,10 @@ export class HttpHandler {
         return json(res, 200, this.telemetry.summary(days));
       }
 
-      if (
-        req.method === "GET" &&
-        (pathname === "/api/usage/overview" || pathname === "/api/usage/journey")
-      ) {
+      if (req.method === "GET" && pathname === "/api/usage/overview") {
         let request: UsageRequest;
         try {
-          request = parseUsageRequest(
-            pathname === "/api/usage/overview" ? "overview" : "journey",
-            url.searchParams,
-          );
+          request = parseUsageRequest(url.searchParams);
         } catch {
           return json(res, 400, { error: "Invalid usage filters" });
         }
@@ -166,18 +167,48 @@ export class HttpHandler {
         );
       }
 
-      const stats = /^\/api\/workspaces\/([^/]+)\/stats$/.exec(pathname);
-      if (req.method === "GET" && stats) {
-        if (this.cwdOf(stats[1]) === undefined)
+      const contextRoute = /^\/api\/workspaces\/([^/]+)\/context(?:\/(item))?$/.exec(pathname);
+      if (req.method === "GET" && contextRoute) {
+        const workspaceId = contextRoute[1];
+        if (this.cwdOf(workspaceId) === undefined)
           return json(res, 404, { error: "No such workspace" });
+        if (contextRoute[2] === "item") {
+          try {
+            const query = parseContextItemRequest(workspaceId, url.searchParams);
+            return void sessionContextItemView(this.baseDir, query).then(
+              (body) => (body ? json(res, 200, body) : json(res, 404, { error: "No such item" })),
+              (error: unknown) =>
+                error instanceof RangeError
+                  ? error.message === "Step out of range"
+                    ? json(res, 400, { error: "Step out of range", code: "step_out_of_range" })
+                    : json(res, 400, { error: "Invalid context item query" })
+                  : error instanceof ContextNotFoundError
+                    ? json(res, 404, { error: error.message })
+                    : json(res, 503, { error: "Session context unavailable" }),
+            );
+          } catch {
+            return json(res, 400, { error: "Invalid context item query" });
+          }
+        }
         try {
-          const request = statsRequest(stats[1], url.searchParams);
-          return void sessionStatsView(this.baseDir, request).then(
-            (page) => json(res, 200, page),
-            () => json(res, 503, { error: "Session stats unavailable" }),
+          const query = parseContextRequest(workspaceId, url.searchParams);
+          return void sessionContextView(
+            this.baseDir,
+            query,
+            this.contextWindowsOf(workspaceId),
+          ).then(
+            (view) => json(res, 200, view),
+            (error: unknown) =>
+              error instanceof RangeError
+                ? error.message === "Step out of range"
+                  ? json(res, 400, { error: "Step out of range", code: "step_out_of_range" })
+                  : json(res, 400, { error: "Invalid context query" })
+                : error instanceof ContextNotFoundError
+                  ? json(res, 404, { error: error.message })
+                  : json(res, 503, { error: "Session context unavailable" }),
           );
         } catch {
-          return json(res, 400, { error: "Invalid stats page" });
+          return json(res, 400, { error: "Invalid context query" });
         }
       }
 
