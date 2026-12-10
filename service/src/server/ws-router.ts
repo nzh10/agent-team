@@ -693,8 +693,58 @@ export class WsMessageRouter {
           ? msg.targetAgentIds.filter((v): v is string => typeof v === "string")
           : undefined;
         const retryTargetsOnly = msg.retryTargetsOnly === true;
-        const run = () =>
-          hub
+        let quote: MessageQuote | undefined;
+        if (msg.quote !== undefined) {
+          const raw = msg.quote;
+          if (
+            !raw ||
+            typeof raw !== "object" ||
+            !("messageId" in raw) ||
+            typeof raw.messageId !== "string" ||
+            !("content" in raw) ||
+            typeof raw.content !== "string"
+          ) {
+            return asideResult({ ok: false, error: "Invalid aside quote" });
+          }
+          const q = raw as Partial<MessageQuote>;
+          quote = {
+            ...q,
+            messageId: raw.messageId,
+            agentId: typeof q.agentId === "string" ? q.agentId : null,
+            content: raw.content,
+          };
+        }
+        const run = () => {
+          // aside_result marks admission (persisted and broadcast into the
+          // aside transcript); any later failure during cold backend startup
+          // or dispatchPrompt is a delivery error, not a draft rejection.
+          let resultSent = false;
+          let settleAdmission!: () => void;
+          const admitted = new Promise<void>((resolve) => {
+            settleAdmission = resolve;
+          });
+          const sendResult = (res: {
+            aside: { id: string; agents: Map<string, { info: { name: string } }> };
+            failedAgentIds?: string[];
+            failedTargets?: Array<{ agentId: string; error: string }>;
+          }) => {
+            if (resultSent) return;
+            resultSent = true;
+            settleAdmission();
+            if (res.failedTargets?.length) {
+              const failedNames = res.failedTargets
+                .map((t) => res.aside.agents.get(t.agentId)?.info.name ?? t.agentId)
+                .join(", ");
+              return asideResult({
+                ok: false,
+                asideId: res.aside.id,
+                failedAgentIds: res.failedAgentIds,
+                error: `Failed to deliver to ${failedNames}: ${res.failedTargets[0].error}`,
+              });
+            }
+            return asideResult({ ok: true, asideId: res.aside.id });
+          };
+          const work = hub
             .sendAside({
               parentWorkspaceId,
               anchorMessageId,
@@ -702,22 +752,18 @@ export class WsMessageRouter {
               advisors,
               targetAgentIds,
               ...(retryTargetsOnly ? { retryTargetsOnly: true } : undefined),
+              ...(quote ? { quote } : undefined),
+              onAdmitted: sendResult,
             })
-            .then((res) => {
-              if (res.failedTargets?.length) {
-                const failedNames = res.failedTargets
-                  .map((t) => res.aside.agents.get(t.agentId)?.info.name ?? t.agentId)
-                  .join(", ");
-                return asideResult({
-                  ok: false,
-                  asideId: res.aside.id,
-                  failedAgentIds: res.failedAgentIds,
-                  error: `Failed to deliver to ${failedNames}: ${res.failedTargets[0].error}`,
-                });
-              }
-              return asideResult({ ok: true, asideId: res.aside.id });
-            })
-            .catch((e: unknown) => asideResult({ ok: false, error: errorMessage(e) }));
+            .then(sendResult)
+            .catch((e: unknown) => {
+              settleAdmission();
+              if (resultSent) this.deps.wsHub.sendError(ws, errorMessage(e));
+              else asideResult({ ok: false, error: errorMessage(e) });
+            });
+          void this.deps.track(work);
+          return admitted;
+        };
         const key = `aside:${parentWorkspaceId}:${anchorMessageId}`;
         const prev = this.sendOrder.get(key);
         const next = prev ? prev.then(run) : run();
@@ -725,7 +771,7 @@ export class WsMessageRouter {
         void next.finally(() => {
           if (this.sendOrder.get(key) === next) this.sendOrder.delete(key);
         });
-        return void this.deps.track(next);
+        return;
       }
 
       case "aside_invite": {

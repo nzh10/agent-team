@@ -12,6 +12,7 @@ import type { RawViewRequest } from "../ui/planSource";
 import { useConnectionStatus, useServerClient, useServerSelector } from "../state/serverContext";
 import { AgentAvatar } from "../workspace/avatar";
 import { AsideTurnRow, isAdvisorStreaming } from "./AsideTurnRow";
+import type { AsideJumpTarget } from "./MessageActions";
 import { TranscriptChoiceScope, useTranscriptChoice } from "./transcriptChoices";
 import { ChatFoldBody, useChatFold } from "./useChatFold";
 
@@ -97,6 +98,9 @@ export interface AsideCardProps {
   onQuoteSingle: (aside: Workspace, msg: Message) => void;
   onQuoteBundle: (aside: Workspace, sources: AsideQuoteSource[]) => void;
   onPromoteRequest: (aside: Workspace, advisor: AgentInfo) => void;
+  onJumpToMessage?: (messageId: string) => void;
+  onJumpToAside?: (target: AsideJumpTarget) => void;
+  onJumpToWorkspaceMessage?: (workspaceId: string, messageId: string) => void;
   onOpenRaw?: (request: RawViewRequest) => void;
   onLoadDetails?: (asideId: string, messageId: string) => void;
   onCancelSubagent?: (asideId: string, agentId: string, taskId: string) => void;
@@ -121,6 +125,9 @@ function AsideCardBody({
   onQuoteSingle,
   onQuoteBundle,
   onPromoteRequest,
+  onJumpToMessage,
+  onJumpToAside,
+  onJumpToWorkspaceMessage,
   onOpenRaw,
   onLoadDetails,
   onCancelSubagent,
@@ -132,6 +139,9 @@ function AsideCardBody({
   const user = useServerSelector((s) => s.user);
   const parentMessagesEpoch = useServerSelector(
     (s) => s.workspaces.find((w) => w.id === aside.aside?.parentWorkspaceId)?.messagesEpoch,
+  );
+  const parentAgents = useServerSelector(
+    (s) => s.workspaces.find((w) => w.id === aside.aside?.parentWorkspaceId)?.agents,
   );
   const [foldOpen, setFoldOpen] = useTranscriptChoice<boolean>("foldOpen", false);
   const [collapsed, setCollapsed] = useTranscriptChoice<boolean>(
@@ -295,12 +305,16 @@ function AsideCardBody({
       key={item.id}
       item={item}
       aside={aside}
+      parentAgents={parentAgents}
       user={user}
       openMenuKey={openMenuKey}
       onToggleMenu={handleToggleMenu}
       onCloseMenu={handleCloseMenu}
       onQuoteSingle={onQuoteSingle}
       onPromoteRequest={onPromoteRequest}
+      onJumpToMessage={onJumpToMessage}
+      onJumpToAside={onJumpToAside}
+      onJumpToWorkspaceMessage={onJumpToWorkspaceMessage}
       onOpenRaw={onOpenRaw}
       onLoadDetails={onLoadDetails}
       onCancelSubagent={onCancelSubagent}

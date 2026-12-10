@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import {
   ASIDE_GUEST_LIMIT,
-  isAsideGuestModel,
-  isAsideGuestPoolExhausted,
+  asidePrimaryModelId,
+  countAsideOtherAdvisors,
+  isAsideModelCapped,
+  isForkableAnchorReply,
   resolveAsidePersona,
   type AgentInfo,
   type AgentPreset,
@@ -276,16 +278,13 @@ export function AsideModelList({
     };
   }, [allRowsCount]);
 
-  const { usedNames, usedGuestCount } = useMemo(() => {
+  const { usedNames, currentModels } = useMemo(() => {
     const set = new Set<string>();
-    let guests = 0;
-    // Server rule: a guest is a model that is neither a parent agent's model
-    // nor a bound preset's model (names alone never make a model a guest).
-    const isGuest = (model: string) => isAsideGuestModel(model, parentWorkspace.agents, presets);
+    const modelsList: string[] = [];
     if (scope.kind === "draft") {
       for (const p of scope.picks) {
         set.add(p.name.trim().toLowerCase());
-        if (isGuest(p.model)) guests += 1;
+        modelsList.push(p.model);
       }
     } else if (activeAside) {
       const joinedModels = new Set(activeAside.agents.map((a) => a.model));
@@ -293,25 +292,22 @@ export function AsideModelList({
         set.add(a.name.trim().toLowerCase());
         const presetName = activeAside.aside?.advisors[a.id]?.presetName;
         if (presetName) set.add(presetName.trim().toLowerCase());
-        if (isGuest(a.model)) guests += 1;
+        modelsList.push(a.model);
       }
-      // Staged picks claim their persona/guest slot; models already joined
+      // Staged picks claim their advisor slot; models already joined
       // are counted via activeAside.agents, never twice.
       for (const p of stagedLivePicks) {
         if (joinedModels.has(p.model)) continue;
         set.add(p.name.trim().toLowerCase());
-        if (isGuest(p.model)) guests += 1;
+        modelsList.push(p.model);
       }
     }
-    return { usedNames: set, usedGuestCount: guests };
-  }, [scope, activeAside, parentWorkspace.agents, presets, stagedLivePicks]);
+    return { usedNames: set, currentModels: modelsList };
+  }, [scope, activeAside, stagedLivePicks]);
 
-  const guestsExhausted = isAsideGuestPoolExhausted({
-    parentAgents: parentWorkspace.agents,
-    presets,
-    usedNames,
-    usedGuestCount,
-  });
+  const primaryModelId = asidePrimaryModelId(parentWorkspace.agents, anchorAgentId);
+  const { otherCount, hasPrimary } = countAsideOtherAdvisors(currentModels, primaryModelId);
+  const advisorLimitReached = otherCount >= ASIDE_GUEST_LIMIT;
 
   // Persona + default effort resolution shared by draft picks and invites.
   const buildPick = (entry: ModelRowEntry): DraftAsidePick | undefined => {
@@ -322,7 +318,7 @@ export function AsideModelList({
       presets,
       usedNames,
       priorHint: entry.priorHint,
-      usedGuestCount,
+      currentModels,
     });
     if (resolution.kind === "exhausted") return undefined;
     const levels = selectableLevels(entry.model.effortLevels) ? entry.model.effortLevels : [];
@@ -435,17 +431,44 @@ export function AsideModelList({
         ? activeAside.agents.find((a) => a.model === model.id)
         : undefined;
     const isSelected = Boolean(activePick || joinedAgent);
-    const isKnownRole = Boolean(parentAgent || mappedPreset);
-    const isGuestCapped = !isSelected && !isKnownRole && guestsExhausted;
-    const isDisabled = Boolean(joinedAgent) || inviting || isGuestCapped;
+    const isAdvisorCapped =
+      !isSelected && isAsideModelCapped({ modelId: model.id, currentModels, primaryModelId });
+    const isDisabled = Boolean(joinedAgent) || inviting || isAdvisorCapped;
+    const anchorIdx = resolvedAnchorMessage
+      ? parentWorkspace.messages.findIndex((m) => m.id === resolvedAnchorMessage.id)
+      : -1;
+    const clearedAfterAnchor =
+      anchorIdx >= 0 &&
+      Boolean(anchorAgentId) &&
+      parentWorkspace.messages
+        .slice(anchorIdx + 1)
+        .some(
+          (m) =>
+            m.kind === "system" &&
+            m.agentId === anchorAgentId &&
+            m.content.endsWith("context cleared"),
+        );
+    const authorBusy = Boolean(
+      entry.parentAgent &&
+      (entry.parentAgent.busy ||
+        (entry.parentAgent.state !== undefined && entry.parentAgent.state !== "idle") ||
+        entry.parentAgent.retryPending ||
+        parentWorkspace.messages.some(
+          (m) =>
+            (m.agentId === entry.parentAgent!.id && m.status === "streaming") ||
+            (m.queuedFor === entry.parentAgent!.id &&
+              (m.status === "queued" || m.status === "starting" || m.status === "dispatching")),
+        )),
+    );
     const canFork = Boolean(
+      !parentWorkspace.archivedAt &&
       anchorAgentId &&
       entry.parentAgent?.id === anchorAgentId &&
-      entry.parentAgent.forkableSessionId &&
-      resolvedAnchorMessage?.kind === "agent" &&
-      resolvedAnchorMessage.status === "done" &&
-      resolvedAnchorMessage.forkableSessionId === entry.parentAgent.forkableSessionId &&
-      (!resolvedAnchorMessage.model || resolvedAnchorMessage.model === entry.parentAgent.model),
+      entry.parentAgent.backend === "pi" &&
+      !authorBusy &&
+      !clearedAfterAnchor &&
+      resolvedAnchorMessage &&
+      isForkableAnchorReply(resolvedAnchorMessage),
     );
     const isFork = activePick?.contextMode === "fork";
     // A fork picked while it was available must stay visible (never silently
@@ -480,12 +503,12 @@ export function AsideModelList({
     return (
       <div
         key={model.id}
-        className={`aside-model-row${isSelected ? " selected" : ""}${joinedAgent ? " joined" : ""}${isGuestCapped ? " guest-capped" : ""}`}
+        className={`aside-model-row${isSelected ? " selected" : ""}${joinedAgent ? " joined" : ""}${isAdvisorCapped ? " advisor-capped" : ""}`}
       >
         <div className="aside-model-row-top">
           <div
             className="aside-model-main"
-            title={isGuestCapped ? `Guest limit reached (${ASIDE_GUEST_LIMIT} max)` : undefined}
+            title={isAdvisorCapped ? `Guest limit reached (${ASIDE_GUEST_LIMIT} max)` : undefined}
             onClick={() => {
               if (!isDisabled) handleRowClick(entry);
             }}
@@ -635,9 +658,13 @@ export function AsideModelList({
         </div>
         {showFade && <div className="aside-model-fade" aria-hidden="true" />}
       </div>
-      {guestsExhausted && otherRows.some((e) => !e.parentAgent && !e.mappedPreset) && (
+      {advisorLimitReached && (
         <div className="aside-model-limit" role="status">
-          <span>{ASIDE_GUEST_LIMIT} guests in this aside — start a dedicated session?</span>
+          <span>
+            {hasPrimary
+              ? `${currentModels.length} advisors in this aside — start a dedicated session?`
+              : `${ASIDE_GUEST_LIMIT} guests in this aside — start a dedicated session?`}
+          </span>
           {onCreateSession && (
             <button
               type="button"

@@ -625,6 +625,7 @@ export class ServerClient {
     advisors?: AsideAdvisorSpec[];
     targetAgentIds?: string[];
     retryTargetsOnly?: boolean;
+    quote?: MessageQuote;
   }): Promise<AsideResult> => {
     if (this.transport.isProbing()) await this.transport.waitForProbe();
     return this.requestAside({
@@ -635,6 +636,7 @@ export class ServerClient {
       ...(params.advisors?.length ? { advisors: params.advisors } : {}),
       ...(params.targetAgentIds?.length ? { targetAgentIds: params.targetAgentIds } : {}),
       ...(params.retryTargetsOnly ? { retryTargetsOnly: true } : {}),
+      ...(params.quote ? { quote: params.quote } : {}),
     });
   };
 

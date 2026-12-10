@@ -634,9 +634,9 @@ describe("composer draft isolation", () => {
     );
     expect(store.getSnapshot().quotedMsg).toBeNull();
 
-    // Single-message aside quote unifies into sources:[one] with preview-only contextMode.
-    store.enterAsideScope("workspace", "aside-1", "adv-1");
-    store.handleAsideSingleQuote({
+    // Single-message aside quote follows active aside scope when scoped, and unifies into
+    // sources:[one] with preview-only contextMode when called from main composer.
+    const singleQuoteOpts = {
       parentWorkspaceId: "workspace",
       asideId: "aside-1",
       anchorMessageId: "anchor-1",
@@ -644,16 +644,28 @@ describe("composer draft isolation", () => {
       agentName: "Perseus",
       agentAvatar: "avatars/Perseus.jpg",
       agentColor: "#C0C0C0",
-      contextMode: "fork",
+      contextMode: "fork" as const,
       msg: {
         id: "m1",
-        kind: "agent",
+        kind: "agent" as const,
         agentId: "adv-1",
         content: "Forked take",
         timestamp: 10,
-        status: "done",
+        status: "done" as const,
       },
+    };
+    store.enterAsideScope("workspace", "aside-1", "adv-1");
+    store.handleAsideSingleQuote(singleQuoteOpts);
+    expect(store.getSnapshot().asideScope).toMatchObject({ kind: "live", asideId: "aside-1" });
+    expect(store.getSnapshot().quotedMsg).toMatchObject({
+      id: "m1",
+      asideId: "aside-1",
+      content: "Forked take",
     });
+    expect(store.getSnapshot().quotedMsg?.sources).toBeUndefined();
+
+    store.exitAsideScope();
+    store.handleAsideSingleQuote(singleQuoteOpts);
     expect(store.getSnapshot().asideScope).toBeNull();
     expect(store.getSnapshot().quotedMsg?.sources).toEqual([
       {

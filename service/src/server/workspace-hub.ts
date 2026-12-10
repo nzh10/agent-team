@@ -718,7 +718,6 @@ export class WorkspaceHub {
           workspaceId: wsId,
           agentId,
           streamAt,
-          forkableSessionId: null,
         });
         const ws = this.deps.registry.root(wsId);
         if (ws) this.deps.projects().showAwaiting(ws);
@@ -727,22 +726,13 @@ export class WorkspaceHub {
           if (aside) this.touchAsideParent(aside);
         }
       },
-      onAgentIdle: (wsId, agentId, forkableSessionId) => {
-        const ws = this.deps.registry.any(wsId);
-        // The idle frame itself carries forkability so a connected browser
-        // matches a fresh snapshot even if no agent_updated ever follows.
-        const idleForkable =
-          forkableSessionId !== undefined
-            ? forkableSessionId
-            : ws?.agents.get(agentId)
-              ? (ws.agentInfo(ws.agents.get(agentId)!).forkableSessionId ?? null)
-              : null;
+      onAgentIdle: (wsId, agentId) => {
         this.deps.wsHub.broadcastUI({
           type: "agent_idle",
           workspaceId: wsId,
           agentId,
-          forkableSessionId: idleForkable,
         });
+        const ws = this.deps.registry.any(wsId);
         if (!ws) return;
         if (!ws.aside) {
           // A finished turn is the moment a PR is likely to have appeared or

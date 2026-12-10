@@ -150,6 +150,65 @@ export interface AsideParentAgent {
   model: string;
   avatar: string;
   color: string;
+  isDefault?: boolean;
+}
+
+/**
+ * Identify the single optional primary/lead model for a parent workspace
+ * (0 or 1 seat in an aside, outside the 3-advisor non-primary cap).
+ */
+export function asidePrimaryModelId(
+  parentAgents?: readonly AsideParentAgent[],
+  preferredParentAgentId?: string,
+): string | undefined {
+  if (!parentAgents?.length) return undefined;
+  const primary =
+    (preferredParentAgentId
+      ? parentAgents.find((a) => a.id === preferredParentAgentId)
+      : undefined) ??
+    parentAgents.find((a) => a.isDefault) ??
+    parentAgents[0];
+  return primary?.model?.trim() || undefined;
+}
+
+/**
+ * Count how many seated/picked models occupy non-primary advisor slots (max 3).
+ * At most one advisor on `primaryModelId` fills the optional 0/1 primary/lead
+ * seat; every other advisor shares the 3-seat cap so unmapped guests never
+ * exceed the 3 prepared guest avatars.
+ */
+export function countAsideOtherAdvisors(
+  models: readonly string[],
+  primaryModelId?: string,
+): { otherCount: number; hasPrimary: boolean } {
+  let hasPrimary = false;
+  let otherCount = 0;
+  for (const raw of models) {
+    const model = raw.trim();
+    if (!model) continue;
+    if (primaryModelId && !hasPrimary && model === primaryModelId) {
+      hasPrimary = true;
+    } else {
+      otherCount += 1;
+    }
+  }
+  return { otherCount, hasPrimary };
+}
+
+export function isAsideModelCapped(opts: {
+  modelId: string;
+  currentModels: readonly string[];
+  primaryModelId?: string;
+}): boolean {
+  const model = opts.modelId.trim();
+  const { otherCount, hasPrimary } = countAsideOtherAdvisors(
+    opts.currentModels,
+    opts.primaryModelId,
+  );
+  if (opts.primaryModelId && !hasPrimary && model === opts.primaryModelId) {
+    return false;
+  }
+  return otherCount >= ASIDE_GUEST_LIMIT;
 }
 
 export interface ResolvedAsidePersona {
@@ -181,7 +240,6 @@ function guestPoolState(opts: {
   parentAgents?: readonly Pick<AsideParentAgent, "name">[];
   presets: readonly Pick<AsidePersonaPreset, "name">[];
   taken: ReadonlySet<string>;
-  usedGuestCount?: number;
 }) {
   const reservedNames = new Set<string>();
   for (const a of opts.parentAgents ?? []) {
@@ -193,62 +251,20 @@ function guestPoolState(opts: {
     if (k) reservedNames.add(k);
   }
   const pool = ASIDE_GUEST_POOL.filter((g) => !reservedNames.has(g.name.toLowerCase()));
-  const takenGuests = pool.filter((g) => opts.taken.has(g.name.toLowerCase())).length;
-  const activeGuests =
-    opts.usedGuestCount !== undefined ? Math.max(opts.usedGuestCount, takenGuests) : takenGuests;
   const available = pool.filter((g) => !opts.taken.has(g.name.toLowerCase()));
-  return {
-    pool,
-    available,
-    exhausted: activeGuests >= ASIDE_GUEST_LIMIT || available.length === 0,
-  };
-}
-
-/**
- * A guest advisor runs a model that is neither a parent agent's model nor an
- * available preset's bound model (matching `resolveAsidePersona`, a preset whose
- * name is already claimed by a parent agent on a different model cannot be reused
- * and falls back to the guest pool).
- */
-export function isAsideGuestModel(
-  model: string,
-  parentAgents: readonly (Pick<AsideParentAgent, "model"> & { name?: string })[],
-  presets: readonly (Pick<AsidePersonaPreset, "model"> & { name?: string })[],
-): boolean {
-  if (!model) return false;
-  if (parentAgents.some((a) => a.model === model)) return false;
-  const parentNamesOnOtherModels = new Set(
-    parentAgents
-      .filter((a) => a.model !== model)
-      .map((a) => a.name?.trim().toLowerCase() ?? "")
-      .filter(Boolean),
-  );
-  return !presets.some((p) => {
-    if (p.model !== model) return false;
-    const key = p.name?.trim().toLowerCase() ?? "";
-    return !key || !parentNamesOnOtherModels.has(key);
-  });
-}
-
-/** True when no further guest advisor can be allocated from the guest pool. */
-export function isAsideGuestPoolExhausted(opts: {
-  parentAgents?: readonly Pick<AsideParentAgent, "name">[];
-  presets: readonly Pick<AsidePersonaPreset, "name">[];
-  usedNames: ReadonlySet<string>;
-  usedGuestCount?: number;
-}): boolean {
-  const taken = new Set([...opts.usedNames].map((n) => n.trim().toLowerCase()).filter(Boolean));
-  return guestPoolState({ ...opts, taken }).exhausted;
+  return { pool, available };
 }
 
 /**
  * Deterministic, single-source-of-truth advisor identity resolver for an aside:
+ * 0. Enforce the aside cap: optional 0/1 primary/lead model + up to 3 other
+ *    advisors (`ASIDE_GUEST_LIMIT`).
  * 1. Follow a parent-session agent running `modelId`.
  * 2. Follow a configured preset explicitly bound to `modelId` (unless its name is
  *    claimed by a parent agent on a different model or already taken in this aside).
- * 3. Otherwise allocate from the disjoint 3-slot guest pool (stable across asides
- *    in the same parent via `priorHint` or a deterministic model hash). Never borrows
- *    a model-bound preset or another preset's effort.
+ * 3. Otherwise allocate from the 3-entry guest pool (stable across asides
+ *    in the same parent via `priorHint` or a deterministic model hash), falling
+ *    back to a numbered Advisor persona only if user presets claimed guest names.
  */
 export function resolveAsidePersona(opts: {
   modelId: string;
@@ -259,7 +275,7 @@ export function resolveAsidePersona(opts: {
   presets: readonly AsidePersonaPreset[];
   usedNames: ReadonlySet<string>;
   priorHint?: Pick<AsideAdvisorLastReply, "agentName" | "agentAvatar" | "agentColor">;
-  usedGuestCount?: number;
+  currentModels?: readonly string[];
 }): AsidePersonaResolution {
   const {
     modelId,
@@ -268,8 +284,15 @@ export function resolveAsidePersona(opts: {
     presets,
     usedNames,
     priorHint,
-    usedGuestCount,
+    currentModels,
   } = opts;
+  const primaryModelId = asidePrimaryModelId(parentAgents, preferredParentAgentId);
+  if (
+    currentModels !== undefined &&
+    isAsideModelCapped({ modelId, currentModels, primaryModelId })
+  ) {
+    return { kind: "exhausted", limit: ASIDE_GUEST_LIMIT };
+  }
   const taken = new Set([...usedNames].map((n) => n.trim().toLowerCase()).filter(Boolean));
   const modelPresetEffort = presets.find((p) => p.model === modelId && p.effort)?.effort;
 
@@ -320,15 +343,11 @@ export function resolveAsidePersona(opts: {
     };
   }
 
-  const { pool, available, exhausted } = guestPoolState({
+  const { pool, available } = guestPoolState({
     parentAgents,
     presets,
     taken,
-    usedGuestCount,
   });
-  if (exhausted) {
-    return { kind: "exhausted", limit: ASIDE_GUEST_LIMIT };
-  }
 
   const priorName = priorHint?.agentName?.trim().toLowerCase();
   const priorGuest = priorName
@@ -346,22 +365,65 @@ export function resolveAsidePersona(opts: {
     };
   }
 
-  const start = stableHash(modelId) % pool.length;
-  for (let offset = 0; offset < pool.length; offset++) {
-    const candidate = pool[(start + offset) % pool.length];
-    if (!taken.has(candidate.name.toLowerCase())) {
-      return {
-        kind: "resolved",
-        persona: {
-          name: candidate.name,
-          avatar: candidate.avatar,
-          color: candidate.color,
-          source: "guest",
-        },
-      };
+  if (pool.length > 0) {
+    const start = stableHash(modelId) % pool.length;
+    for (let offset = 0; offset < pool.length; offset++) {
+      const candidate = pool[(start + offset) % pool.length];
+      if (!taken.has(candidate.name.toLowerCase())) {
+        return {
+          kind: "resolved",
+          persona: {
+            name: candidate.name,
+            avatar: candidate.avatar,
+            color: candidate.color,
+            source: "guest",
+          },
+        };
+      }
     }
   }
-  return { kind: "exhausted", limit: ASIDE_GUEST_LIMIT };
+
+  let n = 1;
+  while (taken.has(`advisor ${n}`)) n += 1;
+  return {
+    kind: "resolved",
+    persona: {
+      name: `Advisor ${n}`,
+      avatar: "A",
+      color: "#94A3B8",
+      source: "guest",
+    },
+  };
+}
+
+export const INTERRUPTED_REPLY_MARKER = "*\\[interrupted\\]*";
+
+export function isInterruptedReplyContent(content: string): boolean {
+  return content.trimEnd().endsWith(INTERRUPTED_REPLY_MARKER);
+}
+
+export function hasAssistantTurnEvidence(msg: {
+  content: string;
+  events?: ReadonlyArray<{ kind: string }>;
+}): boolean {
+  if (msg.content.trim().length > 0) return true;
+  return Boolean(msg.events?.some((e) => e.kind === "thinking" || e.kind === "tool_use"));
+}
+
+export function isForkableAnchorReply(msg: {
+  kind: string;
+  status?: string;
+  localCommand?: boolean;
+  content: string;
+  events?: ReadonlyArray<{ kind: string }>;
+}): boolean {
+  return (
+    msg.kind === "agent" &&
+    msg.status === "done" &&
+    !msg.localCommand &&
+    !isInterruptedReplyContent(msg.content) &&
+    hasAssistantTurnEvidence(msg)
+  );
 }
 
 export const READ_ONLY_PI_TOOLS = ["read", "grep", "find", "ls"] as const;

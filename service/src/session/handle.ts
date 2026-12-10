@@ -20,12 +20,7 @@ import type {
 import type { PiAvailableModel } from "../config/presets";
 import type { TurnLimit } from "../quota/reset";
 import type { PanelToolset } from "./panel-tools";
-import {
-  hasPersistedPiReport,
-  readSessionLeafId,
-  readSessionLeafIdCached,
-  validatePiAttachments,
-} from "./pi-storage";
+import { hasPersistedPiReport, validatePiAttachments } from "./pi-storage";
 
 // Explicit backend capability contract so Workspace / WorkspaceDispatcher never inspect
 // concrete backend names or import backend-specific storage modules.
@@ -124,16 +119,6 @@ export function prepareSessionAttachments(
 // Encapsulates native session persistence probing for crash-recovery of in-flight reports.
 export function probePersistedDispatch(attempt: DispatchAttempt, normalizedCwd: string): boolean {
   return hasPersistedPiReport(attempt, normalizedCwd);
-}
-
-// Encapsulates native session leaf probing for aside fork eligibility so
-// workspace/ never imports backend-specific storage modules directly.
-export function probeSessionLeafId(
-  session: { id: string; file: string },
-  cwd: string,
-  opts?: { cached?: boolean },
-): string | null {
-  return opts?.cached ? readSessionLeafIdCached(session, cwd) : readSessionLeafId(session, cwd);
 }
 
 // Claim/finish contract for turn-boundary steering: explicit rejection requeues the item, while

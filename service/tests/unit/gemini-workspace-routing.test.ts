@@ -284,7 +284,7 @@ it.each(["ensureStarted", "setRoutedModel", "Stop"] as const)(
     await sending;
     expect(session.sent).toEqual([]);
     if (method !== "Stop") {
-      expect(idle).toHaveBeenCalledWith(ws.id, id, null);
+      expect(idle).toHaveBeenCalledWith(ws.id, id);
       expect(ws.agents.get(id)?.live.lastStreamAt).toBeUndefined();
       expect(ws.retryDeadline(id)).toBe(now + 7000);
     }

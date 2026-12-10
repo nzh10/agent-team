@@ -30,6 +30,7 @@ import {
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
+  INTERRUPTED_REPLY_MARKER,
   clipAsidePreview,
   computeAsideSummary,
   formatAsideQuotePrompt,
@@ -61,7 +62,6 @@ import { readRegular } from "../storage/regular";
 import type { GitInfo, PrInfo } from "../repo/git";
 import {
   prepareSessionAttachments,
-  probeSessionLeafId,
   sessionCapabilities,
   type HostSessionHandle,
   type SessionEventMeta,
@@ -152,7 +152,7 @@ export interface WorkspaceCallbacks extends DispatchCallbacks {
     status: MessageStatus,
     content: string,
     events?: StreamEvent[],
-    patch?: Partial<Pick<Message, "context" | "effort" | "thinking" | "forkableSessionId">> & {
+    patch?: Partial<Pick<Message, "context" | "effort" | "thinking">> & {
       queuedFor?: string | null;
       quote?: MessageQuote | null;
       steering?: boolean;
@@ -170,7 +170,7 @@ export interface WorkspaceCallbacks extends DispatchCallbacks {
   ) => void;
   onLeadStop?: (workspace: Workspace, agentId?: string) => void;
   onAgentBusy?: (wsId: string, agentId: string, streamAt: number) => void;
-  onAgentIdle?: (wsId: string, agentId: string, forkableSessionId?: string | null) => void;
+  onAgentIdle?: (wsId: string, agentId: string) => void;
   prepareManualInput?: (
     workspace: Workspace,
     agentId: string,
@@ -602,12 +602,7 @@ export class Workspace {
   private endedTurn(entry: AgentEntry): void {
     entry.live.lastStreamAt = undefined;
     entry.live.retryLabel = undefined;
-    // Publish forkability with idle so clients learn it even if no later agent_updated follows.
-    this.cb?.onAgentIdle?.(
-      this.id,
-      entry.info.id,
-      this.forkableSessionId(entry, entry.session.getState()),
-    );
+    this.cb?.onAgentIdle?.(this.id, entry.info.id);
   }
 
   private recordResult(result: NonNullable<WorkspaceInfo["lastResult"]>, addUnread = true): void {
@@ -621,7 +616,7 @@ export class Workspace {
     status = message.status,
     content = message.content,
     events?: StreamEvent[],
-    patch?: Partial<Pick<Message, "context" | "effort" | "thinking" | "forkableSessionId">> & {
+    patch?: Partial<Pick<Message, "context" | "effort" | "thinking">> & {
       quote?: MessageQuote | null;
     },
   ): void {
@@ -648,7 +643,7 @@ export class Workspace {
   private finishMessage(
     msg: Message,
     status: MessageStatus,
-    patch?: Partial<Pick<Message, "context" | "effort" | "thinking" | "forkableSessionId">>,
+    patch?: Partial<Pick<Message, "context" | "effort" | "thinking">>,
   ): void {
     this.finished(msg, status, msg.content, msg.events, patch);
   }
@@ -991,10 +986,6 @@ export class Workspace {
           this.recordTerminalContext(entry, currentMsg, event.context, contextPending);
           if (event.effort) currentMsg.effort = event.effort;
           if (event.thinking) currentMsg.thinking = event.thinking;
-          // Only a clean (non-interrupted) Pi result carries its fork anchor;
-          // an interrupted reply must never look forkable.
-          if (!event.interrupted && event.piForkAnchor)
-            currentMsg.piForkAnchor = event.piForkAnchor;
           this.finishMessage(
             currentMsg,
             terminalStatus,
@@ -1002,10 +993,6 @@ export class Workspace {
               context: currentMsg.context,
               effort: event.effort || undefined,
               thinking: event.thinking || undefined,
-              forkableSessionId:
-                terminalStatus === "done" && !currentMsg.localCommand
-                  ? currentMsg.piForkAnchor?.sessionId
-                  : undefined,
             }),
           );
           this.cb?.onLeadTerminal?.(this, entry.info.id, currentMsg, !!event.interrupted, true);
@@ -1856,7 +1843,8 @@ export class Workspace {
       included: string[];
       attachmentIds?: string[];
     }>,
-    onAccepted?: () => void,
+    onAdmitted?: (failedTargets: Array<{ agentId: string; error: string }>) => void,
+    quoteMeta?: { forwardRef?: ForwardRef; quote?: MessageQuote },
   ): Promise<{ failedTargets: Array<{ agentId: string; error: string }> }> {
     this.dispatcher.assertWritable();
     if (!targets.length) throw new Error("No target advisors specified");
@@ -1866,42 +1854,49 @@ export class Workspace {
       return { agent, ...t };
     });
     const fanout = genId("fanout");
-    // Target 0 alone first: its failure throws. Later failures are collected
-    // in failedTargets, whether thrown synchronously below or rejected.
+    // Target 0 admits synchronously first: its admission failure throws. Later
+    // synchronous admission failures are collected in failedTargets, and
+    // onAdmitted fires immediately once every target is admitted (before cold
+    // backend startup/dispatch settles, matching normal chat send_receipt).
     const sends: Promise<void>[] = [];
     const sendAgentIds: string[] = [];
     const failedTargets: Array<{ agentId: string; error: string }> = [];
     const first = resolved[0];
-    sends.push(
-      this.dispatcher.admitManual(
-        first.agent,
-        content,
-        first.prompt,
-        {
-          aside: { fanout, index: 0, included: first.included },
-          ...(first.attachmentIds?.length ? { attachmentIds: first.attachmentIds } : undefined),
-        },
-        false,
-        onAccepted,
-      ),
+    const firstSending = this.dispatcher.startManual(
+      first.agent,
+      content,
+      first.prompt,
+      {
+        ...(quoteMeta?.forwardRef ? { forwardRef: quoteMeta.forwardRef } : undefined),
+        ...(quoteMeta?.quote ? { quote: quoteMeta.quote } : undefined),
+        aside: { fanout, index: 0, included: first.included },
+        ...(first.attachmentIds?.length ? { attachmentIds: first.attachmentIds } : undefined),
+      },
+      false,
     );
-    sendAgentIds.push(first.agentId);
+    if (firstSending) {
+      sends.push(firstSending);
+      sendAgentIds.push(first.agentId);
+    }
     for (let index = 1; index < resolved.length; index++) {
       const t = resolved[index];
       try {
-        sends.push(
-          this.dispatcher.admitManual(
-            t.agent,
-            content,
-            t.prompt,
-            {
-              aside: { fanout, index, included: t.included },
-              ...(t.attachmentIds?.length ? { attachmentIds: t.attachmentIds } : undefined),
-            },
-            false,
-          ),
+        const sending = this.dispatcher.startManual(
+          t.agent,
+          content,
+          t.prompt,
+          {
+            ...(quoteMeta?.forwardRef ? { forwardRef: quoteMeta.forwardRef } : undefined),
+            ...(quoteMeta?.quote ? { quote: quoteMeta.quote } : undefined),
+            aside: { fanout, index, included: t.included },
+            ...(t.attachmentIds?.length ? { attachmentIds: t.attachmentIds } : undefined),
+          },
+          false,
         );
-        sendAgentIds.push(t.agentId);
+        if (sending) {
+          sends.push(sending);
+          sendAgentIds.push(t.agentId);
+        }
       } catch (error) {
         failedTargets.push({
           agentId: t.agentId,
@@ -1909,11 +1904,12 @@ export class Workspace {
         });
       }
     }
+    onAdmitted?.([...failedTargets]);
     const settled = await Promise.allSettled(sends);
     for (let index = 0; index < settled.length; index++) {
       const outcome = settled[index];
       if (outcome.status !== "rejected") continue;
-      if (index === 0) throw outcome.reason;
+      if (sendAgentIds[index] === first.agentId) throw outcome.reason;
       failedTargets.push({
         agentId: sendAgentIds[index],
         error: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
@@ -2336,48 +2332,11 @@ export class Workspace {
         effortLevels: this.effortLevels(a, a.info.model) ?? [],
         fast: Boolean(state.config.fast),
         backgroundTasks: a.session.backgroundTaskList ?? [],
-        forkableSessionId: this.forkableSessionId(a, state),
+        backend: state.config.backend,
         context,
         wake: a.session.wake ?? null,
       }),
     };
-  }
-
-  // Admission probe sharing agentInfo logic; allowArchived for sendAside's
-  // load-before-unarchive, while the projection keeps archived null.
-  forkableSessionIdFor(a: AgentEntry, opts?: { allowArchived?: boolean }): string | null {
-    return this.forkableSessionId(a, a.session.getState(), opts);
-  }
-
-  // Forkable when the agent is an idle Pi session on a valid on-disk JSONL
-  // file and nothing of its is queued or in flight.
-  private forkableSessionId(
-    a: AgentEntry,
-    state: SessionState,
-    opts?: { allowArchived?: boolean },
-  ): string | null {
-    // Archived (unless allowed) is never forkable, regardless of residency.
-    if (this.aside || !this.messagesLoaded || (!opts?.allowArchived && this.isArchived))
-      return null;
-    if (state.config.backend !== "pi") return null;
-    if (a.session.isRunning || a.live.currentMsg) return null;
-    if (a.dispatch.phase.kind !== "idle") return null;
-    if (this.agentState(a) !== "idle") return null;
-    if (isRetryPending(a.dispatch.hold)) return null;
-    if (a.turns.input?.stopped) return null;
-    if (!state.sessionId || !state.sessionFile) return null;
-    if (
-      this.messages.some(
-        (m) =>
-          m.queuedFor === a.info.id &&
-          (m.status === "queued" || m.status === "starting" || m.status === "dispatching"),
-      )
-    )
-      return null;
-    const nativeSession = { id: state.sessionId, file: state.sessionFile };
-    if (probeSessionLeafId(nativeSession, this.cwd, { cached: !opts?.allowArchived }) === null)
-      return null;
-    return state.sessionId;
   }
 
   // Undefined hides occupancy for fresh, cleared, and archived histories.
@@ -2830,7 +2789,7 @@ function renderBar(pct: number): string {
 
 // A turn the user stopped keeps what it said, marked.
 function withInterrupted(content: string): string {
-  return content ? `${content}\n\n*\\[interrupted\\]*` : "*\\[interrupted\\]*";
+  return content ? `${content}\n\n${INTERRUPTED_REPLY_MARKER}` : INTERRUPTED_REPLY_MARKER;
 }
 
 function isContextClearedMessage(msg: Message): boolean {

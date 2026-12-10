@@ -427,10 +427,42 @@ describe("Message-Anchored Aside v11", () => {
       expect(isAsideGuestName(picked.persona.name)).toBe(true);
       expect(picked.persona.source).toBe("guest");
     }
-    // Exhausted after 3 guests.
-    expect(resolve("gemini-4-nitrogen", new Set(ASIDE_GUEST_POOL.map((g) => g.name)))).toEqual({
+    // Exhausted at 3 non-primary advisors; primary parent model still fits in its 0/1 seat.
+    expect(
+      resolveAsidePersona({
+        modelId: "gemini-4-nitrogen",
+        parentAgents,
+        presets,
+        usedNames: new Set(ASIDE_GUEST_POOL.map((g) => g.name)),
+        currentModels: ["gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-oxygen"],
+      }),
+    ).toEqual({
       kind: "exhausted",
       limit: ASIDE_GUEST_LIMIT,
+    });
+    expect(
+      resolveAsidePersona({
+        modelId: "claude-opus-5-5",
+        parentAgents,
+        presets,
+        usedNames: new Set(),
+        currentModels: ["gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-oxygen"],
+      }),
+    ).toEqual({
+      kind: "exhausted",
+      limit: ASIDE_GUEST_LIMIT,
+    });
+    expect(
+      resolveAsidePersona({
+        modelId: "openai-codex/gpt-5.4",
+        parentAgents,
+        presets,
+        usedNames: new Set(ASIDE_GUEST_POOL.map((g) => g.name)),
+        currentModels: ["gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-oxygen"],
+      }),
+    ).toMatchObject({
+      kind: "resolved",
+      persona: { name: "Allen", source: "parent" },
     });
   });
 
@@ -549,11 +581,11 @@ describe("Message-Anchored Aside v11", () => {
     const sendBtn = app.getByRole("button", { name: "Send" }) as HTMLButtonElement;
     expect(sendBtn.disabled).toBe(true);
 
-    // Select opus 5.5 (Perseus), sonnet 5.5 (Laffey), gemini 4 carbon (Ayanami), and gemini 3 pro (no prior history).
+    // Select 3 non-primary models (opus 5.5, sonnet 5.5, gemini 4 carbon) + primary model (gpt 5.4, no prior history).
     clickButton(app, /opus 5\.5/i);
     clickButton(app, /sonnet 5\.5/i);
     clickButton(app, /gemini 4 carbon/i);
-    clickButton(app, /gemini 3 pro/i);
+    clickButton(app, /gpt 5\.4/i);
 
     // Assigned unmapped model receives a disjoint guest persona & inline effort select.
     const carbonRow = rows.find((r) => r.textContent?.includes("gemini 4 carbon"))!;
@@ -568,8 +600,8 @@ describe("Message-Anchored Aside v11", () => {
 
     // 2nd sub-line ("↳ continues ...") appears ONLY for models with priorHintsByModel (3 of 4 selected).
     expect(popup.querySelectorAll(".aside-model-continues")).toHaveLength(3);
-    const gemini3Row = rows.find((r) => r.textContent?.includes("gemini 3 pro"))!;
-    expect(gemini3Row.querySelector(".aside-model-sub")).toBeNull();
+    const allenRow = rows.find((r) => r.textContent?.includes("gpt 5.4"))!;
+    expect(allenRow.querySelector(".aside-model-sub")).toBeNull();
 
     // Dismiss carryForward strictly for opus 5.5 (first dismiss button).
     const dismissBtns = app.getAllByRole("button", { name: "Start fresh instead of continuing" });
@@ -603,8 +635,8 @@ describe("Message-Anchored Aside v11", () => {
         carryForward: true,
       }),
       expect.objectContaining({
-        name: "Shorekeeper",
-        model: "antigravity-acp/gemini-3-pro",
+        name: "Allen",
+        model: "openai-codex/gpt-5.4",
         carryForward: true,
       }),
     ]);
@@ -1265,7 +1297,7 @@ describe("Message-Anchored Aside v11", () => {
     });
   });
 
-  it("caps unmapped guest models at 3 per aside with a dedicated-session nudge and matches fresh by running model", () => {
+  it("caps non-primary advisors at 3 per aside (0/1 primary still allowed) with a dedicated-session nudge", () => {
     const allenOnCarbon = presetAgent("a1", "Allen", "gemini-4-carbon");
     const { app } = bootAnchoredAside({
       parentAgents: [allenOnCarbon],
@@ -1291,13 +1323,18 @@ describe("Message-Anchored Aside v11", () => {
     const heliumBtn = app.getByRole("button", { name: /gemini 4 helium/i }) as HTMLButtonElement;
     expect(heliumBtn.disabled).toBe(true);
     const opusBtn = app.getByRole("button", { name: /opus 5\.5/i }) as HTMLButtonElement;
-    expect(opusBtn.disabled).toBe(false);
+    expect(opusBtn.disabled).toBe(true);
+    // Primary/lead model (Allen on gemini-4-carbon) remains selectable in its 0/1 seat.
+    const carbonBtn = app.getByRole("button", { name: /gemini 4 carbon/i }) as HTMLButtonElement;
+    expect(carbonBtn.disabled).toBe(false);
+    clickButton(app, /gemini 4 carbon/i);
+    expect(popup.querySelector(".aside-model-limit")?.textContent).toContain("4 advisors");
   });
 
   it("keeps draft aside Send disabled with zero picks even when typing @mention, and shows participant-only @ popup with (fork) modifier", () => {
     const { app } = bootAnchoredAside({
       parentAgents: [allenForkable()],
-      history: [rMsg("m1", "a1", "Anchor", 50, { forkableSessionId: "s1" })],
+      history: [rMsg("m1", "a1", "Anchor", 50)],
       noAside: true,
       bootFields: { config: asideTestConfig() },
     });
@@ -1457,13 +1494,12 @@ describe("Message-Anchored Aside v11", () => {
     dismissSuggestions: () => {},
     ...extra,
   });
-  const allenForkable = () =>
-    presetAgent("a1", "Allen", "openai-codex/gpt-5.4", { forkableSessionId: "s1" });
+  const allenForkable = () => presetAgent("a1", "Allen", "openai-codex/gpt-5.4", { backend: "pi" });
   const LIVE_ANCHOR = { messageId: "m1", agentId: "a1", author: "Allen", content: "Anchor" };
   const bootLivePicker = (opts: AsideBootOpts = {}) => {
     const booted = bootAnchoredAside({
       parentAgents: [allenForkable()],
-      history: [rMsg("m1", "a1", "Anchor", 50, { forkableSessionId: "s1" })],
+      history: [rMsg("m1", "a1", "Anchor", 50)],
       agents: [presetAgent("adv-c", "Denia", "gemini-4-carbon", { effort: "medium" })],
       messages: [uMsg("u1", "Review?", 100), rMsg("r1", "adv-c", "Take", 110, { replyTo: "u1" })],
       asideOverrides: {
@@ -1479,7 +1515,7 @@ describe("Message-Anchored Aside v11", () => {
   };
   const bootDraftPicker = (opts: AsideBootOpts = {}) => {
     const { app } = bootAnchoredAside({
-      history: [rMsg("m1", "a1", "Anchor", 100, { forkableSessionId: "s1" })],
+      history: [rMsg("m1", "a1", "Anchor", 100)],
       bootFields: { config: asideTestConfig(models, true) },
       ...opts,
       noAside: opts.noAside ?? (opts.asideId === undefined && !opts.extraAsides),
@@ -1494,7 +1530,7 @@ describe("Message-Anchored Aside v11", () => {
     const app = bootDraftPicker({
       parentAgents: [
         allenForkable(),
-        presetAgent("a2", "Perseus", "claude-opus-5-5", { forkableSessionId: null }),
+        presetAgent("a2", "Perseus", "claude-opus-5-5", { backend: "codex" }),
       ],
       asideId: "aside-prior",
       anchorId: "m0",
@@ -1525,8 +1561,8 @@ describe("Message-Anchored Aside v11", () => {
     reboot();
     const app2 = bootDraftPicker({
       parentAgents: [
-        presetAgent("a2", "Laffey", "gemini-4-carbon", { forkableSessionId: null }),
-        presetAgent("a1", "Allen", "gemini-4-carbon", { forkableSessionId: "s1" }),
+        presetAgent("a2", "Laffey", "gemini-4-carbon", { backend: "codex" }),
+        presetAgent("a1", "Allen", "gemini-4-carbon", { backend: "pi" }),
       ],
     });
     expect(personaOf(app2, "gemini 4 carbon")).toBe("Allen");
@@ -1538,6 +1574,20 @@ describe("Message-Anchored Aside v11", () => {
     expect(
       (app2.sock.frames("aside_send").at(-1)!.advisors as Array<Record<string, unknown>>)[0],
     ).toMatchObject({ name: "Allen", contextMode: "fork" });
+
+    // Escaped-bracket interrupted replies and /compact command rows must not offer Fork.
+    for (const badAnchor of [
+      rMsg("m1", "a1", "partial answer\n\n*\\[interrupted\\]*", 100),
+      rMsg("m1", "a1", "", 100, { events: [{ kind: "compact", content: "Context compacted" }] }),
+    ]) {
+      reboot();
+      const appBad = bootDraftPicker({
+        parentAgents: [allenForkable()],
+        history: [badAnchor],
+      });
+      clickButton(appBad, /gpt 5\.4/i);
+      expect(ctxToggle(appBad, "gpt 5.4")).toBeNull();
+    }
   });
 
   it("stale fork picks stay marked is-fork-stale in draft and live (incl. removed models) until switched to fresh", () => {
@@ -1552,9 +1602,10 @@ describe("Message-Anchored Aside v11", () => {
         app.recv(
           trigger === "moved-on"
             ? {
-                type: "agent_updated",
+                type: "agent_busy",
                 workspaceId: "w1",
-                agent: { ...allen, forkableSessionId: null },
+                agentId: allen.id,
+                streamAt: Date.now(),
               }
             : {
                 type: "models_update",
@@ -1659,7 +1710,6 @@ describe("Message-Anchored Aside v11", () => {
       agents: [
         presetAgent("adv-p", "Perseus", "claude-opus-5-5"),
         presetAgent("adv-h", "Denia", "gemini-4-hydrogen"),
-        presetAgent("adv-o2", "Indomitable", "gemini-4-oxygen"),
       ],
       messages: [uMsg("u1", "Review?", 100), rMsg("r1", "adv-p", "Take", 110, { replyTo: "u1" })],
       extraAsides: [otherAside],
@@ -1671,7 +1721,7 @@ describe("Message-Anchored Aside v11", () => {
       },
       bootFields: { config: asideTestConfig(extraGuestModels, true) },
       history: [
-        rMsg("m1", "a1", "Anchor", 50, { forkableSessionId: "s1" }),
+        rMsg("m1", "a1", "Anchor", 50),
         rMsg("m2", "a1", "Second", 60),
         rMsg("m3", "a1", "Draft", 70),
       ],
@@ -1728,50 +1778,61 @@ describe("Message-Anchored Aside v11", () => {
     expect([store.getSnapshot().asideScope, store.isAsideInviting]).toEqual([null, false]);
   });
 
-  it("forkableSessionId syncs live from message_done + agent_idle, survives /context localCommand, and clears on a normal reply", () => {
+  it("fork toggle derives directly from Pi backend, idle state, and context-clear boundaries without forkableSessionId", () => {
     const app = bootDraftPicker({
       parentAgents: [
-        presetAgent("a1", "Allen", "openai-codex/gpt-5.4", { forkableSessionId: null }),
+        presetAgent("a1", "Allen", "openai-codex/gpt-5.4", { backend: "pi", busy: true }),
       ],
       history: [rMsg("m1", "a1", "Anchor", 100)],
     });
     clickButton(app, /gpt 5\.4/i);
     expect(ctxToggle(app, "gpt 5.4")).toBeNull();
-    app.recv({
-      type: "message_done",
-      workspaceId: "w1",
-      messageId: "m1",
-      status: "done",
-      content: "Anchor",
-      forkableSessionId: "s1",
-    });
-    expect(ctxToggle(app, "gpt 5.4")).toBeNull();
-    app.recv({ type: "agent_idle", workspaceId: "w1", agentId: "a1", forkableSessionId: "s1" });
+    app.recv({ type: "agent_idle", workspaceId: "w1", agentId: "a1" });
     expect(ctxToggle(app, "gpt 5.4")).not.toBeNull();
     const ctxMsg = { ...rMsg("c1", "a1", "Ctx", 200), localCommand: true };
     app.recv({ type: "new_message", workspaceId: "w1", message: ctxMsg });
     expect(ctxToggle(app, "gpt 5.4")).not.toBeNull();
+    // Subsequent normal replies do not revoke forkability of earlier messages.
     app.recv({ type: "new_message", workspaceId: "w1", message: rMsg("r2", "a1", "Reply", 300) });
+    expect(ctxToggle(app, "gpt 5.4")).not.toBeNull();
+    // Context clear invalidates pre-clear messages.
+    app.recv({
+      type: "new_message",
+      workspaceId: "w1",
+      message: {
+        id: "sys-clear",
+        kind: "system",
+        agentId: "a1",
+        content: "A **Allen** context cleared",
+        timestamp: 400,
+        status: "done",
+      },
+    });
     expect(ctxToggle(app, "gpt 5.4")).toBeNull();
   });
 
-  it("historical message fork enables toggle on an earlier clean reply and marks staged fork stale on session or model change", () => {
+  it("historical message fork enables toggle on an earlier clean reply and marks staged fork stale when author goes busy, switches backend, or clears context", () => {
     const allen = allenForkable();
     const history = [
-      rMsg("m1", "a1", "Earlier clean reply", 100, {
-        forkableSessionId: "s1",
-        model: "openai-codex/gpt-5.4",
-      }),
+      rMsg("m1", "a1", "Earlier clean reply", 100, { model: "openai-codex/gpt-5.4" }),
       uMsg("m2", "Follow-up", 200),
-      rMsg("m3", "a1", "Later reply", 300, {
-        forkableSessionId: "s1",
-        model: "openai-codex/gpt-5.4",
-      }),
+      rMsg("m3", "a1", "Later reply", 300, { model: "openai-codex/gpt-5.4" }),
     ];
-    for (const updated of [
-      { ...allen, forkableSessionId: "s2" },
-      { ...allen, forkableSessionId: null },
-      { ...allen, model: "claude-opus-5-5" },
+    for (const frame of [
+      { type: "agent_busy", workspaceId: "w1", agentId: "a1", streamAt: 400 },
+      { type: "agent_updated", workspaceId: "w1", agent: { ...allen, backend: "codex" as const } },
+      {
+        type: "new_message",
+        workspaceId: "w1",
+        message: {
+          id: "sys-clear",
+          kind: "system",
+          agentId: "a1",
+          content: "A **Allen** context cleared",
+          timestamp: 400,
+          status: "done",
+        },
+      },
     ]) {
       reboot();
       const app = bootDraftPicker({ parentAgents: [allen], history });
@@ -1779,7 +1840,7 @@ describe("Message-Anchored Aside v11", () => {
       expect(ctxLabel(app, "gpt 5.4")).toBe("fresh");
       fireEvent.click(ctxToggle(app, "gpt 5.4")!);
       expect(ctxLabel(app, "gpt 5.4")).toBe("fork");
-      app.recv({ type: "agent_updated", workspaceId: "w1", agent: updated });
+      app.recv(frame);
       const stale = ctxToggle(app, "gpt 5.4")!;
       expect(stale.classList.contains("is-fork-stale")).toBe(true);
       expect(stale.getAttribute("aria-label")).toBe(
@@ -1791,7 +1852,7 @@ describe("Message-Anchored Aside v11", () => {
     }
   });
 
-  it("name-claimed preset counts against guest cap, disables remaining guests with tooltip, and renders limit footer above confirm footer", () => {
+  it("caps non-primary models at 3 guests (allowing 0/1 primary) with tooltip and renders limit footer above confirm footer", () => {
     const customPresets: AgentPreset[] = [
       preset("Perseus", "#C0C0C0", "claude-opus-5-5"),
       preset("Laffey", "#D8A0D8", "claude-sonnet-5-5"),
@@ -1828,12 +1889,19 @@ describe("Message-Anchored Aside v11", () => {
       ["Denia", "Indomitable"],
     );
 
-    const cappedRow = modelRow(app, "gemini 4 oxygen")!;
-    expect(cappedRow.classList.contains("guest-capped")).toBe(true);
-    const cappedMain = cappedRow.querySelector<HTMLElement>(".aside-model-main")!;
-    const cappedBtn = cappedRow.querySelector<HTMLButtonElement>(".aside-model-btn")!;
-    expect(cappedBtn.disabled).toBe(true);
-    expect(cappedMain.title).toBe("Guest limit reached (3 max)");
+    // Non-primary rows (presets & guests alike) are capped once 3 non-primary seats are filled.
+    for (const label of ["gemini 4 oxygen", "gpt 5.4", "opus 5.5", "sonnet 5.5"]) {
+      const cappedRow = modelRow(app, label)!;
+      expect(cappedRow.classList.contains("advisor-capped")).toBe(true);
+      const cappedMain = cappedRow.querySelector<HTMLElement>(".aside-model-main")!;
+      const cappedBtn = cappedRow.querySelector<HTMLButtonElement>(".aside-model-btn")!;
+      expect(cappedBtn.disabled).toBe(true);
+      expect(cappedMain.title).toBe("Guest limit reached (3 max)");
+    }
+    // Primary parent model (Ayanami on gemini-4-neon) remains enabled for the 0/1 seat.
+    const primaryRow = modelRow(app, "gemini 4 neon")!;
+    expect(primaryRow.classList.contains("advisor-capped")).toBe(false);
+    expect(primaryRow.querySelector<HTMLButtonElement>(".aside-model-btn")!.disabled).toBe(false);
 
     const limitFooter = q(app, ".aside-model-limit")!;
     const confirmFooter = q(app, ".aside-model-confirm")!;
@@ -1842,15 +1910,6 @@ describe("Message-Anchored Aside v11", () => {
     expect(
       limitFooter.compareDocumentPosition(confirmFooter) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-
-    for (const label of ["gemini 4 neon", "gpt 5.4", "opus 5.5"]) {
-      const row = modelRow(app, label)!;
-      expect(row.classList.contains("guest-capped")).toBe(false);
-      const main = row.querySelector<HTMLElement>(".aside-model-main")!;
-      const btn = row.querySelector<HTMLButtonElement>(".aside-model-btn")!;
-      expect(btn.disabled).toBe(false);
-      expect(main.title).toBe("");
-    }
   });
 
   it("joined effort select takes aside-model-effort styling and disables when archived or disconnected", () => {
@@ -1889,7 +1948,7 @@ describe("Message-Anchored Aside v11", () => {
     expect(disconnected.select.disabled).toBe(true);
   });
 
-  it("guest-pool full CTA closes the picker and opens the create-workspace dialog", () => {
+  it("advisor-limit CTA closes the picker and opens the create-workspace dialog", () => {
     const allen = adv("a1", "Allen", { avatar: "avatars/Allen.jpg", model: "gemini-4-carbon" });
     const { app } = bootAnchoredAside({
       parentAgents: [allen],
@@ -2810,6 +2869,7 @@ describe("Message-Anchored Aside v11", () => {
     fireEvent.click(app.container.querySelector(".aside-card-body")!);
     const liveForkCtx = app.container.querySelector(".aside-scope-chip-context");
     expect(liveForkCtx?.textContent).toBe("(fork)");
+    fireEvent.click(app.container.querySelector<HTMLButtonElement>(".aside-scope-close")!);
 
     // Zero-dot .forward-ref for aside quotes vs unchanged non-aside quote.
     const asideForward = app.container.querySelector("#msg-m2 .forward-ref")!;
@@ -2940,8 +3000,8 @@ describe("Message-Anchored Aside v11", () => {
     const prompt = "@Laffey Check all?";
     const { app, textarea, sent, createdAside, recv, lastSend } = bootDraftRetry({
       prompt,
-      parentAgents: [presetAgent("al", "Laffey", "claude-sonnet-5-5", { forkableSessionId: "s1" })],
-      history: [rMsg("m1", "al", "Anchor", 50, { forkableSessionId: "s1" })],
+      parentAgents: [presetAgent("al", "Laffey", "claude-sonnet-5-5", { backend: "pi" })],
+      history: [rMsg("m1", "al", "Anchor", 50)],
       picks: [/sonnet 5\.5/i, /opus 5\.5/i, /gemini 4 carbon/i],
       forkModel: "sonnet 5.5",
       createdAgents: [
@@ -3095,5 +3155,101 @@ describe("Message-Anchored Aside v11", () => {
     store.applyFrame({ type: "workspace_updated", workspace: unknownAside });
     const inserted = store.getState().asides.find((a) => a.id === "aside-unknown")!;
     expect([inserted.messagesLoaded, inserted.messages]).toEqual([false, []]);
+  });
+
+  it("keeps single quotes inside active aside scope, sends quote on aside_send, renders forwardRef in aside rows, and exits to main on card header Quote", async () => {
+    const allen = presetAgent("a1", "Allen", "openai-codex/gpt-5.4");
+    const perseus = presetAgent("adv-p", "Perseus", "claude-opus-5-5");
+    const { app } = bootAnchoredAside({
+      parentAgents: [allen],
+      history: [
+        rMsg("m1", "a1", "Main anchor reply", 50),
+        rMsg("m2", "a1", "Second main message", 80),
+      ],
+      agents: [perseus],
+      messages: [
+        uMsg("u1", "First question", 100, {
+          forwardRef: {
+            messageId: "m2",
+            workspaceId: "w1",
+            fromAgent: "Allen",
+            fromAvatar: "avatars/Allen.jpg",
+            preview: "Second main message",
+          },
+        }),
+        rMsg("r1", "adv-p", "Perseus aside reply", 110, { replyTo: "u1" }),
+      ],
+      asideOverrides: { turnCount: 2, latestPreview: "Perseus aside reply" },
+      bootFields: { config: asideTestConfig() },
+    });
+
+    // Persisted forwardRef renders inside the aside user row.
+    const asideForward = app.container.querySelector('[id="aside-msg:u1"] .forward-ref')!;
+    expect(asideForward).not.toBeNull();
+    expect(asideForward.textContent).toContain("Allen");
+    expect(asideForward.textContent).toContain("Second main message");
+
+    // Enter live aside scope.
+    fireEvent.click(q(app, ".aside-card-body")!);
+    expect(q(app, ".aside-card-scoped")).not.toBeNull();
+
+    // 1. Clicking single ↩ on a main-chat message attaches .quote-bar and stays in aside scope.
+    fireEvent.click(app.container.querySelector<HTMLButtonElement>("#msg-m2 .btn-quote")!);
+    expect(q(app, ".aside-card-scoped")).not.toBeNull();
+    expect(q(app, ".quote-bar-bundle")).toBeNull();
+    expect(q(app, ".quote-bar")?.textContent).toContain("Allen");
+    expect(q(app, ".quote-bar")?.textContent).toContain("Second main message");
+
+    typeText(app, "Explain this main point");
+    clickButton(app, "Send");
+    const mainQuoteFrame = app.sock.frames("aside_send").at(-1)!;
+    expect(mainQuoteFrame).toMatchObject({
+      parentWorkspaceId: "w1",
+      anchorMessageId: "m1",
+      content: "Explain this main point",
+      quote: {
+        messageId: "m2",
+        workspaceId: "w1",
+        agentId: "a1",
+        content: "Second main message",
+      },
+    });
+    await recvApp(app, okFrame(mainQuoteFrame.requestId));
+    expect(q(app, ".quote-bar")).toBeNull();
+    expect(app.container.querySelector<HTMLTextAreaElement>("textarea.chat-input")!.value).toBe("");
+
+    // 2. Clicking single ↩ on an aside reply while scoped attaches .quote-bar and stays in aside scope.
+    fireEvent.click(
+      app.container.querySelector<HTMLButtonElement>('[id="aside-msg:r1"] .btn-quote')!,
+    );
+    expect(q(app, ".aside-card-scoped")).not.toBeNull();
+    expect(q(app, ".quote-bar-bundle")).toBeNull();
+    expect(q(app, ".quote-bar")?.textContent).toContain("Perseus");
+    expect(q(app, ".quote-bar")?.textContent).toContain("Perseus aside reply");
+
+    typeText(app, "Follow up on your point");
+    clickButton(app, "Send");
+    const asideQuoteFrame = app.sock.frames("aside_send").at(-1)!;
+    expect(asideQuoteFrame).toMatchObject({
+      parentWorkspaceId: "w1",
+      anchorMessageId: "m1",
+      content: "Follow up on your point",
+      quote: {
+        messageId: "r1",
+        workspaceId: "aside-1",
+        asideId: "aside-1",
+        anchorMessageId: "m1",
+        agentId: "adv-p",
+        content: "Perseus aside reply",
+      },
+    });
+    await recvApp(app, okFrame(asideQuoteFrame.requestId));
+    expect(q(app, ".quote-bar")).toBeNull();
+
+    // 3. Clicking card header Quote exits aside scope and attaches bundle quote to main composer.
+    fireEvent.click(q(app, ".aside-quote-bundle-btn")!);
+    expect(q(app, ".aside-card-scoped")).toBeNull();
+    expect(q(app, ".quote-bar-bundle")).not.toBeNull();
+    expect(q(app, ".quote-bundle-chip-name")?.textContent).toBe("Perseus");
   });
 });

@@ -57,21 +57,10 @@ export type StreamEventKind =
   // Empty content clears it, as do real assistant progress and terminal errors.
   | "retry";
 
-/** Exact Pi JSONL leaf a clean finished turn was parked at; server-side only. */
-export interface PiForkAnchor {
-  sessionId: string;
-  sessionFile: string;
-  leafId: string;
-}
-
 export interface StreamEvent extends SharedStreamEvent {
   kind: StreamEventKind;
   // Confirmed transient transport on a terminal error; not delivery proof.
   networkFailure?: true;
-  // Present only on a non-interrupted Pi result: the leaf the session
-  // finished at, so an aside fork can prove the session has not advanced.
-  // Stripped before the wire; persisted on the finished message.
-  piForkAnchor?: PiForkAnchor;
   toolSource?: ToolSource;
   // Terminal turn stats and the effort the turn actually ran at.
   effort?: string;

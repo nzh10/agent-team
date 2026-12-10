@@ -781,14 +781,6 @@ export class ClientStore {
           lastStreamAt: agent.lastStreamAt,
           compacting: agent.compacting,
           retryLabel: agent.retryLabel,
-          // agent_info always carries forkableSessionId (null included); frames
-          // omitting it keep ours, except a model change invalidates the session.
-          forkableSessionId:
-            "forkableSessionId" in agent
-              ? (agent.forkableSessionId ?? null)
-              : agent.model !== a.model
-                ? null
-                : a.forkableSessionId,
         }));
         break;
       }
@@ -801,30 +793,12 @@ export class ClientStore {
         const message = msg.message as Message;
         const queued = msg.queued as boolean | undefined;
         this.flushStreamEvents();
-        this.updateWorkspace(workspaceId, (w) => {
-          // Queue/new agent rows invalidate the fork anchor now (matching a
-          // fresh snapshot); local command replies do not advance the session.
-          const forkTarget = message.queuedFor ?? message.agentId ?? undefined;
-          const localCommand = Boolean(message.localCommand);
-          return {
-            ...w,
-            messages: [...w.messages, message],
-            lastMessageAt: Math.max(w.lastMessageAt ?? w.createdAt, message.timestamp),
-            queued: queued ?? w.queued,
-            ...(forkTarget &&
-              !localCommand &&
-              w.agents.some((a) => a.id === forkTarget && a.forkableSessionId) && {
-                agents: keepList(
-                  w.agents,
-                  w.agents.map((a) =>
-                    a.id === forkTarget && a.forkableSessionId
-                      ? keepRecord(a, { ...a, forkableSessionId: null })
-                      : a,
-                  ),
-                ),
-              }),
-          };
-        });
+        this.updateWorkspace(workspaceId, (w) => ({
+          ...w,
+          messages: [...w.messages, message],
+          lastMessageAt: Math.max(w.lastMessageAt ?? w.createdAt, message.timestamp),
+          queued: queued ?? w.queued,
+        }));
         break;
       }
 
@@ -853,7 +827,6 @@ export class ClientStore {
           canSwitchBackend: false,
           lastStreamAt: streamAt,
           retryLabel: undefined,
-          forkableSessionId: null,
         }));
         break;
       }
@@ -866,12 +839,6 @@ export class ClientStore {
           compacting: undefined,
           lastStreamAt: undefined,
           retryLabel: undefined,
-          // The idle frame carries the server forkable session id, so we match
-          // a fresh snapshot even when no agent_updated follows.
-          forkableSessionId:
-            "forkableSessionId" in msg
-              ? ((msg.forkableSessionId as string | null | undefined) ?? null)
-              : a.forkableSessionId,
         }));
         break;
 
@@ -889,9 +856,7 @@ export class ClientStore {
           archivedAt,
           agents: keepList(
             w.agents,
-            w.agents.map((a) =>
-              keepRecord(a, { ...a, context: undefined, forkableSessionId: null }),
-            ),
+            w.agents.map((a) => keepRecord(a, { ...a, context: undefined })),
           ),
           messages: keepList(w.messages, []),
           messagesLoaded: false,
@@ -931,11 +896,7 @@ export class ClientStore {
 
       case "agent_state": {
         const state = msg.state as RunState;
-        this.updateAgent(workspaceId, agentId, (a) => ({
-          ...a,
-          state,
-          ...(state !== "idle" && { forkableSessionId: null }),
-        }));
+        this.updateAgent(workspaceId, agentId, (a) => ({ ...a, state }));
         break;
       }
 
@@ -1223,62 +1184,36 @@ export class ClientStore {
         ? (msg.pendingDelivery as Message["pendingDelivery"])
         : undefined;
     this.flushStreamEvents();
-    const queuedFor = "queuedFor" in msg ? (msg.queuedFor as string | null) : null;
-    this.updateWorkspace(workspaceId, (w) => {
-      // A local command reply (e.g. /context) does not advance the session,
-      // so it must not clear the previous fork anchor, matching the server.
-      const stored = w.messages.find((m) => m.id === messageId);
-      const localCommand = Boolean(msg.localCommand) || Boolean(stored?.localCommand);
-      const queueClearsForkable =
-        !!queuedFor &&
-        !localCommand &&
-        (status === "queued" || status === "starting" || status === "dispatching");
-      return {
-        ...w,
-        queued: (msg.queued as boolean | undefined) ?? w.queued,
-        ...(queueClearsForkable &&
-          w.agents.some((a) => a.id === queuedFor && a.forkableSessionId) && {
-            agents: keepList(
-              w.agents,
-              w.agents.map((a) =>
-                a.id === queuedFor && a.forkableSessionId
-                  ? keepRecord(a, { ...a, forkableSessionId: null })
-                  : a,
-              ),
-            ),
-          }),
-        messages: keepList(
-          w.messages,
-          w.messages.map((m) =>
-            m.id !== messageId
-              ? m
-              : keepRecord(m, {
-                  ...withoutLiveTiming(m),
-                  status,
-                  content,
-                  ...("queuedFor" in msg && {
-                    queuedFor: (msg.queuedFor as string | null) ?? undefined,
-                    canPromote: msg.canPromote === true || undefined,
-                  }),
-                  ...("steering" in msg && { steering: msg.steering === true || undefined }),
-                  ...("quote" in msg && {
-                    quote: (msg.quote as MessageQuote | null) ?? undefined,
-                  }),
-                  ...("aside" in msg && { aside: msg.aside as Message["aside"] }),
-                  ...("forkableSessionId" in msg && {
-                    forkableSessionId:
-                      (msg.forkableSessionId as string | null | undefined) ?? undefined,
-                  }),
-                  ...(m.kind === "user" && { pendingDelivery }),
-                  ...(events && { events }),
-                  ...(context !== undefined && { context }),
-                  ...(effort && { effort }),
-                  ...(thinking && { thinking }),
+    this.updateWorkspace(workspaceId, (w) => ({
+      ...w,
+      queued: (msg.queued as boolean | undefined) ?? w.queued,
+      messages: keepList(
+        w.messages,
+        w.messages.map((m) =>
+          m.id !== messageId
+            ? m
+            : keepRecord(m, {
+                ...withoutLiveTiming(m),
+                status,
+                content,
+                ...("queuedFor" in msg && {
+                  queuedFor: (msg.queuedFor as string | null) ?? undefined,
+                  canPromote: msg.canPromote === true || undefined,
                 }),
-          ),
+                ...("steering" in msg && { steering: msg.steering === true || undefined }),
+                ...("quote" in msg && {
+                  quote: (msg.quote as MessageQuote | null) ?? undefined,
+                }),
+                ...("aside" in msg && { aside: msg.aside as Message["aside"] }),
+                ...(m.kind === "user" && { pendingDelivery }),
+                ...(events && { events }),
+                ...(context !== undefined && { context }),
+                ...(effort && { effort }),
+                ...(thinking && { thinking }),
+              }),
         ),
-      };
-    });
+      ),
+    }));
   }
 
   dispose(): void {

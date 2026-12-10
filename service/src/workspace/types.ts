@@ -1,3 +1,4 @@
+import type { Backend } from "../config/presets";
 import type {
   StreamEvent,
   SessionState,
@@ -9,9 +10,7 @@ import type {
   PromptEnvelope,
   DispatchAttempt,
   ExtensionUiSnapshot,
-  PiForkAnchor,
 } from "../session/types";
-import type { Backend } from "../config/presets";
 import type { ScheduledMessage } from "../../../shared/schedule";
 import type { GeminiPoolRouter } from "../quota/gemini-pools";
 import type { ScheduleStore } from "./schedule-store";
@@ -125,6 +124,8 @@ export interface Message {
   // The complete composer quote, unlike the truncated display forwardRef.
   // Kept so cancelling a queued input can restore the original draft.
   quote?: MessageQuote;
+  // Full quoted passage persisted for aside follow-up/handoff context (stripped on wire).
+  asideQuote?: { fromAgent: string; content: string };
   // Sent by another session rather than typed by the user.
   from?: MessageOrigin;
   // Queued-message bookkeeping: which agent will run it and the fully built
@@ -144,12 +145,6 @@ export interface Message {
   // fast mode, and the context occupancy reported when it finished.
   effort?: string;
   fast?: boolean;
-  // Pi replies: the exact session leaf the clean turn finished at. Persisted
-  // server-side so an aside fork can branch from this reply; stripped from
-  // every wire form of the message and projected as `forkableSessionId`.
-  piForkAnchor?: PiForkAnchor;
-  // Wire only: the Pi session ID that owns this reply's fork anchor.
-  forkableSessionId?: string;
   // Agent replies: the model the turn ran on (an agent's model can change).
   model?: string;
   context?: ContextUsage | null;
@@ -176,10 +171,7 @@ export interface AgentInfo {
   // Named account from config [accounts.*]; undefined = local login.
   account?: string;
   handoff?: AgentHandoffSeed;
-  // Runtime projection (never persisted on the agent): the active Pi session
-  // ID when this agent is idle and forkable, or null when busy, stopped,
-  // queued, unloaded, archived, or not Pi.
-  forkableSessionId?: string | null;
+  backend?: Backend;
 }
 
 // Wire form of an agent: info plus transient runtime state.

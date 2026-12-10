@@ -15,6 +15,7 @@ import { AgentAvatar, Avatar, isImageAvatar } from "../workspace/avatar";
 import { shortModel } from "../workspace/models";
 import { MessageStatus } from "./AgentMessageHeader";
 import { TurnRunningContext } from "./EventItem";
+import { ForwardReference, type AsideJumpTarget } from "./MessageActions";
 import { PendingDeliveryStatus, QueuedBadge } from "./QueuedDelivery";
 import { StepTimeline } from "./StepTimeline";
 import { TurnFooter } from "./TurnStatus";
@@ -37,12 +38,16 @@ export function isAdvisorStreaming(agent: AgentInfo, messages: readonly Message[
 export function AsideTurnRow({
   item,
   aside,
+  parentAgents,
   user,
   openMenuKey,
   onToggleMenu,
   onCloseMenu,
   onQuoteSingle,
   onPromoteRequest,
+  onJumpToMessage,
+  onJumpToAside,
+  onJumpToWorkspaceMessage,
   onOpenRaw,
   onLoadDetails,
   onCancelSubagent,
@@ -51,12 +56,16 @@ export function AsideTurnRow({
 }: {
   item: AsideDisplayItem<Message>;
   aside: Workspace;
+  parentAgents?: AgentInfo[];
   user: typeof DEFAULT_USER;
   openMenuKey: { id: string; align: "left" | "right" } | null;
   onToggleMenu: (id: string, align: "left" | "right") => void;
   onCloseMenu: () => void;
   onQuoteSingle: (aside: Workspace, msg: Message) => void;
   onPromoteRequest: (aside: Workspace, advisor: AgentInfo) => void;
+  onJumpToMessage?: (messageId: string) => void;
+  onJumpToAside?: (target: AsideJumpTarget) => void;
+  onJumpToWorkspaceMessage?: (workspaceId: string, messageId: string) => void;
   onOpenRaw?: (request: RawViewRequest) => void;
   onLoadDetails?: (asideId: string, messageId: string) => void;
   onCancelSubagent?: (asideId: string, agentId: string, taskId: string) => void;
@@ -139,6 +148,16 @@ export function AsideTurnRow({
               return null;
             })}
           </div>
+          {msg.forwardRef && (
+            <ForwardReference
+              forward={msg.forwardRef}
+              workspaceId={aside.aside?.parentWorkspaceId}
+              agents={parentAgents ? [...aside.agents, ...parentAgents] : aside.agents}
+              onJumpToMessage={onJumpToMessage}
+              onJumpToAside={onJumpToAside}
+              onJumpToWorkspaceMessage={onJumpToWorkspaceMessage}
+            />
+          )}
           {msg.content && (
             <div className="aside-turn-content message-content" onCopy={copySelectionAsMarkdown}>
               {renderMentionContent(msg.content, aside.agents)}

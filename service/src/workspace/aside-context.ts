@@ -129,14 +129,23 @@ export function buildAsidePrompt(opts: {
   agents: ReadonlyMap<string, AgentInfo>;
   targetAgentId: string;
   userText: string;
+  quoteBlock?: string;
   carryForwardReply?: { content: string; timestamp: number };
   // The fanout group the target's own queued input belongs to: its question
   // arrives as `userText` below, so the collapsed historical `You:` turn for
   // the same group must not repeat it (a peer may already have answered it).
   excludeFanout?: string;
 }): { prompt: string; included: string[] } {
-  const { aside, messages, agents, targetAgentId, userText, carryForwardReply, excludeFanout } =
-    opts;
+  const {
+    aside,
+    messages,
+    agents,
+    targetAgentId,
+    userText,
+    quoteBlock,
+    carryForwardReply,
+    excludeFanout,
+  } = opts;
   const { doneReplyInputIds, failedReplyInputIds } = collectAsideReplyInputMaps(messages);
   const repliedByAgent = collectRepliedInputIdsByAgent(messages, targetAgentId);
   const firstPrompt = !hasAcceptedAsideTurn(messages, targetAgentId);
@@ -161,7 +170,16 @@ export function buildAsidePrompt(opts: {
         continue;
       if (seen && item.inputs.some((inp) => seen.has(inp.id))) continue;
       included.push(item.primary.id);
-      turnBlocks.push(`You:\n${item.primary.content}`);
+      const quotedContent =
+        item.primary.asideQuote?.content ??
+        item.primary.quote?.content ??
+        item.primary.forwardRef?.preview;
+      const quotedFrom =
+        item.primary.asideQuote?.fromAgent ?? item.primary.forwardRef?.fromAgent ?? "message";
+      const quotedPrefix = quotedContent
+        ? `[Quoted from ${quotedFrom}]:\n${quotedContent}\n\n`
+        : "";
+      turnBlocks.push(`You:\n${quotedPrefix}${item.primary.content}`);
       continue;
     }
     const reply = item.message;
@@ -209,6 +227,9 @@ export function buildAsidePrompt(opts: {
   for (const name of streamingNames) {
     sections.push(`(${name} still replying — omitted)`);
   }
+  if (quoteBlock?.trim()) {
+    sections.push(quoteBlock);
+  }
   if (userText.trim()) {
     sections.push(userText);
   }
@@ -234,7 +255,16 @@ export function formatAsideTranscriptForHandoff(
         )
       )
         continue;
-      turns.push(`You:\n${item.primary.content}`);
+      const quotedContent =
+        item.primary.asideQuote?.content ??
+        item.primary.quote?.content ??
+        item.primary.forwardRef?.preview;
+      const quotedFrom =
+        item.primary.asideQuote?.fromAgent ?? item.primary.forwardRef?.fromAgent ?? "message";
+      const quotedPrefix = quotedContent
+        ? `[Quoted from ${quotedFrom}]:\n${quotedContent}\n\n`
+        : "";
+      turns.push(`You:\n${quotedPrefix}${item.primary.content}`);
       continue;
     }
     const reply = item.message;

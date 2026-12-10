@@ -307,20 +307,24 @@ export class WorkspaceDispatcher {
 
   // A busy agent queues manual input, behind a pending retry but ahead of an
   // automatic carry-on. A paired outage continuation has its own priority.
-  async admitManual(
+  startManual(
     agent: AgentEntry,
     content: string,
     prompt: string,
     { images, forwardRef, quote, aside, attachmentIds }: ManualInput,
     allowPair: boolean,
     onAccepted?: () => void,
-  ): Promise<void> {
+  ): Promise<void> | undefined {
     const { admission, busy } = this.manualAdmission(agent, allowPair);
     const msg = makeUserMessage(content, busy ? "queued" : "starting", {
       images,
       forwardRef,
       ...(aside && { aside }),
       ...(busy && { quote }),
+      ...(aside &&
+        quote && {
+          asideQuote: { fromAgent: forwardRef?.fromAgent ?? "message", content: quote.content },
+        }),
       queuedFor: agent.info.id,
     });
     this.enqueueManualInput(
@@ -336,6 +340,18 @@ export class WorkspaceDispatcher {
     );
     const sending = busy ? undefined : this.dispatchPrompt(agent, msg.queuedEnvelope!, msg);
     onAccepted?.();
+    return sending;
+  }
+
+  async admitManual(
+    agent: AgentEntry,
+    content: string,
+    prompt: string,
+    input: ManualInput,
+    allowPair: boolean,
+    onAccepted?: () => void,
+  ): Promise<void> {
+    const sending = this.startManual(agent, content, prompt, input, allowPair, onAccepted);
     if (sending) await sending;
   }
 

@@ -17,8 +17,8 @@ import { PiSession } from "../../src/session/pi";
 import { readLifecycle } from "../../src/session/lifecycle";
 import {
   createPiBranchedSession,
-  readSessionLeafId,
-  readSessionLeafIdCached,
+  entriesStrict,
+  validatePiLeafChain,
 } from "../../src/session/pi-storage";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { SessionConfig, SessionState, StreamEvent } from "../../src/session/types";
@@ -1253,36 +1253,6 @@ describe("aside fork Pi session anchoring", { tags: ["fast"] }, () => {
     const config = { cwd: dir, effort: "high", initialSession: initial, ...over.config };
     return { dir, file, h: harness({ ...over, config }) };
   }
-  function repairHarnessEntry(file: string): string | null {
-    const lines = fs.readFileSync(file, "utf8").trim().split("\n");
-    let previousId: string | null = null;
-    const repaired = lines.map((line, index) => {
-      if (index === 0) return line;
-      const entry = JSON.parse(line) as Record<string, unknown>;
-      entry.id = typeof entry.id === "string" && entry.id ? entry.id : `harness-user-${index}`;
-      if (!(entry.parentId === null || (typeof entry.parentId === "string" && entry.parentId)))
-        entry.parentId = previousId;
-      previousId = String(entry.id);
-      return JSON.stringify(entry);
-    });
-    fs.writeFileSync(file, repaired.join("\n") + "\n");
-    return previousId;
-  }
-  const appendEntries = (h: SessionHarness, entries: object[]) => {
-    const body = entries.map((e) => JSON.stringify(e)).join("\n") + "\n";
-    fs.appendFileSync(h.clients[0].sessionFile, body);
-  };
-  async function settledTurn(append: (parentId: string | null) => object[], aborted = false) {
-    const h = harness({ state: confirmed });
-    await h.session.send("second question");
-    h.emit(piFrame("agent_start"));
-    h.emit(capturedUserEnd("second question"));
-    appendEntries(h, append(repairHarnessEntry(h.clients[0].sessionFile)));
-    h.emit(assistantEnd([{ type: "text", text: "answer" }]));
-    h.emit({ type: "agent_settled", ...(aborted ? { aborted: true } : {}) });
-    return h;
-  }
-  const lastResult = (h: SessionHarness) => h.done.mock.calls.at(-1)![0];
   function branchTo(dir: string, file: string, id: string, leafId: string, out: string) {
     return createPiBranchedSession({
       source: { file, id },
@@ -1301,80 +1271,6 @@ describe("aside fork Pi session anchoring", { tags: ["fast"] }, () => {
     expect(h.clients[0].wire).toContainEqual(
       expect.objectContaining({ type: "set_thinking_level", level: "high" }),
     );
-  });
-  it("attaches piForkAnchor to a clean result; interrupted or broken chain attaches none", async () => {
-    const clean = await settledTurn((p) => [sessionMessage("leaf-1", p, A)]);
-    expect(lastResult(clean).piForkAnchor).toEqual({
-      sessionId: "saved",
-      sessionFile: clean.clients[0].sessionFile,
-      leafId: "leaf-1",
-    });
-    const interrupted = await settledTurn((p) => [sessionMessage("leaf-1", p, A)], true);
-    const broken = await settledTurn(() => [E("message", "leaf-1", "ghost", { message: A })]);
-    for (const turned of [interrupted, broken])
-      expect(lastResult(turned).piForkAnchor).toBeUndefined();
-  });
-  it("publishes forkableSessionId on idle when terminal session stats fail", async () => {
-    const h = harness();
-    const idleEvents: Array<Record<string, unknown>> = [];
-    const donePatches: Array<Record<string, unknown> | undefined> = [];
-    const { ws, agent } = workspaceWithPi(h, {
-      onAgentIdle: (w, a, f) =>
-        idleEvents.push({ workspaceId: w, agentId: a, forkableSessionId: f }),
-      onMessageDone: (_w, _id, _s, _c, _e, patch) => donePatches.push(patch),
-    });
-    await h.session.ensureStarted();
-    const rpc = h.clients[0].rpc;
-    const stats = vi.spyOn(rpc, "getSessionStats").mockRejectedValue(new Error("no stats"));
-    await ws.sendMessage("second question", agent.id);
-    h.emit(piFrame("agent_start"));
-    h.emit(capturedUserEnd("second question"));
-    appendEntries(h, [sessionMessage("leaf-1", repairHarnessEntry(h.clients[0].sessionFile), A)]);
-    h.emit(assistantEnd([{ type: "text", text: "answer" }]));
-    h.emit({ type: "agent_settled" });
-    expect(stats).toHaveBeenCalled();
-    const sessionId = h.session.getState().sessionId!;
-    const reply = ws.getMessages().at(-1)!;
-    expect(reply).toMatchObject({ kind: "agent", status: "done" });
-    expect(reply.piForkAnchor?.leafId).toBe("leaf-1");
-    expect(donePatches.at(-1)).toMatchObject({ forkableSessionId: sessionId });
-    expect(idleEvents.at(-1)).toMatchObject({
-      workspaceId: ws.id,
-      agentId: agent.id,
-      forkableSessionId: sessionId,
-    });
-    expect(ws.agentInfo(ws.agents.get(agent.id)!).forkableSessionId).toBe(sessionId);
-  });
-  it("records piForkAnchor and exposes forkableSessionId on an unprompted Pi wakeup turn", async () => {
-    const h = harness({ state: confirmed });
-    const idleEvents: Array<Record<string, unknown>> = [];
-    const donePatches: Array<Record<string, unknown> | undefined> = [];
-    const { ws, agent } = workspaceWithPi(h, {
-      onAgentIdle: (w, a, f) =>
-        idleEvents.push({ workspaceId: w, agentId: a, forkableSessionId: f }),
-      onMessageDone: (_w, _id, _s, _c, _e, patch) => donePatches.push(patch),
-    });
-    await h.session.ensureStarted();
-    const parentId = repairHarnessEntry(h.clients[0].sessionFile);
-    h.emit(piFrame("agent_start"));
-    appendEntries(h, [sessionMessage("wake-leaf", parentId, A)]);
-    h.emit(assistantEnd([{ type: "text", text: "wakeup answer" }]));
-    h.emit({ type: "agent_settled" });
-    const sessionId = h.session.getState().sessionId!;
-    const reply = ws.getMessages().at(-1)!;
-    expect(reply).toMatchObject({ kind: "agent", status: "done" });
-    expect(reply.piForkAnchor).toEqual({
-      sessionId,
-      sessionFile: h.clients[0].sessionFile,
-      leafId: "wake-leaf",
-    });
-    expect(donePatches.at(-1)).toMatchObject({ forkableSessionId: sessionId });
-    expect(idleEvents.at(-1)).toMatchObject({
-      workspaceId: ws.id,
-      agentId: agent.id,
-      forkableSessionId: sessionId,
-    });
-    expect(ws.agentInfo(ws.agents.get(agent.id)!).forkableSessionId).toBe(sessionId);
   });
   async function awaitHeldFrame(h: SessionHarness, client: number, match: object, type: string) {
     await vi.waitFor(() =>
@@ -1409,9 +1305,9 @@ describe("aside fork Pi session anchoring", { tags: ["fast"] }, () => {
       leafId: "a1",
       targetDir: path.join(dir, "historical-out"),
     });
-    expect(readSessionLeafId(branched, dir)).toBe("a1");
+    expect(entriesStrict(branched, dir).at(-1)?.id).toBe("a1");
   });
-  it("rejects manual dispatch and omits wakeup anchor when Pi session header mismatches", async () => {
+  it("rejects manual dispatch when Pi session header mismatches", async () => {
     const h = harness();
     await h.session.ensureStarted();
     const state = h.session.getState();
@@ -1421,12 +1317,11 @@ describe("aside fork Pi session anchoring", { tags: ["fast"] }, () => {
     expect(res).toMatchObject({ disposition: "rejected" });
     expect(h.clients[0].wire.find((f) => f.type === "prompt")).toBeUndefined();
 
-    // Autonomous wake against the same unreadable/mismatched file settles without piForkAnchor.
+    // Autonomous wake against the same mismatched file still settles cleanly.
     const client = h.clients[0];
     client.event(piFrame("agent_start"));
     finishRecordedAssistant(client.event);
     expect(h.done).toHaveBeenCalledOnce();
-    expect(h.done.mock.calls[0][0].piForkAnchor).toBeUndefined();
   });
   it("readOnly Pi session filters panel tools to read-only (excluding ask_questions) without duplicating instructions", async () => {
     const { READ_ONLY_ADVISOR_INSTRUCTIONS } = await import("../../../shared/aside");
@@ -1483,12 +1378,14 @@ describe("aside fork Pi session anchoring", { tags: ["fast"] }, () => {
       const compaction = E("compaction", "c1", "a1", { firstKeptEntryId });
       writeSession(file, sessionId, dir, [U1, A1, compaction, U2]);
       const branched = branchTo(dir, file, sessionId, "u2", `${firstKeptEntryId}-out`);
-      expect(readSessionLeafId(branched, dir)).toBe("u2");
+      expect(entriesStrict(branched, dir).at(-1)?.id).toBe("u2");
     }
     const file = path.join(dir, "dangling-compaction.jsonl");
     const dangling = E("compaction", "c1", "a1", { firstKeptEntryId: "missing" });
     writeSession(file, "dangling-session", dir, [U1, A1, dangling, U2]);
-    expect(readSessionLeafId({ file, id: "dangling-session" }, dir)).toBeNull();
+    expect(() =>
+      validatePiLeafChain(entriesStrict({ file, id: "dangling-session" }, dir), "u2"),
+    ).toThrow("firstKeptEntryId");
     expect(() => branchTo(dir, file, "dangling-session", "u2", "out")).toThrow("firstKeptEntryId");
   });
   it("branching accepts context_edit replacements and Pi builds the branched context", () => {
@@ -1505,25 +1402,12 @@ describe("aside fork Pi session anchoring", { tags: ["fast"] }, () => {
       const edit = E("context_edit", "edit1", "a1", { targetId: "a1", replacement });
       writeSession(file, "context-edit-session", dir, [U1, A1, edit]);
       const branched = branchTo(dir, file, "context-edit-session", "edit1", "out");
-      expect(readSessionLeafId(branched, dir)).toBe("edit1");
+      expect(entriesStrict(branched, dir).at(-1)?.id).toBe("edit1");
       const context = SessionManager.open(branched.file).buildSessionContext();
       expect(context.messages.map((m) => ("content" in m ? m.content : undefined))).toEqual(
         expected,
       );
     }
-  });
-  it("readSessionLeafIdCached reflects appends and replacement; missing fails closed", () => {
-    const dir = temp();
-    const file = path.join(dir, "cached-leaf.jsonl");
-    const native = { file, id: "cached-leaf-session" };
-    writeSession(file, native.id, dir, [U1, A1]);
-    expect(readSessionLeafIdCached(native, dir)).toBe("a1");
-    fs.appendFileSync(file, JSON.stringify(sessionMessage("u2", "a1", U)) + "\n");
-    expect(readSessionLeafIdCached(native, dir)).toBe("u2");
-    writeSession(file, native.id, dir, [U1]);
-    expect(readSessionLeafIdCached(native, dir)).toBe("u1");
-    const missing = { file: path.join(dir, "missing.jsonl"), id: native.id };
-    expect(readSessionLeafIdCached(missing, dir)).toBeNull();
   });
   it("emits config_applied only after a held setEffort RPC settles", async () => {
     const h = harness({ holdCommand: "set_thinking_level" });

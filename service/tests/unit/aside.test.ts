@@ -2811,9 +2811,30 @@ describe("Server aside lifecycle & protocol isolation", () => {
     }
 
     const allGuestsUsed = new Set(ASIDE_GUEST_POOL.map((g) => g.name));
-    expect(resolvePersona("deepseek/deepseek-v4-pro", allGuestsUsed)).toEqual({
+    expect(
+      resolveAsidePersona({
+        modelId: "deepseek/deepseek-v4-pro",
+        parentAgents,
+        presets: boundPresets,
+        usedNames: allGuestsUsed,
+        currentModels: ["m-1", "m-2", "m-3"],
+      }),
+    ).toEqual({
       kind: "exhausted",
       limit: ASIDE_GUEST_LIMIT,
+    });
+    // Primary parent model still fits in its dedicated 0/1 seat alongside 3 guests.
+    expect(
+      resolveAsidePersona({
+        modelId: "antigravity-acp/gemini-4-carbon",
+        parentAgents,
+        presets: boundPresets,
+        usedNames: allGuestsUsed,
+        currentModels: ["m-1", "m-2", "m-3"],
+      }),
+    ).toMatchObject({
+      kind: "resolved",
+      persona: { name: "Allen", source: "parent" },
     });
   });
 
@@ -3608,10 +3629,18 @@ describe("aside routing, validation, and unified set_effort (Commit 5 regression
     expect(second.attachmentIds).toContain("anchor.png");
   });
 
-  it("caps guests at three per aside and rejects a fourth draft pick or sequential invite", async () => {
+  it("caps non-primary advisors at three per aside while allowing 0/1 primary model (max 4 total)", async () => {
     const { family, hub } = hubFamily({
-      models: () => piModels("guest-model-1", "guest-model-2", "guest-model-3", "guest-model-4"),
+      models: () =>
+        piModels(
+          "guest-model-1",
+          "guest-model-2",
+          "guest-model-3",
+          "guest-model-4",
+          "openai-codex/gpt-5.4",
+        ),
     });
+    const primaryModel = [...family.parent.agents.values()][0].info.model;
     await expect(
       sendAside(hub, "review", {
         anchorMessageId: "m-anchor-2",
@@ -3622,7 +3651,7 @@ describe("aside routing, validation, and unified set_effort (Commit 5 regression
           advisorSpec("guest-model-4"),
         ],
       }),
-    ).rejects.toThrow(/guest limit/);
+    ).rejects.toThrow(/guest limit \(3\)/);
     expect(family.registry.findAsideByAnchor(family.parent.id, "m-anchor-2")).toBeUndefined();
 
     const sent = await sendAside(hub, "review", {
@@ -3635,8 +3664,11 @@ describe("aside routing, validation, and unified set_effort (Commit 5 regression
     });
     expect(sent.aside.agents.size).toBe(3);
     await expect(hub.inviteAdvisor(sent.aside.id, advisorSpec("guest-model-4"))).rejects.toThrow(
-      /guest limit/,
+      /guest limit \(3\)/,
     );
+    // Parent primary/lead model still fits in its 0/1 seat alongside the 3 guests (total 4).
+    await hub.inviteAdvisor(sent.aside.id, advisorSpec(primaryModel));
+    expect(sent.aside.agents.size).toBe(4);
   });
 
   it("resolves identity server-side against bound and unbound preset names", async () => {

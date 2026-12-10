@@ -11,15 +11,7 @@ import type { PanelToolset } from "./panel-tools";
 import { classifyNetworkFailure } from "./network-failure";
 import * as storage from "../storage/layout";
 import { lifecycleWriter, type LifecycleRecord } from "./lifecycle";
-import {
-  attachments,
-  dispatchAttempt,
-  entriesStrict,
-  persistedInput,
-  tryPiEntryCount,
-  validatePiLeafChain,
-  verifySessionHeader,
-} from "./pi-storage";
+import { attachments, dispatchAttempt, persistedInput, verifySessionHeader } from "./pi-storage";
 import { compactionEntries, completedCompaction } from "./pi-compaction";
 import { futureReset } from "../quota/reset";
 import { applyNonInteractiveGitEnv } from "./git-env";
@@ -117,7 +109,6 @@ class Turn {
   ultraLimit?: ReturnType<typeof piUltraLimit>;
   refusal = "";
   attempt?: host.DispatchAttempt;
-  beforeEntryCount?: number;
   modelStep = "";
   wakeAnnounced = false;
   nextTrigger = "";
@@ -869,9 +860,6 @@ export class PiSession extends HostSessionBase {
       const opening = this.opening;
       if (!opening?.attempt) this.opening = undefined;
       const turn = new Turn();
-      turn.beforeEntryCount = this.native
-        ? tryPiEntryCount(this.native, this.config.cwd)
-        : undefined;
       this.set({ phase: "running", engine, turn });
       if (!opening?.attempt) {
         this.beginProviderTurn();
@@ -1174,56 +1162,6 @@ export class PiSession extends HostSessionBase {
               }) === "transient" && { networkFailure: true }),
           }
         : { kind: "result", content: turn.reply.text, effort: this.catalog.effort, interrupted };
-    // A clean finished turn parks the session at its last JSONL entry; record
-    // that exact leaf so a later aside fork can branch at this reply.
-    // The leaf must prove THIS turn: strictly read the entries appended
-    // after the turn began, requiring the validated root-to-leaf chain for
-    // the final entry to contain a newly appended assistant entry, and a
-    // final entry with an id whose parent chain terminates cleanly at an
-    // explicit `parentId === null` root (validatePiLeafChain). A leaf on a
-    // sibling branch that omits the appended assistant does not prove this
-    // turn. Interrupted, failed, truncated, missing-parentId, or otherwise
-    // unidentifiable leaves get no anchor (fail closed).
-    const beforeEntryCount = turn.attempt?.beforeEntryCount ?? turn.beforeEntryCount;
-    if (
-      terminal.kind === "result" &&
-      !interrupted &&
-      !failure &&
-      this.native &&
-      beforeEntryCount !== undefined
-    ) {
-      const native = this.native;
-      try {
-        const allEntries = entriesStrict(native, this.config.cwd);
-        const appended = allEntries.slice(beforeEntryCount);
-        const last = appended[appended.length - 1];
-        if (
-          Number.isSafeInteger(beforeEntryCount) &&
-          beforeEntryCount >= 0 &&
-          appended.length > 0 &&
-          typeof last?.id === "string" &&
-          last.id
-        ) {
-          const appendedIds = new Set(appended.map((entry) => entry.id));
-          const chain = validatePiLeafChain(allEntries, last.id);
-          if (
-            chain.some(
-              (entry) =>
-                appendedIds.has(entry.id) &&
-                entry.type === "message" &&
-                entry.message?.role === "assistant",
-            )
-          )
-            terminal.piForkAnchor = {
-              sessionId: native.id,
-              sessionFile: native.file,
-              leafId: last.id,
-            };
-        }
-      } catch {
-        // Malformed/truncated JSONL: fail closed with no anchor.
-      }
-    }
 
     if (swallowed?.error) {
       const isolated = this.close(swallowed.error, true);

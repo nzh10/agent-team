@@ -27,14 +27,17 @@ import type { UiDialogRequest as WireDialog } from "../../../shared/ui-dialog";
 export {
   ASIDE_GUEST_LIMIT,
   ASIDE_GUEST_POOL,
+  asidePrimaryModelId,
   clipAsidePreview,
+  countAsideOtherAdvisors,
   countAsideTurns,
   defaultAsideTargetId,
   extractAsideMentions,
   isAcceptedAsideReply,
-  isAsideGuestModel,
   isAsideGuestName,
-  isAsideGuestPoolExhausted,
+  isAsideModelCapped,
+  isForkableAnchorReply,
+  isInterruptedReplyContent,
   projectAsideDisplayItems,
   resolveAsidePersona,
 } from "../../../shared/aside";
@@ -296,7 +299,6 @@ export interface Message {
   aside?: AsideMessageMeta;
   asideDivider?: AsideDividerMeta;
   localCommand?: boolean;
-  forkableSessionId?: string;
 }
 
 export interface AgentInfo {
@@ -330,9 +332,7 @@ export interface AgentInfo {
   context?: ContextUsage | null;
   // The scheduled wake-up it sleeps until.
   wake?: { at: number; reason: string } | null;
-  // Active Pi session id eligible for aside forking; null when busy, not Pi,
-  // or its session cannot be forked right now.
-  forkableSessionId?: string | null;
+  backend?: "pi" | "codex";
   handoff?: AgentHandoffSeed;
 }
 

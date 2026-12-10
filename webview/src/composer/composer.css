@@ -915,7 +915,7 @@
   &.joined {
     opacity: 0.72;
   }
-  &.guest-capped {
+  &.advisor-capped {
     opacity: 0.5;
   }
 }

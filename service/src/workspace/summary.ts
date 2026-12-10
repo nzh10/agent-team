@@ -28,10 +28,8 @@ function shortSummary(text: string): string {
 }
 
 export function toWireEvent(e: StreamEvent): StreamEvent {
-  // The Pi fork anchor is server-side proof, never sent raw to clients.
-  const wire = e.piForkAnchor ? withoutForkAnchor(e) : e;
-  if (!wire.subagent) return wire;
-  const sa = wire.subagent;
+  if (!e.subagent) return e;
+  const sa = e.subagent;
   return {
     kind: e.kind,
     content: "",
@@ -58,11 +56,6 @@ export function toWireEvent(e: StreamEvent): StreamEvent {
           : undefined,
     }),
   };
-}
-
-function withoutForkAnchor(e: StreamEvent): StreamEvent {
-  const { piForkAnchor: _anchor, ...rest } = e;
-  return rest;
 }
 
 export function toWireStreamEvent(e: StreamEvent, message: Message): StreamEvent {
@@ -159,11 +152,13 @@ export type WireMessageOptions = { unreported?: boolean };
 /** Strip persistence-only dispatch fields before broadcasting a message over WS. */
 export function wireMessage(m: Message, opts?: WireMessageOptions): Message {
   const hasSubagent = m.events?.some((e) => e.subagent) ?? false;
+  const hasLegacyAnchor = "piForkAnchor" in m;
   if (
     !hasSubagent &&
+    !hasLegacyAnchor &&
     m.queuedEnvelope === undefined &&
     m.dispatchAttempt === undefined &&
-    m.piForkAnchor === undefined
+    m.asideQuote === undefined
   )
     return m;
   return { ...wireFields(m, opts), ...(hasSubagent && { events: m.events?.map(toWireEvent) }) };
@@ -174,14 +169,16 @@ export function toWireMessage(m: Message): Message {
 }
 
 function wireFields(m: Message, opts?: WireMessageOptions): Message {
-  const { queuedEnvelope: _queued, dispatchAttempt: _attempt, piForkAnchor, ...wire } = m;
-  const forkableSessionId =
-    m.kind === "agent" && m.status === "done" && !m.localCommand && piForkAnchor?.sessionId
-      ? piForkAnchor.sessionId
-      : undefined;
+  // Strip server-only fields (including legacy persisted piForkAnchor paths).
+  const {
+    queuedEnvelope: _queued,
+    dispatchAttempt: _attempt,
+    asideQuote: _asideQuote,
+    piForkAnchor: _legacyAnchor,
+    ...wire
+  } = m as Message & { piForkAnchor?: unknown };
   return {
     ...wire,
-    ...(forkableSessionId !== undefined && { forkableSessionId }),
     ...(canPromoteQueued(m, opts) && { canPromote: true }),
   };
 }

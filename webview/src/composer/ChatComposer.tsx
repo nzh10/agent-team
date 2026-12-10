@@ -454,7 +454,6 @@ export const ChatComposer = memo(function ChatComposer({
         )}
       </div>
       {quotedMsg &&
-        !inAsideScope &&
         !isBundledQuote &&
         (() => {
           // An aside quote jumps via its aside target (its parent root), never the
@@ -480,7 +479,8 @@ export const ChatComposer = memo(function ChatComposer({
           };
           const QuotePreview = canJump ? "button" : "div";
           const author =
-            quoteAgent?.name ?? (quotedMsg.from ? originLabel(quotedMsg.from) : "User");
+            quoteAgent?.name ??
+            (quotedMsg.from ? originLabel(quotedMsg.from) : (quotedMsg.authorName ?? "User"));
           const preview =
             quotedMsg.content.slice(0, 100) + (quotedMsg.content.length > 100 ? "..." : "");
           return (

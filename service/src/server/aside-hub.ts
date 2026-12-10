@@ -4,9 +4,11 @@ import {
   countAsideTurns,
   defaultAsideTargetId,
   extractAsideMentions,
+  hasAssistantTurnEvidence,
   isAcceptedAsideReply,
-  isAsideGuestModel,
   isAsideGuestName,
+  isForkableAnchorReply,
+  isInterruptedReplyContent,
   readOnlyEnforcementFor,
   resolveAsidePersona,
   type AsideAdvisorSpec,
@@ -27,7 +29,7 @@ import { prepareSessionAttachments, type AttachedImage } from "../session/handle
 import {
   createPiBranchedSession,
   entriesStrict,
-  validatePiLeafChain,
+  resolvePiForkLeaf,
   type NativeSession,
 } from "../session/pi-storage";
 import { resolveInstanceDir, yaatLayout } from "../storage/layout";
@@ -41,7 +43,14 @@ import {
 } from "../workspace/aside-context";
 import { genId } from "../workspace/dispatcher";
 import type { HistoryResidency } from "../workspace/history-residency";
-import type { AgentEntry, AgentInfo, Message, WorkspaceInfo } from "../workspace/types";
+import type {
+  AgentEntry,
+  AgentInfo,
+  ForwardRef,
+  Message,
+  MessageQuote,
+  WorkspaceInfo,
+} from "../workspace/types";
 import { isRetryPending } from "../workspace/types";
 import { originLabel, Workspace, type WorkspaceCallbacks } from "../workspace/workspace";
 import type { WorkspaceRegistry } from "./workspace-registry";
@@ -217,6 +226,14 @@ export class AsideHub {
     }
     if (anchorMsg.kind !== "agent" || !anchorMsg.agentId)
       fail("Fork aside requires an anchored agent reply; a user message cannot be forked");
+    if (
+      anchorMsg.status !== "done" ||
+      anchorMsg.localCommand ||
+      !hasAssistantTurnEvidence(anchorMsg)
+    )
+      fail("Fork aside requires a completed agent reply");
+    if (isInterruptedReplyContent(anchorMsg.content))
+      fail("Fork aside requires a completed, uninterrupted agent reply");
     const entry = parent.agents.get(anchorMsg.agentId);
     if (!entry) fail("Fork aside author not found in the parent workspace");
     const state = entry.session.getState();
@@ -226,16 +243,12 @@ export class AsideHub {
       fail(
         `Fork aside model ${spec.model.trim()} does not match the anchored reply author's model ${entry.info.model}`,
       );
-    // Reply model must still match the author's current model.
-    if (anchorMsg.model !== undefined && anchorMsg.model !== entry.info.model)
-      fail(
-        `Fork aside anchored reply model ${anchorMsg.model} does not match the anchored author's current model ${entry.info.model}`,
-      );
     const busy =
       entry.session.isRunning ||
       !!entry.live.currentMsg ||
       entry.dispatch.phase.kind !== "idle" ||
       isRetryPending(entry.dispatch.hold) ||
+      Boolean(entry.turns.input?.stopped) ||
       (entry.session.runState !== undefined && entry.session.runState !== "idle") ||
       parent.messages.some(
         (m) =>
@@ -244,27 +257,84 @@ export class AsideHub {
             (m.status === "queued" || m.status === "starting" || m.status === "dispatching")),
       );
     if (busy) fail("Fork aside author is busy; wait for the current turn to finish");
-    const anchor = anchorMsg.piForkAnchor;
-    if (anchorMsg.status !== "done" || !anchor)
-      fail("Fork aside anchor reply has no verified Pi fork point");
+    if (!state.sessionId || !state.sessionFile)
+      fail("Fork aside requires an active Pi session for the anchored reply author");
+
+    const anchorIdx = parent.messages.findIndex((m) => m.id === anchorMsg.id);
     if (
-      !state.sessionId ||
-      !state.sessionFile ||
-      anchor.sessionId !== state.sessionId ||
-      anchor.sessionFile !== state.sessionFile
-    )
-      fail("Fork aside anchor session no longer matches the author's current Pi session");
-    // allowArchived: parent unarchives only after fork succeeds.
-    if (parent.forkableSessionIdFor(entry, { allowArchived: true }) !== state.sessionId)
-      fail("Fork aside author's Pi session is not forkable right now");
+      anchorIdx >= 0 &&
+      parent.messages
+        .slice(anchorIdx + 1)
+        .some(
+          (m) =>
+            m.kind === "system" &&
+            m.agentId === entry.info.id &&
+            m.content.endsWith("context cleared"),
+        )
+    ) {
+      fail("Fork aside anchor reply is from before context was cleared");
+    }
+
+    let lastClearIdx = -1;
+    for (let i = parent.messages.length - 1; i >= 0; i--) {
+      const m = parent.messages[i];
+      if (
+        m.kind === "system" &&
+        m.agentId === entry.info.id &&
+        m.content.endsWith("context cleared")
+      ) {
+        lastClearIdx = i;
+        break;
+      }
+    }
+    const postClearMessages = parent.messages.slice(lastClearIdx + 1);
+    const sessionTurns = postClearMessages.filter(
+      (m) =>
+        m.kind === "agent" &&
+        m.agentId === entry.info.id &&
+        m.status === "done" &&
+        !m.localCommand &&
+        hasAssistantTurnEvidence(m),
+    );
+    const turnPos = sessionTurns.findIndex((m) => m.id === anchorMsg.id);
+    const nextTurnTimestamp =
+      turnPos >= 0 && turnPos + 1 < sessionTurns.length
+        ? sessionTurns[turnPos + 1].timestamp
+        : undefined;
+    const forkableReplies = sessionTurns.filter(isForkableAnchorReply);
+    const isEmptyAnchor = anchorMsg.content.trim().length === 0;
+    const sameTextReplies = forkableReplies.filter((m) =>
+      isEmptyAnchor ? m.content.trim().length === 0 : m.content === anchorMsg.content,
+    );
+    const anchorOrdinal = sameTextReplies.findIndex((m) => m.id === anchorMsg.id);
+
     const native = { id: state.sessionId, file: state.sessionFile };
+    let allEntries;
     try {
-      validatePiLeafChain(entriesStrict(native, parent.cwd), anchor.leafId);
-    } catch {
-      fail("Fork aside anchor leaf is no longer valid in the author's Pi session");
+      allEntries = entriesStrict(native, parent.cwd);
+    } catch (error) {
+      // Keep raw filesystem / JSONL path diagnostics server-side only.
+      console.warn(`[aside] failed to read Pi session for ${parent.id}/${anchorMsg.id}:`, error);
+      fail("Author's Pi session file is missing or unreadable");
+    }
+    let leafId: string;
+    try {
+      leafId = resolvePiForkLeaf(allEntries, anchorMsg, {
+        nextTurnTimestamp,
+        ...(anchorOrdinal >= 0 && {
+          anchorOrdinal,
+          totalMatchingReplies: sameTextReplies.length,
+        }),
+      });
+    } catch (error) {
+      fail(
+        error instanceof Error
+          ? error.message
+          : "Fork aside anchor leaf is no longer valid in the author's Pi session",
+      );
     }
     const origin = { workspaceId: parent.id, agentId: entry.info.id, messageId: anchorMsg.id };
-    return { entry, native, leafId: anchor.leafId, origin };
+    return { entry, native, leafId, origin };
   }
 
   private findLatestPriorReply(
@@ -367,29 +437,6 @@ export class AsideHub {
     return usedNames;
   }
 
-  private countUsedGuests(
-    parent: Workspace,
-    presets: readonly AgentPreset[],
-    aside?: Workspace,
-    extraSpecs: readonly AsideAdvisorSpec[] = [],
-  ): number {
-    const parentAgents = [...parent.agents.values()].map((e) => e.info);
-    let count = 0;
-    const seen = new Set<string>();
-    if (aside) {
-      for (const entry of aside.agents.values()) {
-        seen.add(entry.info.model);
-        if (isAsideGuestModel(entry.info.model, parentAgents, presets)) count += 1;
-      }
-    }
-    for (const spec of extraSpecs) {
-      if (seen.has(spec.model)) continue;
-      seen.add(spec.model);
-      if (isAsideGuestModel(spec.model, parentAgents, presets)) count += 1;
-    }
-    return count;
-  }
-
   private specForModel(
     parent: Workspace,
     modelId: string,
@@ -402,6 +449,10 @@ export class AsideHub {
     const deduped = uniquePresets(presets);
     const usedNames = this.collectUsedNames(aside, extraUsedNames);
     const priorPersona = this.priorPersonaForModel(parent.id, modelId, aside?.id);
+    const currentModels = [
+      ...(aside ? [...aside.agents.values()].map((e) => e.info.model) : []),
+      ...extraSpecs.map((s) => s.model),
+    ];
     const resolution = resolveAsidePersona({
       modelId,
       parentAgents: [...parent.agents.values()].map((e) => e.info),
@@ -415,7 +466,7 @@ export class AsideHub {
             agentColor: priorPersona.color,
           }
         : undefined,
-      usedGuestCount: this.countUsedGuests(parent, deduped, aside, extraSpecs),
+      currentModels,
     });
     if (resolution.kind === "exhausted") {
       throw new Error(
@@ -439,13 +490,10 @@ export class AsideHub {
     extraModels: readonly string[],
   ): Map<string, string> {
     const models = new Set<string>(extraModels.filter(Boolean));
-    const presets = uniquePresets([...this.deps.config().presets, ...AGENT_PRESETS]);
-    const parentAgents = [...parent.agents.values()].map((e) => e.info);
     const reservations = new Map<string, string>();
     const ownedNames = new Set<string>();
     for (const model of models) {
       if (aside && findAdvisorByModel(aside, model)) continue;
-      if (!isAsideGuestModel(model, parentAgents, presets)) continue;
       const prior = this.priorPersonaForModel(parent.id, model, aside?.id);
       if (!prior || !isAsideGuestName(prior.name)) continue;
       const key = prior.name.trim().toLowerCase();
@@ -495,13 +543,18 @@ export class AsideHub {
       forkOrigin = fork.origin;
       // Branch now: the advisor's Pi session starts from this file, never fresh.
       const layout = yaatLayout(resolveInstanceDir(this.deps.baseDir, parent.cwd));
-      branched = createPiBranchedSession({
-        source: fork.native,
-        cwd: parent.cwd,
-        leafId: fork.leafId,
-        targetDir: layout.piSessionDir(aside.id),
-        instanceRoot: layout.root,
-      });
+      try {
+        branched = createPiBranchedSession({
+          source: fork.native,
+          cwd: parent.cwd,
+          leafId: fork.leafId,
+          targetDir: layout.piSessionDir(aside.id),
+          instanceRoot: layout.root,
+        });
+      } catch (error) {
+        console.warn(`[aside] failed to create Pi branched session for ${aside.id}:`, error);
+        throw new Error("Fork aside could not create branched Pi session");
+      }
     }
     const prior = forked
       ? undefined
@@ -642,11 +695,106 @@ export class AsideHub {
     return resolved;
   }
 
+  private resolveAsideQuote(
+    parent: Workspace,
+    aside: Workspace,
+    quote: MessageQuote,
+  ): { forwardRef: ForwardRef; quoteBlock: string; quote: MessageQuote } {
+    const sourceAsideId =
+      quote.asideId ||
+      (quote.workspaceId && this.deps.registry.aside(quote.workspaceId)
+        ? quote.workspaceId
+        : undefined);
+    const makePreview = (text: string) => text.slice(0, 120) + (text.length > 120 ? "..." : "");
+    const authorFrom = (
+      ws: Workspace | undefined,
+      msg: Message | undefined,
+      fallbackName: string,
+      fallbackAvatar: string,
+    ): { name: string; avatar: string } => {
+      const agentId = msg?.agentId ?? quote.agentId;
+      const agent = agentId ? ws?.agents.get(agentId)?.info : undefined;
+      if (agent) return { name: agent.name, avatar: agent.avatar };
+      const from = msg?.from ?? quote.from;
+      if (from) return { name: originLabel(from), avatar: "◆" };
+      if (agentId) return { name: fallbackName, avatar: fallbackAvatar };
+      return { name: "User", avatar: "👤" };
+    };
+
+    if (sourceAsideId) {
+      const sourceAside =
+        sourceAsideId === aside.id ? aside : this.deps.registry.aside(sourceAsideId);
+      if (sourceAside && sourceAside !== aside) this.deps.residency.load(sourceAside);
+      const sourceMsg = sourceAside?.findMessage(quote.messageId);
+      const content = sourceMsg?.content ?? quote.content;
+      const author = authorFrom(sourceAside, sourceMsg, "Advisor", "◆");
+      const anchorMessageId = sourceAside?.aside?.anchorMessageId ?? quote.anchorMessageId;
+      const forwardRef: ForwardRef = {
+        messageId: quote.messageId,
+        workspaceId: sourceAsideId,
+        asideId: sourceAsideId,
+        ...(anchorMessageId ? { anchorMessageId } : undefined),
+        fromAgent: author.name,
+        fromAvatar: author.avatar,
+        preview: makePreview(content),
+      };
+      const provenance =
+        sourceAsideId === aside.id ? author.name : `${author.name} in another aside`;
+      return {
+        forwardRef,
+        quoteBlock: `[Quoted from ${provenance}]:\n${content}`,
+        quote: {
+          ...quote,
+          content,
+          workspaceId: sourceAsideId,
+          asideId: sourceAsideId,
+          ...(anchorMessageId ? { anchorMessageId } : undefined),
+        },
+      };
+    }
+
+    if (!quote.workspaceId || quote.workspaceId === parent.id) {
+      const sourceMsg = parent.findMessage(quote.messageId);
+      const content = sourceMsg?.content ?? quote.content;
+      const author = authorFrom(parent, sourceMsg, parent.name || "Agent", "◆");
+      const forwardRef: ForwardRef = {
+        messageId: quote.messageId,
+        workspaceId: parent.id,
+        fromAgent: author.name,
+        fromAvatar: author.avatar,
+        preview: makePreview(content),
+      };
+      return {
+        forwardRef,
+        quoteBlock: `[Quoted from ${author.name} in main session]:\n${content}`,
+        quote: { ...quote, content, workspaceId: parent.id },
+      };
+    }
+
+    const sourceWs = this.deps.registry.root(quote.workspaceId);
+    const sourceMsg = sourceWs?.findMessage(quote.messageId);
+    const content = sourceMsg?.content ?? quote.content;
+    const author = authorFrom(sourceWs, sourceMsg, sourceWs?.name || "Another session", "◆");
+    const forwardRef: ForwardRef = {
+      messageId: quote.messageId,
+      workspaceId: quote.workspaceId,
+      fromAgent: author.name,
+      fromAvatar: author.avatar,
+      preview: makePreview(content),
+    };
+    return {
+      forwardRef,
+      quoteBlock: `[Quoted from ${author.name}]:\n${content}`,
+      quote: { ...quote, content },
+    };
+  }
+
   private buildAsideDispatchPrompt(
     aside: Workspace,
     agentId: string,
     userText: string,
     excludeFanout?: string,
+    quoteBlock?: string,
   ): { prompt: string; included: string[]; attachmentIds?: string[] } {
     const agentMap = new Map<string, AgentInfo>(
       [...aside.agents.entries()].map(([id, entry]) => [id, entry.info]),
@@ -657,6 +805,7 @@ export class AsideHub {
       agents: agentMap,
       targetAgentId: agentId,
       userText,
+      ...(quoteBlock ? { quoteBlock } : undefined),
       carryForwardReply: this.loadCarryForwardReply(aside, agentId),
       ...(excludeFanout ? { excludeFanout } : {}),
     });
@@ -689,11 +838,21 @@ export class AsideHub {
     if (!aside.aside || !msg.aside || !msg.queuedFor || !aside.agents.has(msg.queuedFor)) {
       return envelope;
     }
+    let quoteBlock: string | undefined;
+    if (msg.quote) {
+      const parent = this.deps.registry.parentOf(aside);
+      quoteBlock = parent
+        ? this.resolveAsideQuote(parent, aside, msg.quote).quoteBlock
+        : `[Quoted from ${msg.forwardRef?.fromAgent ?? "message"}]:\n${msg.quote.content}`;
+    } else if (msg.asideQuote) {
+      quoteBlock = `[Quoted from ${msg.asideQuote.fromAgent}]:\n${msg.asideQuote.content}`;
+    }
     const built = this.buildAsideDispatchPrompt(
       aside,
       msg.queuedFor,
       msg.content,
       msg.aside.fanout,
+      quoteBlock,
     );
     msg.aside = { ...msg.aside, included: built.included };
     return { ...envelope, text: built.prompt, attachmentIds: built.attachmentIds };
@@ -706,6 +865,13 @@ export class AsideHub {
     advisors?: AsideAdvisorSpec[];
     targetAgentIds?: string[];
     retryTargetsOnly?: boolean;
+    quote?: MessageQuote;
+    onAdmitted?: (res: {
+      aside: Workspace;
+      created: boolean;
+      failedAgentIds?: string[];
+      failedTargets?: Array<{ agentId: string; error: string }>;
+    }) => void;
   }): Promise<{
     aside: Workspace;
     created: boolean;
@@ -966,9 +1132,18 @@ export class AsideHub {
       throw new Error("No target advisor in aside");
     }
 
+    const resolvedQuote = params.quote
+      ? this.resolveAsideQuote(parent, aside, params.quote)
+      : undefined;
     const targets = targetIds.map((agentId) => ({
       agentId,
-      ...this.buildAsideDispatchPrompt(aside, agentId, content),
+      ...this.buildAsideDispatchPrompt(
+        aside,
+        agentId,
+        content,
+        undefined,
+        resolvedQuote?.quoteBlock,
+      ),
     }));
 
     if (created) {
@@ -1001,26 +1176,37 @@ export class AsideHub {
       });
     }
 
-    const { failedTargets } = await aside.sendAsideFanout(content, targets);
-
-    const nextParentActivity = Math.max(parent.lastActivityAt, aside.lastActivityAt, Date.now());
-    if (nextParentActivity > parent.lastActivityAt) {
-      parent.lastActivityAt = nextParentActivity;
-      this.deps.residency.schedule(parent.id);
-    }
-    this.deps.residency.schedule(aside.id);
-    this.deps.wsHub.broadcastUI({
-      type: "workspace_updated",
-      workspace: this.deps.listInfo(aside),
-    });
-    return {
+    const formatResult = (failed: Array<{ agentId: string; error: string }>) => ({
       aside,
       created,
-      ...(failedTargets.length > 0 && {
-        failedAgentIds: failedTargets.map((t) => t.agentId),
-        failedTargets,
+      ...(failed.length > 0 && {
+        failedAgentIds: failed.map((t) => t.agentId),
+        failedTargets: failed,
       }),
+    });
+    const publishAdmitted = (admittedFailures: Array<{ agentId: string; error: string }>) => {
+      const nextParentActivity = Math.max(parent.lastActivityAt, aside.lastActivityAt, Date.now());
+      if (nextParentActivity > parent.lastActivityAt) {
+        parent.lastActivityAt = nextParentActivity;
+        this.deps.residency.schedule(parent.id);
+      }
+      this.deps.residency.schedule(aside.id);
+      this.deps.wsHub.broadcastUI({
+        type: "workspace_updated",
+        workspace: this.deps.listInfo(aside),
+      });
+      params.onAdmitted?.(formatResult(admittedFailures));
     };
+
+    const { failedTargets } = await aside.sendAsideFanout(
+      content,
+      targets,
+      publishAdmitted,
+      resolvedQuote
+        ? { forwardRef: resolvedQuote.forwardRef, quote: resolvedQuote.quote }
+        : undefined,
+    );
+    return formatResult(failedTargets);
   }
 
   async inviteAdvisor(
