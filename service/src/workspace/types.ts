@@ -11,6 +11,7 @@ import type {
   ExtensionUiSnapshot,
   PiForkAnchor,
 } from "../session/types";
+import type { Backend } from "../config/presets";
 import type { ScheduledMessage } from "../../../shared/schedule";
 import type { GeminiPoolRouter } from "../quota/gemini-pools";
 import type { ScheduleStore } from "./schedule-store";
@@ -209,8 +210,29 @@ export interface AgentRuntimeInfo extends AgentInfo {
   wake: { at: number; reason: string } | null;
 }
 
+export const MAX_RETIRED_SESSIONS = 15;
+
+export interface RetiredAgentSession {
+  /** Stable opaque epoch identity; never a filesystem path. */
+  id: string;
+  backend: Backend;
+  /** Logical display model; physicalModel preserves dual-pool routing for source classification. */
+  model: string | null;
+  physicalModel?: string | null;
+  sessionId: string | null;
+  sessionFile: string | null;
+  /** Newest binding first, frozen before ACP's registry can evict it. */
+  acpSessionIds?: string[];
+  clearedAt: number;
+  lastPromptTokens: number | null;
+}
+
 export interface AgentState extends AgentInfo {
   session: SessionState;
+  /** Total successful clear operations, independent of the retired history cap. */
+  clearCount?: number;
+  /** Materialized retired sessions, newest first, capped at MAX_RETIRED_SESSIONS. */
+  retiredSessions?: RetiredAgentSession[];
   // AgentEntry.delivered, and whether the agent got another message since.
   delivered?: TurnInput & { since?: boolean };
   pendingTurnFailures?: PendingTurnFailure[];
@@ -394,6 +416,8 @@ export interface AgentTurnHistory {
 export interface AgentEntry {
   info: AgentInfo;
   session: HostSessionHandle;
+  clearCount: number;
+  retiredSessions: RetiredAgentSession[];
   handler: (event: StreamEvent, meta?: SessionEventMeta) => void;
   readonly live: AgentLiveState;
   readonly dispatch: AgentDispatchState;

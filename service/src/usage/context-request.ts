@@ -12,6 +12,7 @@ export class ContextNotFoundError extends Error {
 export interface ContextQuery {
   workspaceId: string;
   agentId?: string;
+  epochId?: string;
   beforeStep?: number;
   limit: number;
   step?: number;
@@ -21,6 +22,7 @@ export interface ContextQuery {
 export interface ContextItemQuery {
   workspaceId: string;
   agentId?: string;
+  epochId?: string;
   itemId: string;
   step?: number;
 }
@@ -46,14 +48,23 @@ function parsePositiveInt(raw: string | undefined, key: string, max: number): nu
   return value;
 }
 
-const CONTEXT_KEYS = new Set(["agentId", "beforeStep", "limit", "step", "browserOnly"]);
-const ITEM_KEYS = new Set(["agentId", "itemId", "step"]);
+const CONTEXT_KEYS = new Set(["agentId", "epochId", "beforeStep", "limit", "step", "browserOnly"]);
+const ITEM_KEYS = new Set(["agentId", "epochId", "itemId", "step"]);
+const EPOCH_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+
+function readEpochId(params: URLSearchParams): string | undefined {
+  const epochId = readSingleParam(params, "epochId");
+  if (epochId !== undefined && !EPOCH_ID.test(epochId))
+    throw new RangeError("Invalid query parameter: epochId");
+  return epochId;
+}
 
 export function parseContextRequest(workspaceId: string, params: URLSearchParams): ContextQuery {
   for (const [key] of params) {
     if (!CONTEXT_KEYS.has(key)) throw new RangeError(`Unknown query parameter: ${key}`);
   }
   const agentId = readSingleParam(params, "agentId");
+  const epochId = readEpochId(params);
   const beforeStep = parsePositiveInt(
     readSingleParam(params, "beforeStep"),
     "beforeStep",
@@ -69,6 +80,7 @@ export function parseContextRequest(workspaceId: string, params: URLSearchParams
   return {
     workspaceId,
     ...(agentId !== undefined && { agentId }),
+    ...(epochId !== undefined && { epochId }),
     ...(beforeStep !== undefined && { beforeStep }),
     limit,
     ...(step !== undefined && { step }),
@@ -84,12 +96,14 @@ export function parseContextItemRequest(
     if (!ITEM_KEYS.has(key)) throw new RangeError(`Unknown query parameter: ${key}`);
   }
   const agentId = readSingleParam(params, "agentId");
+  const epochId = readEpochId(params);
   const itemId = readSingleParam(params, "itemId");
   if (!itemId) throw new RangeError("Missing itemId");
   const step = parsePositiveInt(readSingleParam(params, "step"), "step", 1_000_000);
   return {
     workspaceId,
     ...(agentId !== undefined && { agentId }),
+    ...(epochId !== undefined && { epochId }),
     itemId,
     ...(step !== undefined && { step }),
   };

@@ -126,11 +126,25 @@ export interface SessionContextBrowser {
   categories: SessionContextCategoryGroup[];
 }
 
+export interface SessionContextEpoch {
+  id: string;
+  current: boolean;
+  backend: "codex" | "pi";
+  model: string | null;
+  clearedAt: number | null;
+  lastPromptTokens: number | null;
+}
+
 export interface SessionContextResponse {
   workspaceId: string;
   workspaceName: string;
   agents: SessionContextAgent[];
   selectedAgentId: string | null;
+  /** Always emitted by the current worker; optional for older response fixtures. */
+  clearCount?: number;
+  selectedEpochId?: string;
+  epochs?: SessionContextEpoch[];
+  retiredSessionsLimit?: number;
   status: ContextStatus;
   statusReason?: string;
   sourceKind: ContextSourceKind;

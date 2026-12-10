@@ -3,7 +3,12 @@ import { ACP } from "../session/acp/auth";
 import { readAcpBindings } from "../storage/acp-registry";
 import { InvalidRegularFile, rejectRawDotSegments, yaatLayout } from "../storage/layout";
 import { readBounded } from "../storage/regular";
-import type { AgentState, WorkspaceState } from "../workspace/types";
+import {
+  MAX_RETIRED_SESSIONS,
+  type AgentState,
+  type RetiredAgentSession,
+  type WorkspaceState,
+} from "../workspace/types";
 import { readAcpContext, readAcpContextItem, type AcpContextResult } from "./context-acp";
 import { readPiContext, readPiContextItem, type PiContextResult } from "./context-pi";
 import { ContextNotFoundError, type ContextItemQuery, type ContextQuery } from "./context-request";
@@ -55,6 +60,111 @@ function loadWorkspace(base: string, workspaceId: string, agentId?: string) {
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+
+const EPOCH_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+const nullableString = (value: unknown) =>
+  value === null || (typeof value === "string" && value.length > 0);
+const nullableTokens = (value: unknown) =>
+  value === null || (typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
+
+function readRetiredSessions(agent: AgentState | undefined): RetiredAgentSession[] {
+  const raw: unknown = agent?.retiredSessions;
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (value): value is RetiredAgentSession =>
+        isRecord(value) &&
+        typeof value.id === "string" &&
+        value.id !== "current" &&
+        EPOCH_ID.test(value.id) &&
+        (value.backend === "pi" || value.backend === "codex") &&
+        nullableString(value.model) &&
+        (value.physicalModel === undefined || nullableString(value.physicalModel)) &&
+        nullableString(value.sessionId) &&
+        nullableString(value.sessionFile) &&
+        (value.acpSessionIds === undefined ||
+          (Array.isArray(value.acpSessionIds) &&
+            value.acpSessionIds.every((id) => typeof id === "string"))) &&
+        typeof value.clearedAt === "number" &&
+        Number.isFinite(value.clearedAt) &&
+        value.clearedAt >= 0 &&
+        nullableTokens(value.lastPromptTokens),
+    )
+    .slice(0, MAX_RETIRED_SESSIONS);
+}
+
+function resolveEpoch(selected: AgentState | undefined, epochId: string | undefined) {
+  const retiredSessions = readRetiredSessions(selected);
+  const retired =
+    epochId !== undefined && epochId !== "current"
+      ? retiredSessions.find((candidate) => candidate.id === epochId)
+      : undefined;
+  if (epochId !== undefined && epochId !== "current" && !retired)
+    throw new ContextNotFoundError("No such context epoch");
+  return { selectedEpochId: retired?.id ?? "current", retiredSessions, retired };
+}
+
+type EpochSelection = ReturnType<typeof resolveEpoch>;
+
+function agentAtEpoch(selected: AgentState, retired: RetiredAgentSession | undefined): AgentState {
+  if (!retired) return selected;
+  return {
+    ...selected,
+    model: retired.model ?? "",
+    session: {
+      ...selected.session,
+      sessionId: retired.sessionId,
+      sessionFile: retired.sessionFile,
+      acpBound: retired.acpSessionIds?.length ? true : undefined,
+      config: {
+        ...selected.session.config,
+        backend: retired.backend,
+        model: retired.physicalModel ?? retired.model ?? undefined,
+      },
+    },
+  };
+}
+
+function epochResponseFields(
+  selected: AgentState | undefined,
+  selection: EpochSelection,
+  currentModel: string | null,
+  currentLastPromptTokens: number | null,
+): Pick<
+  SC.SessionContextResponse,
+  "clearCount" | "selectedEpochId" | "epochs" | "retiredSessionsLimit"
+> {
+  const currentBackend = selected?.session?.config?.backend === "codex" ? "codex" : "pi";
+  return {
+    clearCount:
+      typeof selected?.clearCount === "number" &&
+      Number.isSafeInteger(selected.clearCount) &&
+      selected.clearCount >= 0
+        ? selected.clearCount
+        : 0,
+    selectedEpochId: selection.selectedEpochId,
+    retiredSessionsLimit: MAX_RETIRED_SESSIONS,
+    epochs: [
+      {
+        id: "current",
+        current: true,
+        backend: currentBackend,
+        model: currentModel,
+        clearedAt: null,
+        lastPromptTokens: selection.retired ? null : currentLastPromptTokens,
+      },
+      ...selection.retiredSessions.map((retired): SC.SessionContextEpoch => ({
+        id: retired.id,
+        current: false,
+        backend: retired.backend,
+        model: retired.model,
+        clearedAt: retired.clearedAt,
+        lastPromptTokens: retired.lastPromptTokens,
+      })),
+    ],
+  };
+}
+
 const MISSING_CODES = new Set(["ENOENT", "ELOOP", "ENOTDIR", "EISDIR"]);
 function missingOrLink(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException)?.code ?? "";
@@ -202,31 +312,41 @@ export function readSessionContext(
 ): SC.SessionContextResponse {
   rejectRawDotSegments(baseDir);
   const { ws, agents, selected } = loadWorkspace(baseDir, query.workspaceId, query.agentId);
-  const model = selected?.model || selected?.session?.config?.model || null;
-  const liveWindow = selected ? (liveContextWindows?.[selected.id] ?? null) : null;
+  const epoch = resolveEpoch(selected, query.epochId);
+  const sourceAgent = selected ? agentAtEpoch(selected, epoch.retired) : undefined;
+  const currentModel = selected?.model || selected?.session?.config?.model || null;
+  const model = epoch.retired ? epoch.retired.model : currentModel;
+  const liveWindow =
+    selected && !epoch.retired ? (liveContextWindows?.[selected.id] ?? null) : null;
   const inferredWindow = shared.inferContextWindow(model, liveWindow);
   type Resp = SC.SessionContextResponse;
-  const unavailable = (patch: Partial<Resp> = {}): Resp => ({
-    workspaceId: ws.id,
-    workspaceName: ws.name,
-    agents,
-    selectedAgentId: selected?.id ?? null,
-    status: "unavailable",
-    sourceKind: "none",
-    sessionKey: null,
-    logicalSessionKey: null,
-    partial: false,
-    model,
-    channel: null,
-    contextWindow: inferredWindow,
-    summary: shared.emptySummary(),
-    timing: shared.emptyTiming(),
-    timeline: shared.emptyTimeline(),
-    browser: null,
-    ...patch,
-  });
-  if (!selected) return unavailable({ statusReason: "Workspace has no agents." });
-  const backend = selected.session?.config?.backend;
+  const unavailable = (patch: Partial<Resp> = {}): Resp => {
+    const response: Resp = {
+      workspaceId: ws.id,
+      workspaceName: ws.name,
+      agents,
+      selectedAgentId: selected?.id ?? null,
+      status: "unavailable",
+      sourceKind: "none",
+      sessionKey: null,
+      logicalSessionKey: null,
+      partial: false,
+      model,
+      channel: null,
+      contextWindow: inferredWindow,
+      summary: shared.emptySummary(),
+      timing: shared.emptyTiming(),
+      timeline: shared.emptyTimeline(),
+      browser: null,
+      ...patch,
+    };
+    return {
+      ...response,
+      ...epochResponseFields(selected, epoch, currentModel, response.summary.livePromptTokens),
+    };
+  };
+  if (!selected || !sourceAgent) return unavailable({ statusReason: "Workspace has no agents." });
+  const backend = sourceAgent.session?.config?.backend;
   if (backend === "codex")
     return unavailable({
       sourceKind: "codex",
@@ -238,24 +358,31 @@ export function readSessionContext(
   const unverifiedReason = jobBudget.exceeded
     ? "Session transcript exceeds inspection size budget."
     : "Session transcript could not be fully read to verify its source.";
-  const sourceClass = classifyAgent(baseDir, selected, jobBudget);
+  const sourceClass = classifyAgent(baseDir, sourceAgent, jobBudget);
   const piSessionId = sourceClass.piSessionId;
   type ShellResult = AcpContextResult | (PiContextResult & { sourceKind: "pi" });
-  const shell = (r: ShellResult, partial: boolean): Resp => ({
-    workspaceId: ws.id,
-    workspaceName: ws.name,
-    agents,
-    selectedAgentId: selected.id,
-    ...r,
-    partial,
-  });
+  const shell = (r: ShellResult, partial: boolean): Resp => {
+    const response: Resp = {
+      workspaceId: ws.id,
+      workspaceName: ws.name,
+      agents,
+      selectedAgentId: selected.id,
+      ...r,
+      partial,
+    };
+    return {
+      ...response,
+      ...epochResponseFields(selected, epoch, currentModel, r.summary.livePromptTokens),
+    };
+  };
   const readAsAcp = (probeFailed: boolean, detectedId?: string | null) => {
     const result = readAcpContext({
       ...query,
       baseDir,
       workspaceId: ws.id,
       piSessionId: piSessionId ?? detectedId ?? null,
-      sessionFile: selected.session?.sessionFile ?? null,
+      sessionFile: sourceAgent.session?.sessionFile ?? null,
+      acpSessionIds: epoch.retired?.acpSessionIds,
       model,
       contextWindow: liveWindow,
       byteBudget: jobBudget,
@@ -272,7 +399,7 @@ export function readSessionContext(
     baseDir,
     workspaceId: ws.id,
     sessionId: piSessionId,
-    sessionFile: selected.session?.sessionFile ?? null,
+    sessionFile: sourceAgent.session?.sessionFile ?? null,
     model,
     contextWindow: liveWindow,
     byteBudget: jobBudget,
@@ -291,16 +418,19 @@ export function readSessionContextItem(
 ): SC.SessionContextItemBody | null {
   rejectRawDotSegments(baseDir);
   const { selected } = loadWorkspace(baseDir, query.workspaceId, query.agentId);
-  if (!selected || selected.session?.config?.backend !== "pi") return null;
+  const epoch = resolveEpoch(selected, query.epochId);
+  const sourceAgent = selected ? agentAtEpoch(selected, epoch.retired) : undefined;
+  if (!sourceAgent || sourceAgent.session?.config?.backend !== "pi") return null;
   const jobBudget = opts?.byteBudget ?? shared.createByteBudget(opts?.maxSessionBytes);
-  const sourceClass = classifyAgent(baseDir, selected, jobBudget);
+  const sourceClass = classifyAgent(baseDir, sourceAgent, jobBudget);
   const piSessionId = sourceClass.piSessionId;
   const readItemAsAcp = (detectedId?: string | null) =>
     readAcpContextItem({
       ...query,
       baseDir,
       piSessionId: piSessionId ?? detectedId ?? null,
-      sessionFile: selected.session?.sessionFile ?? null,
+      sessionFile: sourceAgent.session?.sessionFile ?? null,
+      acpSessionIds: epoch.retired?.acpSessionIds,
       byteBudget: jobBudget,
     });
   if (sourceClass.kind === "acp") return readItemAsAcp();
@@ -309,7 +439,7 @@ export function readSessionContextItem(
   const item = readPiContextItem({
     ...query,
     baseDir,
-    sessionFile: selected.session?.sessionFile ?? null,
+    sessionFile: sourceAgent.session?.sessionFile ?? null,
     sessionId: piSessionId,
     byteBudget: jobBudget,
     onAcpMirrorDetected: (headerId) => (detected = headerId),
