@@ -1,4 +1,4 @@
-import { executable, findExecutable, readAcp } from "../../config/runtime";
+import { executable, readAcp } from "../../config/runtime";
 import { z } from "zod";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -11,31 +11,18 @@ import type { SessionConfig } from "../types";
 export const ACP = "antigravity-acp";
 export const PI_ACP_PACKAGE = "pi-antigravity-acp-provider";
 export const ACP_PREPARE_STEP =
-  "Run /antigravity-acp setup in standalone Pi, or configure [pi.acp].binary and restart YAAT.";
+  "Configure [pi.acp].binary with the executable ACP wrapper path and restart YAAT.";
 export const login =
   "Run /login antigravity-acp in standalone host Pi as the YAAT service user, then start a new YAAT Pi session.";
 type Policy = SessionConfig["piAcp"];
 const profile = "antigravity-acp-provider";
 const moveStore = "Back up and move the managed gemini directory aside.";
 
-// Probe runtime binary candidates in the exact precedence order used by pi-antigravity-acp-provider.
 export function inspectAcpRuntime(env = process.env, cwd = process.cwd()) {
-  const home = path.dirname(hostPaths(env).gemini);
-  const override = expandHome(env.AGY_ACP_BIN?.trim() ?? "", home);
-  const binary = "agy_acp_server.par";
-  if (override)
-    return { ready: executable(path.resolve(cwd, override)), value: override, source: "env" };
-
-  const managed = path.join(home, ".local/opt/agy-acp/current");
-  const local = path.join(home, ".local/bin", binary);
-  for (const name of [binary, "agy_acp_server.exe"]) {
-    const value = path.join(managed, name);
-    if (executable(value)) return { ready: true, value, source: "managed" };
-  }
-  if (executable(local)) return { ready: true, value: local, source: "user-bin" };
-
-  const value = findExecutable(binary, env);
-  return { ready: !!value, value: value ?? "", source: value ? "path" : "missing" };
+  const configured = env.AGY_ACP_BIN?.trim();
+  if (!configured) return { ready: false, value: "", source: "missing" };
+  const value = expandHome(configured, path.dirname(hostPaths(env).gemini));
+  return { ready: executable(path.resolve(cwd, value)), value, source: "env" };
 }
 
 function record(file: string) {

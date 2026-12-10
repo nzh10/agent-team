@@ -1,7 +1,6 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { bypassLoopbackProxy } from "../../config/runtime";
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
 import { z } from "zod";
@@ -26,47 +25,24 @@ export const allowsBoundarySteer = (id: string, acpBoundarySteer: boolean) =>
 export const ACP_DYNAMIC_QUESTION_CAP_MS = 110_000;
 const ACP_DEADLINE_MARGIN_MS = 10_000;
 
-export function acpQuestionTimeoutCapMs(
-  env: NodeJS.ProcessEnv,
-  agentDir: string,
-  platform: NodeJS.Platform = process.platform,
-): number {
-  const acpBin = env.AGY_ACP_BIN?.trim();
-  const customWrapper = !!acpBin && !/^agy_acp_server\.(?:par|exe)$/i.test(path.basename(acpBin));
+// The host proxy replaces the shared pi-bridge stanza; its timeout never comes from disk.
+export function acpOverlayTimeoutSeconds(env: NodeJS.ProcessEnv, platform = process.platform) {
   if (
-    !customWrapper ||
-    env.YAAT_AGY_MCP_TRANSPORT === "http" ||
-    env.YAAT_AGY_MCP_STATIC_CONFIG === "0"
-  ) {
-    return ACP_DYNAMIC_QUESTION_CAP_MS;
-  }
-  const positiveInt = (v: unknown) =>
-    typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 86_400 ? v : undefined;
-  const rawEnv = env.YAAT_AGY_MCP_TIMEOUT_SECONDS;
-  const fromEnv =
-    rawEnv === undefined
-      ? undefined
-      : /^[1-9]\d*$/.test(rawEnv)
-        ? positiveInt(Number(rawEnv))
-        : null;
-  let staticSeconds: number | undefined;
-  try {
-    const geminiDir =
-      env.GEMINI_HOME?.trim() || path.join(agentDir, "antigravity-acp-provider", "gemini");
-    const cfg = JSON.parse(
-      fs.readFileSync(path.join(geminiDir, "config", "mcp_config.json"), "utf8"),
-    ) as { mcpServers?: Record<string, { timeoutSeconds?: unknown }> };
-    staticSeconds = positiveInt(cfg.mcpServers?.["pi-bridge"]?.timeoutSeconds);
-  } catch {
-    // Missing or unreadable static config falls back to overlay or dynamic bounds below.
-  }
-  const overlay = platform === "linux" && env.YAAT_AGY_MCP_OVERLAY !== "0";
-  const seconds = overlay
-    ? fromEnv === null
-      ? undefined
-      : (fromEnv ?? staticSeconds ?? 1800)
-    : staticSeconds;
-  if (!seconds) return ACP_DYNAMIC_QUESTION_CAP_MS;
+    platform !== "linux" ||
+    !["yaat-agy-acp", "yaat-agy-acp-proxy.mjs"].includes(
+      path.basename(env.AGY_ACP_BIN?.trim() ?? ""),
+    ) ||
+    env.YAAT_AGY_MCP_TRANSPORT !== undefined
+  )
+    return undefined;
+  const raw = env.YAAT_AGY_MCP_TIMEOUT_SECONDS?.trim() ?? "1800";
+  const seconds = Number(raw);
+  return /^\d+$/.test(raw) && seconds >= 1 && seconds <= 86_400 ? seconds : undefined;
+}
+
+export function acpQuestionTimeoutCapMs(env: NodeJS.ProcessEnv): number {
+  const seconds = acpOverlayTimeoutSeconds(env);
+  if (seconds === undefined) return ACP_DYNAMIC_QUESTION_CAP_MS;
   const safeMs = Math.max(1_000, seconds * 1000 - ACP_DEADLINE_MARGIN_MS);
   return seconds <= 180 ? Math.min(ACP_DYNAMIC_QUESTION_CAP_MS, safeMs) : safeMs;
 }

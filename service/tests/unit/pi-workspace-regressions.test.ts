@@ -1012,50 +1012,39 @@ it("parses POSIX/Windows process snapshots and identifies only direct ACP superv
   const winRows = parseWindowsSnapshot(
     "\uFEFF" +
       JSON.stringify([
-        { ProcessId: 0, ParentProcessId: 0, Name: "System Idle Process", CommandLine: null },
+        { ProcessId: 0, ParentProcessId: 0, CommandLine: null },
         {
           ProcessId: 10,
           ParentProcessId: 4,
-          Name: "node.exe",
           CommandLine: '"C:\\Program Files\\nodejs\\node.exe" cli.js',
         },
         {
           ProcessId: 20,
           ParentProcessId: 10,
-          Name: "node.exe",
           CommandLine: `"C:\\Program Files\\nodejs\\node.exe" "${winDir}\\src\\acp\\supervisor.mjs" --command "c:\\program files\\my acp\\launcher" acp`,
         },
         {
           ProcessId: 21,
           ParentProcessId: 10,
-          Name: "launcher.exe",
           CommandLine: `"${winBin}" --help`,
-        },
-        { ProcessId: 30, ParentProcessId: 10, Name: "node.exe", CommandLine: "node sup.cjs" },
-        { ProcessId: 31, ParentProcessId: 30, Name: "node.exe", CommandLine: "node agy.cjs" },
-        {
-          ProcessId: 32,
-          ParentProcessId: 31,
-          Name: "localharness_external.exe",
-          CommandLine: null,
         },
       ]),
     10,
   );
   expect([...identifyAcpRoots(winRows, 10, { providerDir: winDir, binary: winBin }, true)]).toEqual(
-    [20, 30],
+    [20],
   );
   expect(
     parseWindowsSnapshot(
-      JSON.stringify({ ProcessId: 10, ParentProcessId: 4, Name: "node.exe", CommandLine: null }),
+      JSON.stringify({ ProcessId: 10, ParentProcessId: 4, CommandLine: null }),
       10,
     ),
   ).toHaveLength(1);
   expect(() =>
     parseWindowsSnapshot(
       JSON.stringify([
-        { ProcessId: 10, ParentProcessId: 4, Name: "node.exe", CommandLine: "node cli.js" },
-        { ProcessId: 20, ParentProcessId: 10, Name: "node.exe" },
+        { ProcessId: 10, ParentProcessId: 4, CommandLine: "node cli.js" },
+        { ProcessId: 20, ParentProcessId: 10 },
       ]),
       10,
     ),
@@ -1123,21 +1112,19 @@ it("expands ACP trees across proven ACP groups while excluding shared, sibling-l
   // Windows snapshots carry group=0 and expand strictly by parent PID.
   const winRows = parseWindowsSnapshot(
     JSON.stringify([
-      { ProcessId: 100, ParentProcessId: 4, Name: "node.exe", CommandLine: "node cli.js" },
+      { ProcessId: 100, ParentProcessId: 4, CommandLine: "node cli.js" },
       {
         ProcessId: 200,
         ParentProcessId: 100,
-        Name: "node.exe",
         CommandLine:
           'node "C:\\pi\\pi-antigravity-acp-provider\\src\\acp\\supervisor.mjs" --command "C:\\bin\\agy.exe"',
       },
       {
         ProcessId: 201,
         ParentProcessId: 200,
-        Name: "agy.exe",
         CommandLine: '"C:\\bin\\agy.exe" acp',
       },
-      { ProcessId: 300, ParentProcessId: 100, Name: "node.exe", CommandLine: "node other.js" },
+      { ProcessId: 300, ParentProcessId: 100, CommandLine: "node other.js" },
     ]),
     100,
   );

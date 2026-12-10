@@ -43,8 +43,11 @@ const builds = [
     entryPoints: {
       "pi-extension": "src/session/pi-extension.ts",
       "pi-bash-timeout": "src/session/pi-bash-timeout.ts",
+      "pi-transient-retry": "src/session/pi-transient-retry.ts",
     },
     format: "esm",
+    // Pi's extension loader resolves these against the running host, not the release directory.
+    external: ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent"],
     outExtension: { ".js": ".mjs" },
     plugins: [releaseMarker("pi-extension")],
   },

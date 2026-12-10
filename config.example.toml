@@ -69,12 +69,11 @@ type = "local"
 # offline = false  # allow Pi to access npm on startup (default: true)
 
 # YAAT owns the permission/update fields in its Pi profile, not the host profile.
-# Prefer the official `agy acp` wrapper (`permissions = "auto_edit"` +
-# `<gemini-dir>/config/hooks.json`); bundled `agy_acp_server.par` is sunset
-# (still supported as a legacy fallback). See docs/DEPLOY.md#optional-antigravity-acp-runtime.
+# Configure the Linux `agy >= 1.5.26` wrapper and `<gemini-dir>/config/hooks.json`.
+# See docs/DEPLOY.md#optional-antigravity-acp-runtime.
 # [pi.acp]
 # binding_idle_seconds = 600 # 1–86400; PI_ANTIGRAVITY_BINDING_IDLE_MS takes precedence
-# permissions = "auto_edit"  # default | auto_edit (recommended for agy acp) | yolo (sunset .par)
+# permissions = "auto_edit"  # default | auto_edit (recommended for agy acp) | yolo
 # runtime_updates = "manual" # manual | notify | automatic
 # binary = "/absolute/path/to/yaat-agy-acp" # overrides AGY_ACP_BIN; restart required
 

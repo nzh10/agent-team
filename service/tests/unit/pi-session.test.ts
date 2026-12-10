@@ -201,7 +201,7 @@ describe("ACP binding idle timeout", { tags: ["fast"] }, () => {
       "antigravity-acp",
       undefined,
       1800,
-      300_000,
+      process.platform === "linux" ? 300_000 : 110_000,
     ],
     [
       "lead-dynamic-http",
@@ -212,7 +212,7 @@ describe("ACP binding idle timeout", { tags: ["fast"] }, () => {
       110_000,
     ],
     [
-      "lead-short-static",
+      "lead-short-overlay",
       leadToolset(api, project, "notes", []),
       "antigravity-acp",
       undefined,
@@ -220,27 +220,16 @@ describe("ACP binding idle timeout", { tags: ["fast"] }, () => {
       110_000,
     ],
   ] as const)(
-    "clamps %s ask_questions timeout on %s (transport=%s, static=%s) to %dms",
-    async (_case, toolset, provider, transport, staticSeconds, expectedMs) => {
-      const geminiCfg = path.join(files.tempDir(), "config");
-      if (staticSeconds !== undefined) {
-        fs.mkdirSync(geminiCfg, { recursive: true });
-        fs.writeFileSync(
-          path.join(geminiCfg, "mcp_config.json"),
-          JSON.stringify({ mcpServers: { "pi-bridge": { timeoutSeconds: staticSeconds } } }),
-        );
-      }
+    "clamps %s ask_questions timeout on %s (transport=%s, overlay=%s) to %dms",
+    async (_case, toolset, provider, transport, overlaySeconds, expectedMs) => {
       const h = harness({
         startupModel: { provider, id: "test" },
         models: [{ provider, id: "test", contextWindow: 100 }],
         options: {
           env: {
             AGY_ACP_BIN: "/opt/bin/yaat-agy-acp",
-            GEMINI_HOME: path.dirname(geminiCfg),
             YAAT_AGY_MCP_TRANSPORT: transport,
-            YAAT_AGY_MCP_STATIC_CONFIG: undefined,
-            YAAT_AGY_MCP_OVERLAY: undefined,
-            YAAT_AGY_MCP_TIMEOUT_SECONDS: undefined,
+            YAAT_AGY_MCP_TIMEOUT_SECONDS: overlaySeconds?.toString(),
           },
         },
       });
@@ -531,10 +520,10 @@ describe("PiSession ACP readiness", () => {
   it.each([undefined, "sample"])(
     "rejects an ACP turn on model %s before writing and retries in the same Pi after setup",
     async (model) => {
-      const home = temp();
+      const runtime = path.join(temp(), "yaat-agy-acp");
       const h = harness({
         config: { model },
-        options: { env: { HOME: home, USERPROFILE: home, PATH: "", AGY_ACP_BIN: "" } },
+        options: { env: { AGY_ACP_BIN: runtime } },
         startupModel: model ? undefined : acp,
         models: [acp],
       });
@@ -546,9 +535,7 @@ describe("PiSession ACP readiness", () => {
         false,
       );
 
-      const dir = path.join(home, ".local", "opt", "agy-acp", "current");
-      fs.mkdirSync(dir, { recursive: true });
-      stubRuntime(path.join(dir, "agy_acp_server.par"));
+      stubRuntime(runtime);
       expect(await h.session.send("hello", { onBeforeWrite })).toEqual({ disposition: "started" });
       expect(onBeforeWrite).toHaveBeenCalledOnce();
       expect(h.factory).toHaveBeenCalledOnce();

@@ -9,12 +9,26 @@ import {
   createToolSearchExtension,
   SessionManager,
   type ExtensionAPI,
+  type ExtensionContext,
+  type SessionBeforeCompactEvent,
+  type SessionBeforeCompactResult,
 } from "@earendil-works/pi-coding-agent";
 import { piFrames } from "../snap/pi-wire";
-import type { AssistantMessage, UserMessage } from "@earendil-works/pi-ai";
+import {
+  contentText,
+  isRetryableAssistantError,
+  type AssistantMessage,
+  type Message,
+  type UserMessage,
+} from "@earendil-works/pi-ai";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import piExtension from "../../src/session/pi-extension";
+import piTransientRetry, {
+  normalizeTransientBackendError,
+} from "../../src/session/pi-transient-retry";
+import piBashTimeout from "../../src/session/pi-bash-timeout";
+import { ACP } from "../../src/session/acp/auth";
 import {
   encodePiPairedPrompt,
   PI_PANEL_CONTEXT_TYPE,
@@ -51,6 +65,8 @@ async function fixture(
   model?: object,
   restored: string[] = [],
   savedSession?: SessionManager,
+  bashPath?: string,
+  shellPath?: string,
 ) {
   const frames: ToHost[] = [];
   let peer!: PanelSocket;
@@ -69,12 +85,18 @@ async function fixture(
   }))
     vi.stubEnv(key, value);
   const hooks = new Map<string, (e: object, ctx: object) => unknown>();
-  const registered = new Map<string, { name: string; parameters: object }>();
+  const registered = new Map<
+    string,
+    { name: string; parameters: object; sourceInfo?: { path: string } }
+  >();
+  if (bashPath)
+    registered.set("bash", { name: "bash", parameters: {}, sourceInfo: { path: bashPath } });
   let active = ["read", ...restored];
   const pi = {
     registerCommand: () => {},
     events: { on: () => () => {} },
     on: (name: string, f: (e: object, ctx: object) => unknown) => hooks.set(name, f),
+    getSettings: () => ({ shellPath, shellCommandPrefix: "export YAAT_PREFIX=works" }),
     getAllTools: () => [...registered.values()],
     getActiveTools: () => active,
     setActiveTools: (names: string[]) => {
@@ -86,6 +108,7 @@ async function fixture(
   piExtension(pi);
   const sessionManager = {
     getSessionId: () => "session",
+    getSessionFile: () => undefined,
     getHeader: () => ({ parentSession: child === "header" ? "owner" : undefined }),
   };
   const refresh = vi.fn(async (_options: { allowNetwork: boolean }) => {});
@@ -94,7 +117,12 @@ async function fixture(
     getProviderAuthStatus: () => ({}),
     refresh,
   };
-  const ctx = { sessionManager: savedSession ?? sessionManager, modelRegistry, model };
+  const ctx = {
+    cwd: process.cwd(),
+    sessionManager: savedSession ?? sessionManager,
+    modelRegistry,
+    model,
+  };
   const run = (name: string, e = {}, context: object = ctx) => hooks.get(name)!(e, context);
   hooks.get("session_start")?.({}, ctx);
   onTestFinished(async () => {
@@ -138,6 +166,422 @@ it("adds the bash default and explains only its actual timeout status", async ()
   for (const end of ["Command exited with code 1", "Command aborted"])
     expect(result(`${status}\n\n${end}`)).toBeUndefined();
 });
+it.each([
+  "fit",
+  "other",
+  "partial",
+  "wire-limit",
+  "split-turn",
+  "indivisible",
+  "tool-span",
+  "stop",
+  "timeout",
+  "failure",
+  "no-reduction",
+  "retry-fits",
+  "retry-blocked",
+  "retry-window",
+  "manual-window",
+  "unpaired-call",
+  "custom-retry",
+])("handles %s ACP compaction through the extension hook", { tags: ["fast"] }, async (mode) => {
+  const dir = testDirectory("yaat-acp-compact-");
+  const session = SessionManager.create(dir, dir);
+  const provider = mode === "other" ? "offline-other" : "antigravity-acp";
+  const model = {
+    api: provider,
+    provider,
+    id: "current",
+    reasoning: true,
+    contextWindow: mode.endsWith("-window") ? 28_000 : 300_000,
+    maxTokens: 4096,
+  };
+  const { run, ctx } = await fixture("env", dir, model, [], session);
+  const first = session.appendMessage({
+    role: "user",
+    content: mode === "indivisible" ? "🙂".repeat(46_000) : "old request",
+    timestamp: 1,
+  });
+  const fullCut = mode === "split-turn" || mode === "custom-retry";
+  const previousSummary = "prior decision " + (fullCut ? "S".repeat(178_400) : "");
+  session.appendCompaction(
+    previousSummary,
+    first,
+    500,
+    {
+      readFiles: ["prior.ts"],
+      modifiedFiles: ["changed.ts"],
+      yaatAcp: true,
+    },
+    true,
+  );
+  const usage = {
+    input: 2,
+    output: 3,
+    cacheRead: 5,
+    cacheWrite: 7,
+    reasoning: 2,
+    totalTokens: 17,
+    cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, total: 10, totalFromProvider: true },
+  };
+  const assistant = {
+    role: "assistant",
+    api: provider,
+    provider,
+    model: model.id,
+    timestamp: 2,
+    usage,
+  } as const;
+  const image = { type: "image", data: "aW1hZ2UtZml4dHVyZQ==", mimeType: "image/png" } as const;
+  if (mode === "unpaired-call")
+    session.appendMessage({
+      ...assistant,
+      stopReason: "aborted",
+      content: [
+        { type: "toolCall", id: "no-result", name: "read", arguments: { path: "artifact.png" } },
+      ],
+    });
+  const history: Message[] = [
+    {
+      role: "user",
+      content: `stale before edit data:image/png;base64,${image.data}`,
+      timestamp: 2,
+    },
+    {
+      ...assistant,
+      stopReason: "toolUse",
+      content: [
+        {
+          type: "toolCall",
+          id: "read-1",
+          name: "read",
+          arguments: {
+            path: "artifact.png",
+            ...(mode === "tool-span" && { extra: "T".repeat(177_000) }),
+          },
+        },
+      ],
+    },
+    {
+      role: "toolResult",
+      toolCallId: "read-1",
+      toolName: "read",
+      isError: false,
+      content: [
+        {
+          type: "text",
+          text: "R".repeat(fullCut ? 2 : 4000) + "END RESULT",
+        },
+        image,
+      ],
+      timestamp: 2,
+    },
+  ];
+  const priorIds = history.map((message) => session.appendMessage(message));
+  const oldText =
+    (mode === "indivisible" ? "🙂".repeat(46_000) : "edited request ".repeat(fullCut ? 1 : 100)) +
+    `data:image/png;base64,${image.data}`;
+  session.appendContextEdit(priorIds[0], { content: oldText });
+  const omitted = session.appendCustomMessageEntry("test", "secret omitted context", false);
+  session.appendContextEdit(omitted, null);
+  const text =
+    mode === "fit"
+      ? "X".repeat(175_000)
+      : fullCut
+        ? " /plan".repeat(40)
+        : mode === "wire-limit"
+          ? " /plan".repeat(20_000)
+          : mode.endsWith("-window")
+            ? "X".repeat(190_000)
+            : "🙂漢".repeat(30_000);
+  const prefix: UserMessage = {
+    role: "user",
+    content: [{ type: "text", text }, image],
+    timestamp: 3,
+  };
+  const prefixId = session.appendMessage(prefix);
+  const keptMessages: Message[] = [
+    { ...assistant, stopReason: "stop", content: [{ type: "text", text: "retained message" }] },
+  ];
+  if (mode.startsWith("retry")) {
+    keptMessages.push({
+      role: "user",
+      timestamp: 4,
+      content: mode === "retry-blocked" ? "🙂".repeat(46_000) : "continue this request",
+    });
+  }
+  const [kept] = keptMessages.map((message) => session.appendMessage(message));
+  session.appendContextEdit(kept, { content: "edited retained message" });
+  if (mode === "custom-retry")
+    session.appendCustomMessageEntry(PI_PANEL_CONTEXT_TYPE, "next panel request", false);
+  const signal = new AbortController();
+  const notify = vi.fn();
+  const requests: string[] = [];
+  const streamSimple = vi.fn(
+    (...args: Parameters<ExtensionContext["modelRegistry"]["streamSimple"]>) => {
+      const [selected, request, options] = args;
+      expect(selected).toBe(model);
+      expect(options).toMatchObject({
+        cacheRetention: "none",
+        reasoning: "high",
+      });
+      expect(options?.signal).toBeInstanceOf(AbortSignal);
+      expect(options?.sessionId).toBeTypeOf("string");
+      const user = request.messages.at(-1)!;
+      expect(user.role).toBe("user");
+      expect(typeof user.content).toBe("string");
+      const prompt = contentText(user.content);
+      const escaped = prompt.replace(
+        /(^|[\s\x1c-\x1f\x85])\/(?=(?:plan|usage|logout)(?:[\s\x1c-\x1f\x85]|$))/giu,
+        "$1\u200b/",
+      );
+      expect(
+        Buffer.byteLength(
+          `# Pi session instructions\n\n${request.systemPrompt}\n\n---\n\n# Current Pi user request${escaped}`,
+        ),
+      ).toBeLessThanOrEqual(180_000);
+      requests.push(prompt);
+      if (mode === "stop") signal.abort();
+      const stopReason = mode === "failure" ? "length" : "stop";
+      return {
+        result: () =>
+          mode === "timeout" || mode === "stop"
+            ? new Promise(() => {})
+            : Promise.resolve<AssistantMessage>({
+                ...assistant,
+                stopReason,
+                content: [
+                  {
+                    type: "text",
+                    text:
+                      mode === "no-reduction"
+                        ? "no reduction ".repeat(10_000)
+                        : "offline checkpoint",
+                  },
+                ],
+              }),
+      };
+    },
+  );
+  const preparation = {
+    firstKeptEntryId: kept,
+    tokensBefore: 140_000,
+    previousSummary,
+    messagesToSummarize: [{ ...history[0], content: oldText } as UserMessage, ...history.slice(1)],
+    turnPrefixMessages: [prefix],
+    isSplitTurn: true,
+    fileOps: {
+      read: new Set(["artifact.png", "uncommitted.ts"]),
+      written: new Set<string>(),
+      edited: new Set<string>(),
+    },
+    settings: { enabled: true, reserveTokens: 275_000, keepRecentTokens: 36 },
+  };
+  const willRetry = mode.startsWith("retry") || mode === "custom-retry";
+  const event: SessionBeforeCompactEvent = {
+    type: "session_before_compact",
+    reason: willRetry ? "overflow" : "manual",
+    willRetry,
+    preparation,
+    branchEntries: session.getBranch(),
+    signal: signal.signal,
+    customInstructions: "focus tag",
+  };
+  const before = session.buildSessionProjection().messages;
+  let restoreTimeout: (() => void) | undefined;
+  if (mode === "timeout") {
+    vi.useFakeTimers();
+    // Node's AbortSignal.timeout uses an internal timer. Drive it with Vitest's clock.
+    const deadline = vi.spyOn(AbortSignal, "timeout").mockImplementationOnce((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException("deadline reached", "TimeoutError")), ms);
+      return controller.signal;
+    });
+    restoreTimeout = () => deadline.mockRestore();
+  }
+  let result: SessionBeforeCompactResult | undefined;
+  try {
+    const pending = run("session_before_compact", event, {
+      ...ctx,
+      thinkingLevel: "high",
+      modelRegistry: { streamSimple },
+      ui: { notify },
+    }) as Promise<SessionBeforeCompactResult | undefined>;
+    if (mode === "timeout") await vi.advanceTimersByTimeAsync(14 * 60_000);
+    result = await pending;
+  } finally {
+    if (mode === "timeout") {
+      restoreTimeout?.();
+      vi.useRealTimers();
+    }
+  }
+  if (mode === "fit" || mode === "other") {
+    expect(result).toBeUndefined();
+    expect(streamSimple).not.toHaveBeenCalled();
+    expect(preparation.fileOps.read.has("prior.ts")).toBe(mode === "fit");
+    return;
+  }
+  const errors: Record<string, string> = {
+    indivisible: "first indivisible context unit",
+    failure: "incomplete summary (length)",
+    "no-reduction": "does not reduce",
+    "retry-blocked": "cannot safely retry",
+    "retry-window": "insufficient model-window headroom",
+    timeout: "deadline reached",
+  };
+  if (mode === "stop" || mode in errors) {
+    expect(result).toEqual({ cancel: true });
+    expect(streamSimple).toHaveBeenCalledTimes(
+      ["indivisible", "retry-blocked"].includes(mode) ? 0 : 1,
+    );
+    expect(session.buildSessionProjection().messages).toEqual(before);
+    if (mode === "stop") expect(notify).not.toHaveBeenCalled();
+    else
+      expect(notify).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining(errors[mode]),
+        "error",
+      );
+    return;
+  }
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toContain(previousSummary);
+  expect(requests[0]).toContain("edited request");
+  expect(requests[0]).not.toMatch(
+    /secret omitted context|stale before edit|retained message|aW1hZ2UtZml4dHVyZQ/,
+  );
+  if (mode === "tool-span") {
+    expect(requests[0]).not.toContain("artifact.png");
+  } else {
+    expect(requests[0]).toContain("[Image from artifact.png; pixels omitted]");
+    if (!fullCut) expect(requests[0]).toContain("more characters truncated]");
+  }
+  if (fullCut) {
+    expect(requests[0]).toContain(`[Image from Pi session entry ${prefixId}; pixels omitted]`);
+    expect(requests[0]).toContain(text);
+  } else expect(requests[0]).not.toContain(text);
+  expect(notify).not.toHaveBeenCalled();
+  const firstKeptEntryId = mode === "tool-span" ? priorIds[1] : fullCut ? kept : prefixId;
+  expect(result?.compaction).toMatchObject({
+    firstKeptEntryId,
+    tokensBefore: 140_000,
+    details: {
+      readFiles: mode === "tool-span" ? ["prior.ts"] : ["artifact.png", "prior.ts"],
+      modifiedFiles: ["changed.ts"],
+      yaatAcp: true,
+    },
+    usage,
+  });
+  const checkpoint = result!.compaction!;
+  const retained = session.buildSessionProjection().entries;
+  const tail = retained.slice(
+    retained.findIndex((entry) => entry.sourceEntry.id === firstKeptEntryId),
+  );
+  session.appendCompaction(
+    checkpoint.summary,
+    checkpoint.firstKeptEntryId,
+    checkpoint.tokensBefore,
+    checkpoint.details,
+    true,
+    checkpoint.usage,
+  );
+  expect(session.buildSessionProjection().entries.slice(1)).toEqual(tail);
+  await run("session_compact", { fromExtension: true }, { ...ctx, ui: { notify } });
+  if (fullCut) expect(notify).not.toHaveBeenCalled();
+  else
+    expect(notify).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("partially compacted"),
+      "info",
+    );
+});
+
+function overlayEnv() {
+  vi.stubEnv("AGY_ACP_BIN", "/opt/bin/yaat-agy-acp");
+  vi.stubEnv("YAAT_AGY_MCP_TRANSPORT", undefined);
+  vi.stubEnv("YAAT_AGY_MCP_TIMEOUT_SECONDS", undefined);
+}
+
+it.skipIf(process.platform !== "linux").each(["~/bin/bash", "file:///bin/bash"])(
+  "uses the configured shell %s and the long overlay deadline only for ACP at execution time",
+  { tags: ["fast"] },
+  async (shellPath) => {
+    overlayEnv();
+    vi.stubEnv("HOME", "/");
+    const h = await fixture(
+      undefined,
+      undefined,
+      { provider: "native" },
+      ["bash"],
+      undefined,
+      "builtin:bash",
+      shellPath,
+    );
+    // This is the provenance predicate used by the provider's 150-second clamp.
+    expect(
+      h.pi.getAllTools().some((t) => t.name === "bash" && t.sourceInfo?.path === "builtin:bash"),
+    ).toBe(false);
+    const bash = h.registered.get("bash") as unknown as Parameters<ExtensionAPI["registerTool"]>[0];
+    const timer = vi.spyOn(globalThis, "setTimeout");
+    try {
+      for (const [provider, timeout, expected] of [
+        [ACP, 240, 240],
+        [ACP, 2000, 1790],
+        ["native", 2000, 2000],
+        [ACP, undefined, 60],
+      ] as const) {
+        const args = { command: 'printf %s "$YAAT_PREFIX"', timeout };
+        h.run("tool_call", { toolName: "bash", input: args });
+        timer.mockClear();
+        const ctx = { ...h.ctx, model: { provider } } as unknown as Parameters<
+          typeof bash.execute
+        >[4];
+        const result = await bash.execute("id", args, undefined, undefined, ctx);
+        expect(result.content).toContainEqual({ type: "text", text: "works" });
+        expect(timer).toHaveBeenCalledWith(expect.any(Function), expected * 1000);
+      }
+    } finally {
+      timer.mockRestore();
+    }
+  },
+);
+
+it.each([
+  ["dynamic", "YAAT_AGY_MCP_TRANSPORT", "http"],
+  ["invalid transport", "YAAT_AGY_MCP_TRANSPORT", "unknown"],
+  ["unconfigured", "AGY_ACP_BIN", undefined],
+  ["unknown runtime", "AGY_ACP_BIN", "/opt/bin/other"],
+  ["short deadline", "YAAT_AGY_MCP_TIMEOUT_SECONDS", "180"],
+  ["invalid deadline", "YAAT_AGY_MCP_TIMEOUT_SECONDS", "1800oops"],
+  ["child env", undefined, undefined],
+  ["child header", undefined, undefined],
+  ["custom bash", undefined, undefined],
+  ["inactive bash", undefined, undefined],
+  ["read-only", "YAAT_READ_ONLY", "1"],
+] as const)(
+  "preserves bash provenance and activation for %s",
+  { tags: ["fast"] },
+  async (mode, key, value) => {
+    overlayEnv();
+    if (key) vi.stubEnv(key, value);
+    const source = mode === "custom bash" ? "custom.ts" : "builtin:bash";
+    const active = mode === "inactive bash" || mode === "read-only" ? [] : ["bash"];
+    const child = mode === "child env" ? "env" : mode === "child header" ? "header" : undefined;
+    const h = await fixture(child, undefined, { provider: ACP }, active, undefined, source);
+    expect(h.pi.getAllTools().find((t) => t.name === "bash")?.sourceInfo?.path).toBe(source);
+    expect(h.active().includes("bash")).toBe(active.includes("bash"));
+  },
+);
+
+it(
+  "loads the required child bash hook without registering or activating tools",
+  { tags: ["fast"] },
+  () => {
+    const on = vi.fn<(event: string, cb: unknown) => void>();
+    // A child may have subagent_command or a read-only loadout. No registry APIs are needed.
+    piBashTimeout({ on } as unknown as ExtensionAPI);
+    expect(on.mock.calls.map(([name]) => name)).toEqual(["tool_call", "tool_result"]);
+  },
+);
+
 const tools = (label: string): PanelToolset => ({
   instructions: "panel",
   tools: [
@@ -848,3 +1292,71 @@ it("rejects unknown fields in write_issues patches before applying any of them",
   });
   expect(writeIssues).toHaveBeenCalledWith("p", [{ ...issue, group: "", evidence: "" }], undefined);
 });
+
+it(
+  "normalizes only missed transient backend-unavailable errors via a pure message_end hook",
+  { tags: ["fast"] },
+  () => {
+    const mk = (errorMessage: string, stopReason = "error") =>
+      ({ role: "assistant", content: [], stopReason, errorMessage }) as unknown as AssistantMessage;
+    for (const text of [
+      "The backend is temporarily unavailable. Please retry.",
+      "Upstream error: The backend is temporarily unavailable.",
+      "backend_unavailable: try again shortly",
+      '{"code":"backend_unavailable","message":"try again shortly"}',
+      "JSON error injected into SSE stream",
+    ]) {
+      const msg = mk(text);
+      expect(isRetryableAssistantError(msg)).toBe(false);
+      const next = normalizeTransientBackendError(msg);
+      expect(next?.errorMessage).toBe(`${text} (service temporarily unavailable)`);
+      expect(isRetryableAssistantError(next!)).toBe(true);
+    }
+    for (const text of [
+      "",
+      "The service is temporarily unavailable. Please retry.",
+      "503 backend_unavailable",
+      "temporarily unavailable",
+      "account temporarily unavailable",
+      "model temporarily unavailable. Please retry.",
+      "Invalid request: backend_unavailable is not a valid model",
+      "backend_unavailable: out of budget",
+      "backend_unavailable: available balance is zero",
+      "401 Unauthorized: backend temporarily unavailable",
+      "404 backend_unavailable",
+      "insufficient_quota: backend_unavailable",
+      "input exceeds the context window: backend_unavailable",
+    ])
+      expect(normalizeTransientBackendError(mk(text))).toBeUndefined();
+    expect(
+      normalizeTransientBackendError(mk("The backend is temporarily unavailable.", "stop")),
+    ).toBeUndefined();
+    expect(
+      normalizeTransientBackendError({
+        role: "user",
+        errorMessage: "backend_unavailable: x",
+      }),
+    ).toBeUndefined();
+
+    const hooks: [string, (e: { message: AssistantMessage }) => unknown][] = [];
+    const registerTool = vi.fn();
+    const registerCommand = vi.fn();
+    piTransientRetry({
+      on: (name: string, fn: (e: { message: AssistantMessage }) => unknown) =>
+        hooks.push([name, fn]),
+      registerTool,
+      registerCommand,
+    } as unknown as ExtensionAPI);
+    expect(hooks.map(([n]) => n)).toEqual(["message_end"]);
+    expect(registerTool).not.toHaveBeenCalled();
+    expect(registerCommand).not.toHaveBeenCalled();
+    expect(
+      hooks[0][1]({ message: mk("The backend is temporarily unavailable. Please retry.") }),
+    ).toMatchObject({
+      message: {
+        errorMessage:
+          "The backend is temporarily unavailable. Please retry. (service temporarily unavailable)",
+      },
+    });
+  },
+);

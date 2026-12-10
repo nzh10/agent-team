@@ -1433,7 +1433,7 @@ describe("server quota and retry wiring", () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
     const { base, start } = seed();
     const provider = ACP;
-    const runtime = path.join(base, "agy_acp_server.par");
+    const runtime = path.join(base, "yaat-agy-acp");
     vi.stubEnv("AGY_ACP_BIN", runtime);
     const read = vi.fn((provider: string) =>
       Promise.resolve({

@@ -182,6 +182,7 @@ async function runRoot() {
           "journey-markdown-images.test.ts",
           "journey-mermaid.test.ts",
           "journey-pilot-subagent.test.ts",
+          "pi-extension.test.ts",
         ]);
       const units = () =>
         pools(
@@ -267,7 +268,12 @@ async function runRoot() {
           },
         ];
         const journeys = () =>
-          browserE2e(["demo-browser.test.ts", "journey-", "telemetry-browser.test.ts"]);
+          browserE2e([
+            "demo-browser.test.ts",
+            "journey-",
+            "telemetry-browser.test.ts",
+            "pi-extension.test.ts",
+          ]);
         // The Windows migrator rejects any possibly live YAAT process. Run
         // these cases after units close, before starting any browser process.
         const offlineMigration = () =>

@@ -192,7 +192,7 @@ export function serviceReport(
       nextStep: ACP_PREPARE_STEP,
     });
   }
-  if (!acpExcluded && (settings?.binary || env.AGY_ACP_BIN))
+  if (!acpExcluded && acp.source === "env")
     report.issues.push({
       stage: "acp",
       code: "acp_permissions_unverified",

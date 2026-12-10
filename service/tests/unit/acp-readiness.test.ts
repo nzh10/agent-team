@@ -18,22 +18,12 @@ function runtime(relative: string) {
   return file;
 }
 
-it("uses the provider's exact names and precedence and rereads a changing installation", () => {
-  for (const dir of ["path-bin", ".local/bin"]) runtime(`${dir}/agy_acp_server.exe`);
+it("requires an explicit runtime even when the wrapper is on PATH", () => {
+  runtime("path-bin/yaat-agy-acp");
   expect(inspectAcpRuntime(env)).toEqual({ ready: false, value: "", source: "missing" });
-  for (const [relative, source] of [
-    ["path-bin/agy_acp_server.par", "path"],
-    [".local/bin/agy_acp_server.par", "user-bin"],
-    [".local/opt/agy-acp/current/agy_acp_server.exe", "managed"],
-    [".local/opt/agy-acp/current/agy_acp_server.par", "managed"],
-  ]) {
-    const value = runtime(relative);
-    expect(inspectAcpRuntime(env)).toEqual({ ready: true, value, source });
-  }
 });
 
 it("expands an explicit home path and never falls back when the override is not a file", () => {
-  runtime("path-bin/agy_acp_server.par");
   const value = path.join(root, "tools/agy");
   fs.mkdirSync(value, { recursive: true });
   const override = { ...env, AGY_ACP_BIN: " ~/tools/agy " };

@@ -1,9 +1,15 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import {
+  createBashToolDefinition,
+  SettingsManager,
+  type ExtensionAPI,
+  type ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import { once } from "node:events";
 import { realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import piBashTimeout from "./pi-bash-timeout";
+import piTransientRetry from "./pi-transient-retry";
 import { PanelSocket, type ToPi } from "./panel-socket";
 import { setTimeout as delay } from "node:timers/promises";
 import { randomUUID } from "node:crypto";
@@ -13,6 +19,7 @@ import { QuotaAdapterRegistry } from "../quota/registry";
 import type { QuotaWindow } from "../quota/schema";
 import * as provider from "./acp/adapter";
 import { ACP } from "./acp/auth";
+import { registerAcpCompaction } from "./acp/compaction";
 import {
   acpCheckpointDetector,
   projectAcpReminders,
@@ -67,7 +74,12 @@ async function registerChildExtensions(root: string, sessionId: string, acpEntry
   const module = pathToFileURL(join(root, "bundle/required-child-extensions.js"));
   // @ts-expect-error The service checks CommonJS types, but esbuild emits this entry as ESM.
   const bashTimeout = new URL("./pi-bash-timeout.mjs", import.meta.url);
-  const extensions = [{ id: "yaat-bash-timeout", path: realpathSync(fileURLToPath(bashTimeout)) }];
+  // @ts-expect-error The service checks CommonJS types, but esbuild emits this entry as ESM.
+  const transientRetry = new URL("./pi-transient-retry.mjs", import.meta.url);
+  const extensions = [
+    { id: "yaat-bash-timeout", path: realpathSync(fileURLToPath(bashTimeout)) },
+    { id: "yaat-transient-retry", path: realpathSync(fileURLToPath(transientRetry)) },
+  ];
   if (acpEntry) extensions.push({ id: ACP, path: realpathSync(acpEntry) });
   const options = { sessionId, extensions };
   type Register = (opts: typeof options) => { dispose(): void };
@@ -77,6 +89,8 @@ async function registerChildExtensions(root: string, sessionId: string, acpEntry
 
 export default function piExtension(pi: ExtensionAPI) {
   piBashTimeout(pi);
+  piTransientRetry(pi);
+  registerAcpCompaction(pi);
   const registry = new QuotaAdapterRegistry<QuotaContext>([
     provider.antigravityAdapter,
     ...oauthAdapters(),
@@ -285,6 +299,46 @@ export default function piExtension(pi: ExtensionAPI) {
     const m = ctx.sessionManager;
     if (started || m.getHeader()?.parentSession) return;
     started = true;
+
+    const seconds = provider.acpOverlayTimeoutSeconds(env);
+    if (
+      !readOnly &&
+      seconds !== undefined &&
+      seconds > 180 &&
+      pi.getActiveTools().includes("bash") &&
+      pi
+        .getAllTools()
+        .some((tool) => tool.name === "bash" && tool.sourceInfo?.path === "builtin:bash")
+    ) {
+      // ACP 0.1.26 clamps only builtin:bash to 150s. Keep Pi's implementation,
+      // including shell settings, and cap valid calls below the overlay deadline.
+      // Use Pi's effective settings accessors: getShellPath expands ~ and file URLs.
+      const settings = SettingsManager.inMemory(pi.getSettings?.());
+      const bash = createBashToolDefinition(ctx.cwd, {
+        shellPath: settings.getShellPath(),
+        commandPrefix: settings.getShellCommandPrefix(),
+      });
+      pi.registerTool({
+        ...bash,
+        execute(id, args, signal, update, current) {
+          const requested = args.timeout;
+          const cap = Math.max(1, seconds - 10);
+          // Leave invalid timeouts to Pi, including values beyond Node's timer range.
+          const capped =
+            current.model?.provider === ACP &&
+            requested !== undefined &&
+            requested > cap &&
+            requested <= 2_147_483_647 / 1000;
+          return bash.execute(
+            id,
+            capped ? { ...args, timeout: cap } : args,
+            signal,
+            update,
+            current,
+          );
+        },
+      });
+    }
 
     const root = env.YAAT_PI_SUBAGENTS_ROOT;
     const required = root

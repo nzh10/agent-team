@@ -10,7 +10,6 @@ export type ProcessRow = {
   parent: number;
   group: number;
   zombie: boolean;
-  name: string;
   command: string;
 };
 
@@ -25,13 +24,12 @@ export type AcpProcessTarget = {
 
 const WINDOWS_SNAPSHOT_COMMAND =
   "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); " +
-  "ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine)";
+  "ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine)";
 
 const PROVIDER_SUPERVISOR_FALLBACK = new RegExp(
   `(?:^|[/\\\\])${PI_ACP_PACKAGE}[/\\\\](?:.+[/\\\\])?supervisor\\.mjs$`,
   "i",
 );
-const LEGACY_HARNESS_EXE = /^localharness_(?:ex|external(?:\.exe)?)$/i;
 const MAX_UNQUOTED_PATH_SPACES = 16;
 
 export function parsePosixSnapshot(stdout: string, selfPid = process.pid): ProcessRow[] {
@@ -45,7 +43,6 @@ export function parsePosixSnapshot(stdout: string, selfPid = process.pid): Proce
       parent: +row[2],
       group: +row[3],
       zombie: row[4].startsWith("Z"),
-      name: "",
       command: (row[5] ?? "").trim(),
     };
   });
@@ -71,7 +68,6 @@ export function parseWindowsSnapshot(stdout: string, selfPid = process.pid): Pro
     const record = item as Record<string, unknown>;
     const pid = record.ProcessId;
     const parent = record.ParentProcessId;
-    const name = record.Name;
     const command = record.CommandLine;
     if (
       typeof pid !== "number" ||
@@ -80,9 +76,7 @@ export function parseWindowsSnapshot(stdout: string, selfPid = process.pid): Pro
       typeof parent !== "number" ||
       !Number.isInteger(parent) ||
       parent < 0 ||
-      !Object.hasOwn(record, "Name") ||
       !Object.hasOwn(record, "CommandLine") ||
-      (name !== null && typeof name !== "string") ||
       (command !== null && typeof command !== "string")
     ) {
       throw Error("Could not read process inventory");
@@ -92,7 +86,6 @@ export function parseWindowsSnapshot(stdout: string, selfPid = process.pid): Pro
       parent,
       group: 0,
       zombie: false,
-      name: (name ?? "").trim(),
       command: (command ?? "").trim(),
     };
   });
@@ -101,11 +94,6 @@ export function parseWindowsSnapshot(stdout: string, selfPid = process.pid): Pro
 }
 
 const isWindowsDrivePath = (value: string) => /^[A-Za-z]:[/\\]/.test(value);
-
-function pathBase(value: string): string {
-  const slash = Math.max(value.lastIndexOf("/"), value.lastIndexOf("\\"));
-  return slash >= 0 ? value.slice(slash + 1) : value;
-}
 
 function normalizePath(value: string, caseInsensitive: boolean): string {
   let normalized = value.replaceAll("\\", "/").replace(/\/+/g, "/");
@@ -223,17 +211,8 @@ function isAttachedAcpRoot(
   return false;
 }
 
-function isLegacyHarness(row: ProcessRow): boolean {
-  if (row.name && LEGACY_HARNESS_EXE.test(pathBase(row.name))) return true;
-  for (const exe of leadingArgCandidates(row.command)) {
-    if (LEGACY_HARNESS_EXE.test(pathBase(exe.value))) return true;
-  }
-  return false;
-}
-
-/** Identify direct ACP supervisor/runtime roots attached to `pi` using runtime-resolved paths,
- * with a fallback for the sunset Python `localharness_external` tree. Never crosses into
- * separately detached subagent runners or ordinary Pi foreground tools. */
+/** Identify direct ACP supervisor roots attached to `pi` using runtime-resolved paths.
+ * Never crosses into separately detached subagent runners or ordinary Pi foreground tools. */
 export function identifyAcpRoots(
   rows: readonly ProcessRow[],
   pi: number,
@@ -242,27 +221,11 @@ export function identifyAcpRoots(
 ): Set<number> {
   const providerDirs = expandPathVariants(target.providerDir, caseInsensitive);
   const binaries = expandPathVariants(target.binary, caseInsensitive);
-  const byPid = new Map(rows.map((row) => [row.pid, row]));
   const owned = new Set<number>();
 
   for (const row of rows) {
     if (row.zombie || row.parent !== pi || row.pid === pi) continue;
     if (isAttachedAcpRoot(row, providerDirs, binaries, caseInsensitive)) owned.add(row.pid);
-  }
-
-  for (const harness of rows) {
-    if (harness.zombie || !isLegacyHarness(harness)) continue;
-    const agy = byPid.get(harness.parent);
-    const supervisor = agy && agy.pid !== harness.pid ? byPid.get(agy.parent) : undefined;
-    if (
-      supervisor &&
-      !supervisor.zombie &&
-      supervisor.pid !== agy?.pid &&
-      supervisor.pid !== pi &&
-      supervisor.parent === pi
-    ) {
-      owned.add(supervisor.pid);
-    }
   }
 
   return owned;
