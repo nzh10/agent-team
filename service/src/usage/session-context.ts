@@ -255,6 +255,7 @@ export function readSessionContext(
       baseDir,
       workspaceId: ws.id,
       piSessionId: piSessionId ?? detectedId ?? null,
+      sessionFile: selected.session?.sessionFile ?? null,
       model,
       contextWindow: liveWindow,
       byteBudget: jobBudget,
@@ -299,6 +300,7 @@ export function readSessionContextItem(
       ...query,
       baseDir,
       piSessionId: piSessionId ?? detectedId ?? null,
+      sessionFile: selected.session?.sessionFile ?? null,
       byteBudget: jobBudget,
     });
   if (sourceClass.kind === "acp") return readItemAsAcp();

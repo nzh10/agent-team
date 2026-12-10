@@ -6,6 +6,7 @@ import type * as SC from "../../../shared/session-context";
 import { readLifecycle, type LifecycleRecord } from "../session/lifecycle";
 import { CONTROL_CHAR, MAX_PARAM_LENGTH } from "./context-request";
 import {
+  addCompactionTiming,
   buildPreview,
   capCategoriesToPrompt as capCats,
   capRawBody,
@@ -513,8 +514,9 @@ const newSpan = (): Span => ({ s: null, e: null, ns: 0, ne: 0 });
 function applyLifecycleTiming(
   base: string,
   ws: string,
-  filter: string | null,
+  filter: string,
   entries: SessionEntry[],
+  activePath: SessionEntry[],
   steps: SC.SessionContextStep[],
   aux: Aux[],
 ): { timing: SC.SessionContextTiming; resolveToolDuration: ResolveTool } {
@@ -629,13 +631,21 @@ function applyLifecycleTiming(
     acc2.tool += toolMs ?? 0;
     acc2.runs += runs;
   });
+  const withCompactions = (timing: SC.SessionContextTiming) =>
+    addCompactionTiming(
+      timing,
+      activePath.filter((e) => e.type === "compaction"),
+      records,
+      filter,
+    );
   if (!acc2.three && acc1.modelN === 0 && acc2.runs === 0)
-    return { timing: emptyTiming(), resolveToolDuration };
+    return { timing: withCompactions(emptyTiming()), resolveToolDuration };
   const three = acc2.three;
   const num = three ? acc2.outDec : acc2.outMod,
     den = three ? acc2.decOut : acc2.modOut,
     tps = den > 0 ? num / (den / 1000) : null;
   const timing: SC.SessionContextTiming = {
+    ...emptyTiming(),
     available: true,
     mode: three ? "3-part" : "2-part",
     totalActiveMs: three ? acc1.ttft + acc1.dec + acc1.model + acc2.tool : acc1.model + acc2.tool,
@@ -648,7 +658,7 @@ function applyLifecycleTiming(
     tps,
     tpsBasis: tps === null ? null : three ? "output / decode" : "output / model",
   };
-  return { timing, resolveToolDuration };
+  return { timing: withCompactions(timing), resolveToolDuration };
 }
 function boundedItemId(prefix: "sys:section:" | "schema:" | "entry:", rawKey: string): string {
   const plain = `${prefix}${rawKey}`;
@@ -1043,7 +1053,15 @@ export function readPiContext(o: PiContextReadOptions): PiContextResult {
     total = walk.steps.length,
     eid = o.sessionId ?? loaded.hid,
     part = loaded.part || active.cyclic || active.missingParent;
-  const tr = applyLifecycleTiming(o.baseDir, o.workspaceId, eid, loaded.es, steps, aux);
+  const tr = applyLifecycleTiming(
+    o.baseDir,
+    o.workspaceId,
+    eid,
+    loaded.es,
+    active.path,
+    steps,
+    aux,
+  );
   const { timing, resolveToolDuration: resolve } = tr;
   const limit = Number.isFinite(o.limit) && o.limit > 0 ? Math.floor(o.limit) : 60;
   const timeline = o.browserOnly

@@ -14,6 +14,7 @@ import { closeHistory, loadAll, saveIndex, saveWorkspace } from "../../src/works
 import type { SessionEventMeta } from "../../src/session/handle";
 import { PiRpcResponseError } from "../../src/session/pi-rpc";
 import { PiSession } from "../../src/session/pi";
+import { readLifecycle } from "../../src/session/lifecycle";
 import {
   createPiBranchedSession,
   readSessionLeafId,
@@ -664,6 +665,53 @@ describe("PiSession dispatch and stream state", () => {
       }
       expect(promptTexts(client.wire)).toEqual([]);
       expect(h.session.isRunning).toBe(false);
+    },
+  );
+
+  it(
+    "pairs recorded compaction timing with the newly appended Pi entry",
+    { tags: ["fast"] },
+    async () => {
+      const dataDir = temp();
+      const h = harness({ state: confirmed, config: { dataDir } });
+      await h.session.ensureStarted();
+      const start = piFrame("compaction_start");
+      const end = piFrame("compaction_end");
+      const clock = vi.spyOn(Date, "now");
+      try {
+        clock.mockReturnValue(1000);
+        h.emit(start);
+        expect(readLifecycle(dataDir, "workspace")).toEqual([]);
+        fs.appendFileSync(
+          h.state!.sessionFile!,
+          JSON.stringify({
+            ...(end.result as Record<string, unknown>),
+            type: "compaction",
+            id: "actual-compact",
+            parentId: "one",
+            timestamp: new Date(1350).toISOString(),
+          }) + "\n",
+        );
+        clock.mockReturnValue(1350);
+        h.emit(end);
+        expect(readLifecycle(dataDir, "workspace")).toEqual([
+          expect.objectContaining({
+            kind: "compaction",
+            marker: "compaction",
+            source: "pi",
+            sessionId: "saved",
+            piCompactionEntryId: "actual-compact",
+            at: 1350,
+            durationMs: 350,
+          }),
+        ]);
+        clock.mockReturnValue(2000);
+        h.emit(start);
+        h.emit({ ...end, aborted: true });
+        expect(readLifecycle(dataDir, "workspace")).toHaveLength(1);
+      } finally {
+        clock.mockRestore();
+      }
     },
   );
 

@@ -45,6 +45,8 @@ export interface SessionContextTiming {
   decodeCalls: number;
   toolMs: number;
   toolRuns: number;
+  compactionMs?: number | null;
+  compactionRuns?: number;
   tps: number | null;
   tpsBasis: "output / decode" | "output / model" | null;
 }

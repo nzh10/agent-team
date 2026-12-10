@@ -23,6 +23,7 @@ export interface LifecycleRecord {
   inferenceId?: string;
   piMessageKey?: string;
   piCompactionEntryId?: string;
+  durationMs?: number;
   toolCallId?: string;
   model?: string;
   promptTokens?: number;

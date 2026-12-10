@@ -1,17 +1,21 @@
 import type * as SC from "../../../shared/session-context";
 import * as path from "node:path";
 import type { UsageObservation } from "../../../shared/usage";
+import { readLifecycle } from "../session/lifecycle";
 import { readAcpBindings } from "../storage/acp-registry";
 import * as regular from "../storage/regular";
 import { hostPaths } from "../storage/host-paths";
 import * as layout from "../storage/layout";
 import * as shared from "./context-shared";
 import { readOnlyUsageSnapshot } from "./ledger";
+import { piSessionHeaderId } from "./workspace-bindings";
 
 export interface AcpContextReadOptions {
   baseDir: string;
   workspaceId: string;
   piSessionId: string | null;
+  sessionFile?: string | null;
+  acpSessionIds?: readonly string[];
   model: string | null;
   contextWindow: number | null;
   beforeStep?: number;
@@ -40,6 +44,17 @@ export interface AcpContextResult {
 type Rec = Record<string, unknown>;
 type TranscriptRow = { step_index: number; type: string; [key: string]: unknown };
 type ToolBit = { name: string; summary: string; durationMs: number | null };
+type PiCompaction = {
+  id: string;
+  details?: Rec;
+  timestamp: number | null;
+  firstKeptEntryId: string;
+  previousAcpSessionId: string | null;
+};
+type PiEvents = { compactions: PiCompaction[]; contextEditCount: number; partial: boolean };
+type Segment = { id: string; rows: TranscriptRow[]; compactBefore: boolean };
+type ChainOptions = Pick<AcpContextReadOptions, "baseDir" | "sessionFile" | "acpSessionIds">;
+type Chain = { segments: Segment[]; pi: PiEvents; sessionKey: string; partial: boolean };
 
 const NO_RECORDS_REASON = "No ACP transcript or usage records found for this session.";
 const HOST_PREVIEW =
@@ -297,6 +312,179 @@ export function withVerifiedAcpRoot<T>(
   }
 }
 
+function readPiEvents(
+  opts: ChainOptions,
+  piSessionId: string,
+  budget: shared.ByteBudget,
+): PiEvents {
+  const result: PiEvents = { compactions: [], contextEditCount: 0, partial: false };
+  if (!opts.sessionFile) return result;
+  // ACP needs only the active Pi branch's boundaries, not message content or usage.
+  const parents = new Map<string, string | null>();
+  const compactions = new Map<string, PiCompaction>();
+  const edits = new Set<string>();
+  let first = true;
+  let leaf: string | null = null;
+  try {
+    const scan = shared.scanCompleteLines(
+      opts.sessionFile,
+      layout.yaatLayout(opts.baseDir).root,
+      (line) => {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(line);
+        } catch {
+          parsed = null;
+        }
+        if (first) {
+          first = false;
+          if (piSessionHeaderId(isRecord(parsed) ? parsed : null, false) !== piSessionId) {
+            result.partial = true;
+            return false;
+          }
+          return;
+        }
+        if (
+          !isRecord(parsed) ||
+          typeof parsed.id !== "string" ||
+          !parsed.id ||
+          (parsed.parentId !== null && typeof parsed.parentId !== "string") ||
+          parents.has(parsed.id)
+        ) {
+          result.partial = true;
+          return;
+        }
+        const { id, parentId } = parsed;
+        parents.set(id, parentId);
+        leaf = id;
+        if (parsed.type === "context_edit") edits.add(id);
+        if (parsed.type === "compaction" && typeof parsed.summary === "string") {
+          const details = isRecord(parsed.details) ? parsed.details : undefined;
+          const previous = nonEmpty(details?.previousAcpSessionId);
+          compactions.set(id, {
+            id,
+            details,
+            timestamp: tsOf(parsed.timestamp),
+            firstKeptEntryId: textOf(parsed.firstKeptEntryId),
+            previousAcpSessionId: previous && ACP_SESSION_UUID.test(previous) ? previous : null,
+          });
+        }
+      },
+      { budget, stopOnOversizedLine: false },
+    );
+    result.partial ||= scan.partial || scan.incomplete || scan.budgetExceeded;
+  } catch (error) {
+    result.partial ||= !isAbsentOrRejectedPathError(error);
+    return result;
+  }
+  const seen = new Set<string>();
+  for (let id = leaf as string | null; id !== null;) {
+    const parent = parents.get(id);
+    if (seen.has(id) || parent === undefined) {
+      result.partial = true;
+      break;
+    }
+    seen.add(id);
+    const compaction = compactions.get(id);
+    if (compaction) result.compactions.push(compaction);
+    if (edits.has(id)) result.contextEditCount++;
+    id = parent;
+  }
+  result.compactions.reverse();
+  return result;
+}
+
+const WARM_PROMPT_START =
+  "Write only a concise Markdown conversation checkpoint (at most 2,000 words).";
+function withoutCheckpointTail(
+  rows: TranscriptRow[],
+  compactions: readonly PiCompaction[],
+): TranscriptRow[] {
+  const planner = rows.at(-1)?.type === "PLANNER_RESPONSE";
+  const input = rows.at(planner ? -2 : -1);
+  if (input?.type !== "USER_INPUT") return rows;
+  const content = textOf(input.content)
+    .replace(/^\s*<USER_REQUEST>\s*/i, "")
+    .trimStart();
+  if (!content.startsWith(WARM_PROMPT_START)) return rows;
+  const at = tsOf(input.created_at);
+  // Cold fallback can follow a failed warm request that already wrote native rows.
+  const match = compactions.some(
+    (c) =>
+      (c.details?.warmCheckpointTail === true || c.details?.mode === "cold") &&
+      c.firstKeptEntryId &&
+      content.includes(`\n\nPi cut: first kept entry ${c.firstKeptEntryId}.`) &&
+      (at === null || c.timestamp === null || at <= c.timestamp),
+  );
+  return match ? rows.slice(0, planner ? -2 : -1) : rows;
+}
+
+function resolveChain(opts: ChainOptions, piSessionId: string, budget: shared.ByteBudget) {
+  const instance = layout.yaatLayout(opts.baseDir);
+  const registry = readAcpBindings(instance.acpSessionRegistry, instance.root);
+  const active = registry.status === "ok" ? registry.bindings.get(piSessionId) : undefined;
+  const pi = readPiEvents(opts, piSessionId, budget);
+  const retired = new Map<string, PiCompaction[]>();
+  for (const c of pi.compactions) {
+    if (!c.previousAcpSessionId) continue;
+    const boundaries = retired.get(c.previousAcpSessionId) ?? [];
+    boundaries.push(c);
+    retired.set(c.previousAcpSessionId, boundaries);
+  }
+  // Align the frozen list at shared IDs so an older unlinked segment does not
+  // move past a known Pi boundary. The live registry binding is the final anchor.
+  const anchors = new Set(retired.keys());
+  if (active) anchors.add(active);
+  const before = new Map<string, string[]>();
+  let pending: string[] = [];
+  for (const id of new Set(opts.acpSessionIds)) {
+    if (!ACP_SESSION_UUID.test(id)) continue;
+    if (anchors.has(id)) {
+      before.set(id, pending);
+      pending = [];
+    } else pending.push(id);
+  }
+  if (active && !retired.has(active) && pending.length) {
+    before.set(active, [...(before.get(active) ?? []), ...pending]);
+    pending = [];
+  }
+  const ids = [...[...anchors].flatMap((id) => [...(before.get(id) ?? []), id]), ...pending];
+  return {
+    ids,
+    retired,
+    pi,
+    sessionKey: active ?? ids.at(-1) ?? piSessionId,
+    partial: pi.partial || registry.status === "unavailable",
+  };
+}
+
+function scanChain(
+  pinned: regular.PinnedDir,
+  resolved: ReturnType<typeof resolveChain>,
+  budget: shared.ByteBudget,
+): Chain {
+  const segments: Segment[] = [];
+  let { partial } = resolved;
+  let compactBefore = false;
+  for (const id of resolved.ids) {
+    const parsed = scanTranscript(pinned, layout.acpTranscriptRelativeParts(id), budget);
+    const boundaries = resolved.retired.get(id);
+    const rows = boundaries ? withoutCheckpointTail(parsed.rows, boundaries) : parsed.rows;
+    partial ||= parsed.partial || (!!boundaries && rows.length === 0);
+    segments.push({ id, rows, compactBefore });
+    if (rows.some((row) => row.type === "PLANNER_RESPONSE")) compactBefore = false;
+    if (boundaries) compactBefore = true;
+    if (budget.exceeded) break;
+  }
+  return { ...resolved, segments, partial };
+}
+
+function* segmentRows(segments: readonly Segment[]) {
+  for (const segment of segments)
+    for (const [index, row] of segment.rows.entries())
+      yield { row, segment, newSegment: index === 0 };
+}
+
 function resultBase(
   opts: AcpContextReadOptions,
   model: string | null,
@@ -342,7 +530,7 @@ function blankStep(): SC.SessionContextStep {
 }
 function summarizeSteps(
   steps: SC.SessionContextStep[],
-  counts: { compactionCount: number; modelSwitchCount: number },
+  counts: { compactionCount: number; modelSwitchCount: number; contextEditCount?: number },
 ): SC.SessionContextSummary {
   let [cumulativeInput, cumulativeCacheRead, cumulativeCacheWrite, cumulativeOutput] = [0, 0, 0, 0];
   let peakPromptTokens: number | null = null,
@@ -369,6 +557,7 @@ function summarizeSteps(
     livePromptTokens: steps[steps.length - 1]?.promptTokens ?? null,
     peakPromptTokens,
     compactionCount: counts.compactionCount,
+    contextEditCount: counts.contextEditCount ?? 0,
     modelSwitchCount: counts.modelSwitchCount,
   };
 }
@@ -463,11 +652,7 @@ function fallbackResult(
   };
 }
 
-function buildTranscriptResult(
-  opts: AcpContextReadOptions,
-  rows: TranscriptRow[],
-  partial: boolean,
-): AcpContextResult {
+function buildTranscriptResult(opts: AcpContextReadOptions, chain: Chain): AcpContextResult {
   const steps: SC.SessionContextStep[] = [],
     items: SC.SessionContextBrowserItem[] = [];
   let turn = 1,
@@ -479,8 +664,9 @@ function buildTranscriptResult(
     hostOverhead = 0;
   let previousPrompt: number | null = null,
     previousModel: string | null = null;
-  let pendingCheckpoints = 0,
-    compactionCount = 0,
+  let compactPending = false,
+    leadingCheckpointDuplicatesPi = false,
+    compactionCount = chain.pi.compactions.length,
     modelSwitchCount = 0;
   let currentCalls: Rec[] = [];
   let acceptingTools = false,
@@ -495,7 +681,30 @@ function buildTranscriptResult(
   let plannerItem: SC.SessionContextBrowserItem | null = null,
     plannerLabelPending = false;
 
-  for (const row of rows) {
+  const contextStarts: number[] = [];
+  const plannerIndices: number[] = [];
+  const hostItems: { step: number; tokens: number }[] = [];
+  let contextStart = 0;
+  let segmentHasPlanner = false;
+  let segmentHost = { step: 1, tokens: 0 };
+  const unlinkedBoundaries = chain.pi.compactions
+    .flatMap((c) => (!c.previousAcpSessionId && c.timestamp !== null ? [c.timestamp] : []))
+    .sort((a, b) => a - b);
+  let unlinkedIndex = 0;
+
+  for (const { row, segment, newSegment } of segmentRows(chain.segments)) {
+    if (newSegment) {
+      if (hasPlannerInTurn) turn++;
+      hasPlannerInTurn = segmentHasPlanner = false;
+      userAcc = assistantAcc = toolAcc = hostOverhead = 0;
+      acceptingTools = false;
+      currentUserSummary = "";
+      pendingTools = [];
+      contextStart = items.length;
+      compactPending ||= segment.compactBefore;
+      leadingCheckpointDuplicatesPi = segment.compactBefore;
+    }
+    const itemId = `acp:${segment.id}:${row.step_index}`;
     const content = textOf(row.content);
     const timestamp =
       tsOf(row.created_at) ??
@@ -525,7 +734,10 @@ function buildTranscriptResult(
         userAcc = estTokens(content);
         assistantAcc = 0;
         toolAcc = 0;
-        pendingCheckpoints++;
+        contextStart = items.length;
+        compactPending = true;
+        if (leadingCheckpointDuplicatesPi) leadingCheckpointDuplicatesPi = false;
+        else compactionCount++;
       } else {
         userAcc += estTokens(content);
       }
@@ -543,18 +755,26 @@ function buildTranscriptResult(
       const promptTokens = inputTokens + cacheReadTokens;
       const model = nonEmpty(row.model);
       let eventNote: string | undefined;
-      const isCompact = pendingCheckpoints > 0;
-      if (isCompact) {
-        compactionCount += pendingCheckpoints;
-        if (previousPrompt !== null && previousPrompt > promptTokens)
-          eventNote = `Compacted · reclaimed ${previousPrompt - promptTokens} tokens`;
+      while (timestamp !== null && unlinkedBoundaries[unlinkedIndex] <= timestamp) {
+        compactPending = true;
+        unlinkedIndex++;
       }
-      pendingCheckpoints = 0;
+      const isCompact = compactPending;
+      if (isCompact && previousPrompt !== null && previousPrompt > promptTokens)
+        eventNote = `Compacted · reclaimed ${previousPrompt - promptTokens} tokens`;
+      compactPending = leadingCheckpointDuplicatesPi = false;
       const isModelSwitch = model !== null && previousModel !== null && model !== previousModel;
       if (isModelSwitch) modelSwitchCount++;
       if (isModelSwitch && !isCompact)
         eventNote = `Model changed from ${previousModel} to ${model}`;
-      if (steps.length === 0) hostOverhead = Math.max(0, promptTokens - userAcc);
+      if (!segmentHasPlanner) {
+        hostOverhead = Math.max(0, promptTokens - userAcc);
+        segmentHost = { step, tokens: hostOverhead };
+        segmentHasPlanner = true;
+      }
+      contextStarts.push(contextStart);
+      plannerIndices.push(items.length);
+      hostItems.push(segmentHost);
       const capped = shared.capCategoriesToPrompt(
         [
           { id: "system", tokens: hostOverhead },
@@ -576,7 +796,7 @@ function buildTranscriptResult(
         ...blankStep(),
         step: steps.length + 1,
         turn,
-        entryId: `acp:${row.step_index}`,
+        entryId: itemId,
         timestamp,
         model,
         promptTokens,
@@ -671,7 +891,7 @@ function buildTranscriptResult(
     const preview = shared.buildPreview(previewText);
     const kind = shared.detectPreviewKind(previewText);
     const item: SC.SessionContextBrowserItem = {
-      id: `acp:${row.step_index}`,
+      id: itemId,
       category,
       step,
       tag,
@@ -693,6 +913,7 @@ function buildTranscriptResult(
   const timing: SC.SessionContextTiming =
     decodeCalls > 0 || timingToolRuns > 0
       ? {
+          ...shared.emptyTiming(),
           available: true,
           mode: "2-part",
           totalActiveMs: decodeMsSum + timingToolMs,
@@ -712,28 +933,22 @@ function buildTranscriptResult(
     const targetStep = opts.step ?? steps.length;
     if (targetStep < 1 || targetStep > steps.length) throw new RangeError("Step out of range");
     const target = steps[targetStep - 1];
-    const plannerIndex = items.findIndex(
-      (i) => i.category === "assistant" && i.step === targetStep,
-    );
-    const fromPlanner = items
-      .slice(0, plannerIndex + 1)
-      .reverse()
-      .findIndex((i) => i.category === "user" && i.tag === "compact");
-    const startIndex = fromPlanner === -1 ? 0 : plannerIndex - fromPlanner;
-    const included = items.filter(
-      (item, idx) =>
-        (idx >= startIndex && idx <= plannerIndex) ||
-        (idx > plannerIndex && item.category === "tool" && item.step === targetStep),
-    );
+    const plannerIndex = plannerIndices[targetStep - 1];
+    const startIndex = contextStarts[targetStep - 1];
+    const included = items.slice(startIndex, plannerIndex + 1);
+    for (let i = plannerIndex + 1; i < items.length && items[i].step <= targetStep; i++) {
+      if (items[i].category === "tool" && items[i].step === targetStep) included.push(items[i]);
+    }
+    const host = hostItems[targetStep - 1];
     const hostKind = shared.detectPreviewKind(HOST_PREVIEW);
     const hostItem: SC.SessionContextBrowserItem = {
       id: "acp:host",
       category: "system",
-      step: 1,
+      step: host.step,
       tag: "host",
       label: HOST_TITLE,
       timestamp: null,
-      estimatedTokens: hostOverhead,
+      estimatedTokens: host.tokens,
       ok: true,
       durationMs: null,
       lineCount: shared.countLines(HOST_PREVIEW),
@@ -766,8 +981,13 @@ function buildTranscriptResult(
   return {
     status: "ok",
     sourceKind: "acp-transcript",
-    ...resultBase(opts, opts.model ?? previousModel, "antigravity-acp", partial),
-    summary: summarizeSteps(steps, { compactionCount, modelSwitchCount }),
+    ...resultBase(opts, opts.model ?? previousModel, "antigravity-acp", chain.partial),
+    sessionKey: chain.sessionKey,
+    summary: summarizeSteps(steps, {
+      compactionCount,
+      modelSwitchCount,
+      contextEditCount: chain.pi.contextEditCount,
+    }),
     timing,
     timeline: opts.browserOnly
       ? { ...shared.emptyTimeline(), totalSteps: steps.length }
@@ -780,63 +1000,88 @@ export function readAcpContext(opts: AcpContextReadOptions): AcpContextResult {
   if (!opts.piSessionId)
     return unavailableResult(opts, "ACP session has not been initialized yet.");
   const budget = opts.byteBudget ?? shared.createByteBudget(opts.maxSessionBytes);
-  const instanceLayout = layout.yaatLayout(opts.baseDir);
-  const registry = readAcpBindings(instanceLayout.acpSessionRegistry, instanceLayout.root);
-  const acpSessionId =
-    registry.status === "ok" ? registry.bindings.get(opts.piSessionId) : undefined;
-  let rows: TranscriptRow[] = [],
-    partial = registry.status === "unavailable";
-  if (acpSessionId && ACP_SESSION_UUID.test(acpSessionId)) {
+  const resolved = resolveChain(opts, opts.piSessionId, budget);
+  let chain: Chain = { ...resolved, segments: [] };
+  if (resolved.ids.length) {
     try {
-      const parsed = withVerifiedAcpRoot(opts.baseDir, (pinned) =>
-        scanTranscript(pinned, layout.acpTranscriptRelativeParts(acpSessionId), budget),
-      );
-      if (parsed) {
-        rows = parsed.rows;
-        partial ||= parsed.partial;
-      }
+      chain =
+        withVerifiedAcpRoot(opts.baseDir, (pinned) => scanChain(pinned, resolved, budget)) ?? chain;
     } catch {
-      partial = true;
+      chain.partial = true;
     }
   }
-  const sessionKey = acpSessionId ?? opts.piSessionId;
-  const logicalSessionKey = opts.piSessionId;
-  if (acpSessionId && rows.some((row) => row.type === "PLANNER_RESPONSE"))
-    return { ...buildTranscriptResult(opts, rows, partial), sessionKey, logicalSessionKey };
-  // Ledger ACP rows are stored under the native ACP session id; Pi-keyed ACP monitor rows are the fallback when no bound ACP rows exist.
-  return {
-    ...fallbackResult(opts, acpSessionId ?? null, opts.piSessionId, partial),
-    sessionKey,
-    logicalSessionKey,
-  };
+  const { compactions, contextEditCount } = chain.pi;
+  let result: AcpContextResult;
+  if (hasPlanner(chain)) result = buildTranscriptResult(opts, chain);
+  else {
+    // Ledger native IDs take precedence over Pi-keyed monitor records.
+    result = fallbackResult(opts, resolved.ids.at(-1) ?? null, opts.piSessionId, chain.partial);
+    result.summary.compactionCount = compactions.length;
+    result.summary.contextEditCount = contextEditCount;
+  }
+  result.sessionKey = chain.sessionKey;
+  if (compactions.length) {
+    let records: ReturnType<typeof readLifecycle> = [];
+    if (compactions.some((c) => !isSafeNonNegativeInt(c.details?.durationMs))) {
+      try {
+        records = readLifecycle(opts.baseDir, opts.workspaceId);
+      } catch {}
+    }
+    result.timing = shared.addCompactionTiming(
+      result.timing,
+      compactions,
+      records,
+      opts.piSessionId,
+    );
+  }
+  return result;
 }
+
+const hasPlanner = (chain: Chain): boolean =>
+  chain.segments.some(({ rows }) => rows.some((row) => row.type === "PLANNER_RESPONSE"));
 
 export function readAcpContextItem(
   opts: Pick<
     AcpContextReadOptions,
-    "baseDir" | "piSessionId" | "step" | "maxSessionBytes" | "byteBudget"
+    | "baseDir"
+    | "piSessionId"
+    | "sessionFile"
+    | "acpSessionIds"
+    | "step"
+    | "maxSessionBytes"
+    | "byteBudget"
   > & { itemId: string },
 ): SC.SessionContextItemBody | null {
   if (!opts.piSessionId || !opts.itemId) return null;
   const budget = opts.byteBudget ?? shared.createByteBudget(opts.maxSessionBytes);
-  const instanceLayout = layout.yaatLayout(opts.baseDir);
-  const registry = readAcpBindings(instanceLayout.acpSessionRegistry, instanceLayout.root);
-  const sessionId = registry.status === "ok" ? registry.bindings.get(opts.piSessionId) : undefined;
-  if (!sessionId || !ACP_SESSION_UUID.test(sessionId)) return null;
+  const isHost = opts.itemId === "acp:host";
+  const parts = /^acp:(?:([\da-f-]+):)?(\d+)$/i.exec(opts.itemId);
+  const targetStepIndex = parts ? Number(parts[2]) : NaN;
+  if (!isHost && !Number.isSafeInteger(targetStepIndex)) return null;
+  const resolved = resolveChain(opts, opts.piSessionId, budget);
+  const segmentId = parts?.[1] ?? resolved.sessionKey;
+  if (!resolved.ids.length || (!isHost && !resolved.ids.includes(segmentId))) return null;
   try {
     return withVerifiedAcpRoot(opts.baseDir, (pinned) => {
-      const parsed = scanTranscript(pinned, layout.acpTranscriptRelativeParts(sessionId), budget);
-      if (!parsed.rows.some((row) => row.type === "PLANNER_RESPONSE")) return null;
+      const chain = scanChain(pinned, resolved, budget);
+      if (!hasPlanner(chain)) return null;
+      const lookupId = isHost ? opts.itemId : `acp:${segmentId}:${targetStepIndex}`;
       const matched = buildTranscriptResult(
         { ...opts, workspaceId: "", model: null, contextWindow: null, limit: 1, browserOnly: true },
-        parsed.rows,
-        parsed.partial,
+        chain,
       )
         .browser?.categories.flatMap((c) => c.items)
-        .find((item) => item.id === opts.itemId);
+        .find((item) => item.id === lookupId);
       if (!matched) return null;
-      if (opts.itemId === "acp:host") {
-        const firstPlanner = parsed.rows.find((r) => r.type === "PLANNER_RESPONSE");
+      if (isHost) {
+        let n = 0;
+        let firstPlanner: TranscriptRow | undefined;
+        for (const { row } of segmentRows(chain.segments)) {
+          if (row.type === "PLANNER_RESPONSE" && ++n === matched.step) {
+            firstPlanner = row;
+            break;
+          }
+        }
         const firstPromptTokens = firstPlanner
           ? (firstPlanner.input_tokens as number) +
             (isSafeNonNegativeInt(firstPlanner.cache_read_tokens)
@@ -855,20 +1100,20 @@ export function readAcpContextItem(
           lineCount: shared.countLines(capped.content),
           truncated: capped.truncated,
           source: "acp-transcript",
-          sessionKey: sessionId,
+          sessionKey: chain.sessionKey,
           previewKind: kind.previewKind,
           ...(kind.language ? { language: kind.language } : {}),
           content: capped.content,
         };
       }
-      const targetStepIndex = Number(/^acp:(\d+)$/.exec(opts.itemId)?.[1] ?? NaN);
-      if (!Number.isSafeInteger(targetStepIndex)) return null;
-      const compactRow = parsed.rows.find((r) => r.step_index === targetStepIndex) ?? null;
+      const segment = chain.segments.find((s) => s.id === segmentId);
+      if (!segment) return null;
+      const compactRow = segment.rows.find((r) => r.step_index === targetStepIndex) ?? null;
       const fullScanned = scanTranscript(
         pinned,
-        layout.acpFullTranscriptRelativeParts(sessionId),
+        layout.acpFullTranscriptRelativeParts(segment.id),
         budget,
-        new Map(parsed.rows.map((r) => [r.step_index, r.type] as [number, string])),
+        new Map(segment.rows.map((r) => [r.step_index, r.type] as [number, string])),
       );
       const fullRow = fullScanned.rows.find((r) => r.step_index === targetStepIndex) ?? null;
       const useFull = compactRow !== null && fullRow !== null && fullRow.type === compactRow.type;
@@ -888,7 +1133,7 @@ export function readAcpContextItem(
           capped.truncated ||
           (Array.isArray(row.truncated_fields) && row.truncated_fields.length > 0),
         source: useFull ? "acp-transcript-full" : "acp-transcript",
-        sessionKey: sessionId,
+        sessionKey: chain.sessionKey,
         previewKind: kind.previewKind,
         ...(kind.language ? { language: kind.language } : {}),
         content: capped.content,

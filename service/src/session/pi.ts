@@ -122,6 +122,7 @@ class Turn {
   wakeAnnounced = false;
   nextTrigger = "";
   compactionFloor?: number;
+  compactionStartedAt?: number;
   firstDelta = false;
   // Pi exposes agent-loop boundaries, but no native turn ID in its RPC frames.
   steerCycleId?: string;
@@ -891,6 +892,7 @@ export class PiSession extends HostSessionBase {
     const history = () => compactionEntries(this.native, this.config.cwd);
 
     if (f.type === "compaction_start") {
+      const startedAt = Date.now();
       if (
         f.reason === "manual" &&
         this.opening?.attempt &&
@@ -903,6 +905,7 @@ export class PiSession extends HostSessionBase {
         this.emit("user_message_accepted", { inputId: turn.envelope!.inputId });
       }
       if (!turn) this.set({ phase: "compacting", engine, turn: (turn = new Turn()) });
+      turn.compactionStartedAt = startedAt;
       turn.compacting = true;
       this.emit("compaction_changed");
       this.syncSteerTurn();
@@ -912,9 +915,18 @@ export class PiSession extends HostSessionBase {
     }
 
     if (f.type === "compaction_end") {
+      const at = Date.now();
       const window = this.catalog.find()?.contextWindow;
       const { event, marker } = completedCompaction(f, window, history, turn?.compactionFloor);
-      if (marker && turn) this.mark(turn, "compaction", "compaction", randomUUID(), marker);
+      if (turn) {
+        const durationMs =
+          turn.compactionStartedAt === undefined
+            ? undefined
+            : Math.max(0, at - turn.compactionStartedAt);
+        if (marker)
+          this.mark(turn, "compaction", "compaction", randomUUID(), { ...marker, at, durationMs });
+        turn.compactionStartedAt = turn.compactionFloor = undefined;
+      }
       if (event.context !== undefined) this.context = event.context;
       if (turn) turn.compacting = false;
       this.emit("compaction_changed");

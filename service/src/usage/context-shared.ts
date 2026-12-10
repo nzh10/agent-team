@@ -2,6 +2,7 @@ import fs from "node:fs";
 import type * as SC from "../../../shared/session-context";
 import { MODEL_OPTIONS } from "../config/presets";
 import { ACP } from "../session/acp/auth";
+import type { LifecycleRecord } from "../session/lifecycle";
 import { readRegularFromPinnedDir, readRegularUnderRoot, type PinnedDir } from "../storage/regular";
 export { assertNoSymlinkPath } from "../storage/regular";
 export function isAcpAssistantMessage(msg: Record<string, unknown>): boolean {
@@ -29,7 +30,9 @@ export function emptySummary(): SC.SessionContextSummary {
   } as SC.SessionContextSummary;
 }
 const SUMMARY_NULLS = "cacheHitRate livePromptTokens peakPromptTokens".split(" ");
-const TIMING_ZEROS = "totalActiveMs ttftCalls decodeCalls toolMs toolRuns".split(" ");
+const TIMING_ZEROS = "totalActiveMs ttftCalls decodeCalls toolMs toolRuns compactionRuns".split(
+  " ",
+);
 export function emptyTiming(): SC.SessionContextTiming {
   return {
     ...Object.fromEntries(TIMING_ZEROS.map((key) => [key, 0])),
@@ -38,7 +41,50 @@ export function emptyTiming(): SC.SessionContextTiming {
     mode: "none",
   } as SC.SessionContextTiming;
 }
-const TIMING_NULLS = "ttftMs decodeMs tps tpsBasis".split(" ");
+const TIMING_NULLS = "ttftMs decodeMs compactionMs tps tpsBasis".split(" ");
+
+const measuredMs = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+export function addCompactionTiming(
+  timing: SC.SessionContextTiming,
+  entries: readonly { id: string; details?: unknown }[],
+  records: readonly LifecycleRecord[],
+  sessionId: string,
+): SC.SessionContextTiming {
+  const byEntry = new Map<string, number | null>();
+  for (const record of records) {
+    const id = record.piCompactionEntryId;
+    if (
+      record.source !== "pi" ||
+      record.sessionId !== sessionId ||
+      record.kind !== "compaction" ||
+      record.marker !== "compaction" ||
+      !id ||
+      !measuredMs(record.durationMs)
+    )
+      continue;
+    byEntry.set(id, byEntry.has(id) ? null : record.durationMs);
+  }
+  let compactionMs = 0;
+  let compactionRuns = 0;
+  for (const entry of entries) {
+    const value = (entry.details as { durationMs?: unknown } | null)?.durationMs;
+    const duration = measuredMs(value) ? value : byEntry.get(entry.id);
+    if (duration == null) continue;
+    compactionMs += duration;
+    compactionRuns++;
+  }
+  if (compactionRuns === 0) return timing;
+  return {
+    ...timing,
+    available: true,
+    mode: timing.mode === "none" ? "2-part" : timing.mode,
+    totalActiveMs: timing.totalActiveMs + compactionMs,
+    compactionMs,
+    compactionRuns,
+  };
+}
 export type ByteBudget = { remaining: number; consumed: number; exceeded: boolean };
 export function createByteBudget(maxBytes = MAX_SESSION_BYTES): ByteBudget {
   return { remaining: Math.max(0, maxBytes), consumed: 0, exceeded: false };
