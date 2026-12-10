@@ -1,3 +1,4 @@
+import { catalogMatch } from "../../../shared/models";
 import { inspectAcpRuntime } from "./acp/auth";
 
 export interface DiagnosticIssue {
@@ -72,7 +73,7 @@ export function selectDefaultModel(
   models: readonly string[],
   configured: string | undefined,
 ): string | undefined {
-  if (configured && models.includes(configured)) return configured;
+  if (configured && catalogMatch(models, configured)) return configured;
   const first = models[0];
   if (first?.startsWith("antigravity-acp/") && !inspectAcpRuntime().ready)
     return models.find((id) => !id.startsWith("antigravity-acp/")) ?? first;

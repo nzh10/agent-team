@@ -307,6 +307,7 @@ it("deduplicates Codex rows in ServerQuotaService.state() while preserving provi
   let nativeConfigured = false;
   let piConfigured: string[] = [];
   const service = new ServerQuotaService({
+    geminiPriority: () => undefined,
     hasCodexQuota: () => nativeConfigured,
     dispatchAllowed: () => true,
     isClosing: () => false,
@@ -358,7 +359,8 @@ it("deduplicates Codex rows in ServerQuotaService.state() while preserving provi
   expect(
     service
       .state({ refreshing: false, rows: [acpStateRow("Claude and GPT"), acpStateRow("Claude")] })
-      .rows.map((r) => r.name),
+      .rows.filter((r) => r.provider === ACP)
+      .map((r) => r.name),
   ).toEqual(["Claude and GPT", "Claude"]);
 
   const h = setupProjects();

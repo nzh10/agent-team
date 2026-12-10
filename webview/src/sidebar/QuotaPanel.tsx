@@ -6,6 +6,7 @@ import { SidebarDisclosure } from "./SidebarDisclosure";
 import {
   detailWindowLabel,
   formatShortDateTime,
+  GOOGLE_AI_ULTRA,
   isQuotaStale,
   quotaRowLabels,
   quotaConstraintTone,
@@ -75,18 +76,23 @@ export function QuotaPanel({
             const open = expanded.has(key);
             const detailsId = `${panelId}-row-${index}`;
             const isUnavailable = row.availability !== "available";
-            const waitingHint = isUnavailable ? quotaWaitingHint(row) : undefined;
-            const isError = isUnavailable && !waitingHint;
+            const statusOnly = row.provider === GOOGLE_AI_ULTRA && row.windows.length === 0;
+            const waitingHint = isUnavailable && !statusOnly ? quotaWaitingHint(row) : undefined;
+            const isError = isUnavailable && !statusOnly && !waitingHint;
             const needsSetup = row.reason === "waiting for ACP setup";
             const isStale = isQuotaStale(row, displayTime);
             const summaryWindows = selectSummaryWindows(row.windows);
             const [first, second] = summaryWindows;
             const highest = second && second.usedPct > first.usedPct ? second : first;
-            const statusText = needsSetup
-              ? "Waiting for explicit ACP setup"
-              : waitingHint
-                ? (row.reason ?? waitingHint)
-                : [row.availability, row.reason].filter(Boolean).join(": ");
+            const statusText = statusOnly
+              ? isUnavailable
+                ? "Not available"
+                : "Ready"
+              : needsSetup
+                ? "Waiting for explicit ACP setup"
+                : waitingHint
+                  ? (row.reason ?? waitingHint)
+                  : [row.availability, row.reason].filter(Boolean).join(": ");
             const rowLabel = labels[index];
 
             return (
@@ -97,16 +103,18 @@ export function QuotaPanel({
                 <button
                   type="button"
                   className="quota-row-toggle"
+                  aria-current={row.active || undefined}
                   aria-expanded={open}
                   aria-controls={detailsId}
                   onClick={() => toggleRow(key, row.provider)}
-                  title={isUnavailable ? `${rowLabel} — ${statusText}` : rowLabel}
+                  title={statusOnly || isUnavailable ? `${rowLabel} — ${statusText}` : rowLabel}
                 >
                   <span className="quota-caret" aria-hidden="true">
                     ▸
                   </span>{" "}
                   <span className="clip quota-name">{rowLabel}</span>{" "}
                   <span className="quota-summary">
+                    {statusOnly && <span className="quota-detail-meta">{statusText}</span>}
                     {waitingHint && <span className="quota-detail-meta">{waitingHint}</span>}
                     {isError && (
                       <span className="quota-status-error" title={statusText}>
@@ -140,7 +148,7 @@ export function QuotaPanel({
                 </button>
                 <SidebarDisclosure id={detailsId} className="quota-details" open={open}>
                   <div className="quota-details-content">
-                    {isUnavailable && (
+                    {isUnavailable && !statusOnly && (
                       <div className={isError ? "quota-detail-status" : "quota-detail-meta"}>
                         {statusText}
                         {needsSetup && quota.acpPrepareStep && (
@@ -177,9 +185,11 @@ export function QuotaPanel({
                       );
                     })}
                     <div className="quota-detail-meta">
-                      {row.windows.length > 0 && row.observedAt > 0
-                        ? `${isStale ? "Stale, updated" : "Updated"} ${formatRelative(row.observedAt, displayTime)}`
-                        : "Not yet observed"}
+                      {statusOnly
+                        ? "No usage percentages reported."
+                        : row.windows.length > 0 && row.observedAt > 0
+                          ? `${isStale ? "Stale, updated" : "Updated"} ${formatRelative(row.observedAt, displayTime)}`
+                          : "Not yet observed"}
                     </div>
                   </div>
                 </SidebarDisclosure>

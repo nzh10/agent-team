@@ -13,7 +13,7 @@ import {
   type AsideAnchorSnapshot,
   type AsideForkOrigin,
 } from "../../../shared/aside";
-import { shortModel } from "../../../shared/models";
+import { catalogMatch, sharedGeminiSlug, shortModel } from "../../../shared/models";
 import type { AppConfig } from "../config/config";
 import {
   AGENT_PRESETS,
@@ -313,13 +313,19 @@ export class AsideHub {
     const exact = models.find((id) => id.toLowerCase() === needle);
     if (exact) return exact;
 
+    if (sharedGeminiSlug(needle) && catalogMatch(models, needle)) return needle;
+    // A short @mention still identifies one model when Pi advertises both pool aliases.
+    const unique = (matches: string[]) =>
+      new Set(matches.map((id) => sharedGeminiSlug(id) ?? id)).size === 1 ? matches[0] : undefined;
     const shortMatches = models.filter((id) => shortModel(id).toLowerCase() === needle);
-    if (shortMatches.length === 1) return shortMatches[0];
+    const short = unique(shortMatches);
+    if (short) return short;
 
     const hyphenMatches = models.filter(
       (id) => shortModel(id).toLowerCase().replace(/\s+/g, "-") === needle,
     );
-    if (hyphenMatches.length === 1) return hyphenMatches[0];
+    const hyphen = unique(hyphenMatches);
+    if (hyphen) return hyphen;
 
     const segmentSuffixMatches = models.filter((id) => {
       const lower = id.toLowerCase();
@@ -330,12 +336,11 @@ export class AsideHub {
         hyphen.endsWith(`-${needle}`)
       );
     });
-    if (segmentSuffixMatches.length === 1) return segmentSuffixMatches[0];
+    const suffix = unique(segmentSuffixMatches);
+    if (suffix) return suffix;
 
     const rawSuffixMatches = models.filter((id) => id.toLowerCase().endsWith(needle));
-    if (rawSuffixMatches.length === 1) return rawSuffixMatches[0];
-
-    return undefined;
+    return unique(rawSuffixMatches);
   }
 
   private priorPersonaForModel(

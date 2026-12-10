@@ -30,6 +30,7 @@ export interface QuotaSnapshot {
 export interface QuotaRow {
   provider: string;
   name: string;
+  active?: boolean;
   observedAt: number;
   availability: QuotaSnapshot["availability"];
   reason?: QuotaSnapshot["reason"];

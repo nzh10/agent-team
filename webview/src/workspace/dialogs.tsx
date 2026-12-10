@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useMemo, useId } from "react";
+import { catalogMatch } from "../../../shared/models";
 import type { TelemetryAction, TelemetryConfirmation } from "../../../shared/telemetry";
 import { recordTelemetry } from "../ui/telemetry";
 import { EffortSelect, effortOf } from "./EffortSelect";
@@ -109,8 +110,13 @@ function defaultAddSelection(
   preset: AgentPreset | undefined,
   fallback: string,
 ) {
-  const available = selectableModels.find((m) => m.id === preset?.model);
-  const model = available?.id ?? fallback;
+  const available =
+    preset?.model &&
+    catalogMatch(
+      selectableModels.map((m) => m.id),
+      preset.model,
+    );
+  const model = available ?? fallback;
   const effort =
     (!preset?.model || available) &&
     preset?.effort &&

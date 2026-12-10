@@ -1,3 +1,4 @@
+import { catalogMatch } from "../../../shared/models";
 import * as os from "os";
 import * as path from "path";
 import {
@@ -105,7 +106,7 @@ export class ProjectDispatch {
   resolveModel(requestModel?: string, presetModel?: string) {
     const { options, models, config, defaultModel } = this.modelCatalog();
     const explicit = requestModel ?? presetModel;
-    if (explicit !== undefined && !models.includes(explicit)) {
+    if (explicit !== undefined && !catalogMatch(models, explicit)) {
       throw invalidExplicitModel(
         requestModel !== undefined ? "request.model" : "agent_presets.model",
       );

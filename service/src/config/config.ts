@@ -3,6 +3,7 @@ import * as fs from "fs";
 import TOML from "@iarna/toml";
 import { yaatLayout } from "../storage/layout";
 import { z } from "zod";
+import { DEFAULT_GEMINI_POOL_PRIORITY, type GeminiPool } from "../quota/gemini-pools";
 import { usagePricingSchema, type UsagePricingConfig } from "./pricing";
 export type { UsagePricingConfig } from "./pricing";
 import { AGENT_PRESETS, type AgentPreset } from "./presets";
@@ -46,6 +47,7 @@ export interface HostConfig {
 
 export interface PiConfig {
   enabled: boolean;
+  gemini_pool_priority: readonly GeminiPool[];
   acp?: AcpConfig;
   packages?: string[];
   exclude_packages?: string[];
@@ -77,6 +79,13 @@ const runtimeSchema = z
   });
 
 const usageSchema = z.object({ pricing: usagePricingSchema.prefault({}) });
+const geminiPoolPrioritySchema = z
+  .array(z.enum(DEFAULT_GEMINI_POOL_PRIORITY))
+  .length(2)
+  .refine(([first, second]) => first !== second, {
+    message: "list antigravity-acp and google-ai-ultra once each",
+  })
+  .default(() => [...DEFAULT_GEMINI_POOL_PRIORITY]);
 
 function readSection<T>(schema: z.ZodType<T>, value: unknown, section: string): T {
   const result = schema.safeParse(value);
@@ -106,11 +115,17 @@ export interface AppConfig {
 }
 
 function readPi(value: unknown): PiConfig {
-  if (value === undefined) return { enabled: true };
+  if (value === undefined)
+    return { enabled: true, gemini_pool_priority: [...DEFAULT_GEMINI_POOL_PRIORITY] };
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new RuntimeConfigError("[pi] must be a table");
   const raw = value as Record<string, unknown>;
   const enabled = readSection(z.boolean().default(true), raw.enabled, "pi.enabled");
+  const gemini_pool_priority = readSection(
+    geminiPoolPrioritySchema,
+    raw.gemini_pool_priority,
+    "pi.gemini_pool_priority",
+  );
   const packages = stringArray(raw.packages);
   if (raw.packages !== undefined && packages === undefined)
     throw new RuntimeConfigError("pi.packages must be an array of strings");
@@ -124,6 +139,7 @@ function readPi(value: unknown): PiConfig {
   const acp = readAcp(raw.acp);
   return {
     enabled,
+    gemini_pool_priority,
     ...(acp !== undefined && { acp }),
     ...(packages !== undefined && { packages }),
     ...(exclude_packages !== undefined && { exclude_packages }),

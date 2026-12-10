@@ -1,3 +1,4 @@
+import { geminiEffortLevels } from "../quota/gemini-pools";
 import { codexBinary } from "./codex-binary";
 
 export type Backend = "pi" | "codex";
@@ -175,6 +176,7 @@ export function effortLevelsForModel(
 ): string[] | undefined {
   return (
     catalog?.find((m) => m.id === modelId)?.effortLevels ??
+    geminiEffortLevels(modelId) ??
     findModelOption(modelId)?.effortLevels ??
     (backendForModel(modelId) === "pi" ? undefined : [])
   );

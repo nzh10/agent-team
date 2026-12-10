@@ -12,6 +12,7 @@ import type {
   PiForkAnchor,
 } from "../session/types";
 import type { ScheduledMessage } from "../../../shared/schedule";
+import type { GeminiPoolRouter } from "../quota/gemini-pools";
 import type { ScheduleStore } from "./schedule-store";
 import type { GitInfo, PrInfo } from "../repo/git";
 import type { HostSessionHandle, SessionEventMeta } from "../session/handle";
@@ -212,6 +213,7 @@ export interface AgentState extends AgentInfo {
   // A rate-limit pause still to be retried, with the prompt the retry sends.
   pausedUntil?: number;
   lastEnvelope?: PromptEnvelope;
+  geminiRetry?: GeminiRetry;
 }
 
 // A workspace in a project: its lead agent's, or a worker session the lead
@@ -289,6 +291,11 @@ export interface WorkspaceState {
 }
 
 // Mutually exclusive queue-hold / retry states for an agent.
+export interface GeminiRetry {
+  mode: "queue" | "resume";
+  physicalModel: string;
+}
+
 export type AgentHoldState =
   | { readonly kind: "none" }
   // Spaced start pause: lifts automatically when the timer expires; never persisted.
@@ -298,6 +305,7 @@ export type AgentHoldState =
       readonly kind: "rate_limit_retry";
       readonly until: number;
       readonly envelope?: PromptEnvelope;
+      readonly gemini?: GeminiRetry;
     }
   // Backend-initiated process isolation handoff: runs once after the isolated process exits.
   | {
@@ -364,6 +372,8 @@ export interface AgentDispatchState {
   hold: AgentHoldState;
   // Last prompt dispatched to the session — the retry unit for rate limits.
   lastEnvelope?: PromptEnvelope;
+  // Actual route pinned for this turn, even if /model selects a different next turn.
+  geminiTurn?: { logicalModel: string; physicalModel: string };
   activeReportId?: string;
   scheduledTurn?: { row: Message; ended: boolean };
   dequeueTimer?: ReturnType<typeof setTimeout>;
@@ -419,6 +429,11 @@ export interface ManualInputAdmission {
 }
 
 export interface DispatchCallbacks {
+  geminiPools?: Pick<
+    GeminiPoolRouter,
+    "select" | "exhausted" | "unavailable" | "activated" | "catalogKnown"
+  >;
+  onRouteWake?: (wsId: string, agentId: string, delayMs?: number) => void;
   canDequeue?: () => boolean;
   // Rebuilds a queued aside prompt at dispatch time so a failed prior turn
   // does not strip anchor context, images, or carry-forward from the next.

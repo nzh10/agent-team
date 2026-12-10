@@ -103,6 +103,8 @@ type = "local"
 # packages = ["npm:pi-subagents", "npm:pi-antigravity-acp-provider"]
 # Package names or paths to exclude from auto-discovery (e.g. interactive-only plugins).
 # exclude_packages = []
+# Gemini pool priority: list both provider IDs once; the first is preferred.
+# gemini_pool_priority = ["antigravity-acp", "google-ai-ultra"]
 # Set false to allow Pi npm network access on startup (default: true).
 # offline = false
 

@@ -347,7 +347,8 @@ function quotaSection(quota: QuotaState, now: number, detailed: boolean): string
   const lines = rows.map((row) => {
     const name = quotaRowName(row);
     const unavailable = `unavailable${row.reason ? ` (${row.reason})` : ""}`;
-    if (!row.windows.length) return `- ${name}: ${unavailable}`;
+    if (!row.windows.length)
+      return `- ${name}: ${row.availability === "available" ? "ready" : unavailable}`;
     const prefix = row.availability === "available" ? "" : `${unavailable}; last known `;
     const windows = sortQuotaWindows(row.windows).map(({ label, usedPct, resetsAt }) => {
       const remaining = Math.max(0, Math.min(100, 100 - usedPct));

@@ -10,7 +10,10 @@ export function quotaConstraintTone(pct: number, available: boolean): ReturnType
   return !available || pct < 80 ? "normal" : pct >= 100 ? "danger" : "warn";
 }
 
+export const GOOGLE_AI_ULTRA = "google-ai-ultra";
+
 const PROVIDER_SHORT_LABEL: Record<string, string> = {
+  [GOOGLE_AI_ULTRA]: "Ultra",
   "antigravity-acp": "Agy",
   "openai-codex": "Codex",
   "native-codex": "Codex",
@@ -21,7 +24,7 @@ function baseQuotaRowName(row: Pick<QuotaRow, "provider" | "name">): string {
   const name = row.name.trim();
   const provider = row.provider;
   const shortProvider = PROVIDER_SHORT_LABEL[provider] ?? provider;
-  if (!name) return shortProvider;
+  if (!name || provider === GOOGLE_AI_ULTRA) return shortProvider;
   if (provider === "antigravity-acp") {
     const clean = name.replace(/^antigravity(?:[\s·:/-]+)?/i, "").trim();
     const label = /^claude\s+and\s+gpt(?:\s+models)?$/i.test(clean) ? "Claude" : clean;

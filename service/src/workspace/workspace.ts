@@ -1,3 +1,5 @@
+import { clampGeminiEffort } from "../quota/gemini-pools";
+import { sharedGeminiSlug } from "../../../shared/models";
 import {
   holdDeadline,
   isAgentHeld,
@@ -122,6 +124,14 @@ export function originLabel(from: MessageOrigin): string {
 
 type CommandOutcome = string | null;
 
+export interface WorkspaceRateLimit {
+  rateLimitType?: string;
+  resetsAt?: number;
+  turnFinal?: true;
+  // Absolute local wake time. An available alternate can be used immediately.
+  geminiRetry?: { model: string; at: number };
+}
+
 export interface WorkspaceCallbacks extends DispatchCallbacks {
   onStreamEvent: (
     wsId: string,
@@ -172,11 +182,7 @@ export interface WorkspaceCallbacks extends DispatchCallbacks {
   canDispatch?: (ws: Workspace) => boolean;
   onDeployActivity?: () => void;
   trackCleanup?: (work: Promise<void>) => Promise<void>;
-  onRateLimit?: (
-    wsId: string,
-    agentId: string,
-    info: { rateLimitType?: string; resetsAt?: number; turnFinal?: true },
-  ) => void;
+  onRateLimit?: (wsId: string, agentId: string, info: WorkspaceRateLimit) => void;
   onAgentActivity?: (wsId: string, agentId: string, activity: string | null) => void;
   onAgentState?: (wsId: string, agentId: string, state: RunState) => void;
   // An SDK message the session did not know how to render; logged so a
@@ -515,6 +521,7 @@ export class Workspace {
     agentId: string,
     until: number,
     now = Date.now(),
+    retryPhysical?: string,
   ): { hasEnvelope: boolean } | null {
     const entry = this.agents.get(agentId);
     if (!entry) return null;
@@ -525,10 +532,18 @@ export class Workspace {
     ) {
       entry.dispatch.lastEnvelope = undefined;
     }
-    if (isRetryPending(entry.dispatch.hold) && (holdDeadline(entry.dispatch.hold) ?? 0) > now) {
+    if (
+      isRetryPending(entry.dispatch.hold) &&
+      (retryPhysical || (holdDeadline(entry.dispatch.hold) ?? 0) > now)
+    ) {
       return null;
     }
-    this.dispatcher.pauseAgent(agentId, until, true);
+    this.dispatcher.pauseAgent(
+      agentId,
+      until,
+      true,
+      retryPhysical ? { mode: "resume", physicalModel: retryPhysical } : undefined,
+    );
     const hasEnvelope =
       entry.dispatch.hold.kind === "rate_limit_retry" && !!entry.dispatch.hold.envelope;
     return { hasEnvelope };
@@ -694,7 +709,13 @@ export class Workspace {
     const session = this.agents.get(agentId)?.session;
     const config = session?.nextTurnOptions ?? session?.getState().config;
     const effort = config?.effort ?? session?.effectiveEffort ?? undefined;
-    const model = config?.model ?? this.agents.get(agentId)?.info.model;
+    const entry = this.agents.get(agentId);
+    const model =
+      entry?.dispatch.geminiTurn?.logicalModel ??
+      (entry && this.cb?.geminiPools && sharedGeminiSlug(entry.info.model)
+        ? entry.info.model
+        : config?.model) ??
+      entry?.info.model;
     const timestamp = Date.now();
     return definedFields({
       id: genId("msg"),
@@ -799,6 +820,7 @@ export class Workspace {
       if (!entry) return;
       const contextPending = meta?.contextPending;
       const limit = meta?.limit;
+      const rateLimit = limit ?? meta?.rateLimit;
       const isolation = meta?.isolation;
       const caps = sessionCapabilities(entry.session);
       const opening = this.dispatcher.opening(entry);
@@ -987,8 +1009,8 @@ export class Workspace {
           if (entry.dispatch.hold.kind === "rate_limit_retry" && answered(currentMsg)) {
             entry.dispatch.lastEnvelope = undefined;
             entry.dispatch.hold = {
-              kind: "rate_limit_retry",
-              until: Date.now(),
+              ...entry.dispatch.hold,
+              until: entry.dispatch.hold.gemini ? entry.dispatch.hold.until : Date.now(),
               envelope: undefined,
             };
           }
@@ -1010,12 +1032,19 @@ export class Workspace {
         // Classify before the server announces and persists the recovery mode.
         // The refusal remains in the transcript; only its exact final span is
         // omitted from the progress check. Tools/thinking and earlier text count.
-        const confirmed =
-          limit &&
-          limit.resetsAt * 1000 > Date.now() &&
+        const retry =
+          rateLimit &&
+          (activeTurn || entry.dispatch.geminiTurn) &&
           this.dispatcher.isWritable() &&
-          !input?.stopped;
-        const refusal = isolation?.refusalText ?? limit?.refusalText;
+          !input?.stopped
+            ? this.planTurnLimit(entry, rateLimit)
+            : undefined;
+        const confirmed = !!retry;
+        const refusal =
+          isolation?.refusalText ??
+          (rateLimit && "refusalText" in rateLimit && typeof rateLimit.refusalText === "string"
+            ? rateLimit.refusalText
+            : undefined);
         const progress = answered(
           msg,
           refusal && msg.content.endsWith(refusal)
@@ -1061,8 +1090,7 @@ export class Workspace {
           contentOffset: msg.content.length,
         });
         this.touch([msg.id]);
-        if (confirmed)
-          this.cb?.onRateLimit?.(this.id, agentId, { resetsAt: limit.resetsAt, turnFinal: true });
+        if (retry) this.cb?.onRateLimit?.(this.id, agentId, retry);
         this.streamed(msg, projected);
         this.finishMessage(msg, "error", definedFields({ context: msg.context }));
         this.cb?.onLeadTerminal?.(
@@ -1093,6 +1121,7 @@ export class Workspace {
 
   private finishReply(entry: AgentEntry): void {
     entry.live.currentMsg = null;
+    entry.dispatch.geminiTurn = undefined;
     this.dispatcher.finishReply(entry);
   }
 
@@ -1158,11 +1187,20 @@ export class Workspace {
       account,
       ...(options?.handoff && { handoff: options.handoff }),
     };
+    const selected = this.selectGeminiModel(
+      model,
+      undefined,
+      Boolean(this.aside || config.readOnly),
+    );
     const session = host.createSession(id, {
       cwd: this.cwd,
       model,
       ...config,
       ...(options?.initialSession ? { initialSession: options.initialSession } : undefined),
+      ...(selected && {
+        model: selected.model,
+        effort: clampGeminiEffort(selected.model, config.effort),
+      }),
       ...(this.aside ? { readOnly: true } : undefined),
       ...this.sessionStorage(),
     });
@@ -1437,6 +1475,43 @@ export class Workspace {
     );
   }
 
+  private planTurnLimit(
+    entry: AgentEntry,
+    limit: WorkspaceRateLimit,
+  ): WorkspaceRateLimit | undefined {
+    const now = Date.now();
+    const resetsAt = limit.resetsAt;
+    const future = resetsAt !== undefined && Number.isFinite(resetsAt) && resetsAt * 1000 > now;
+    const unavailable = limit.rateLimitType === "ultra_unavailable";
+    if (!future && !unavailable) return;
+    const pools = this.cb?.geminiPools;
+    if (pools) {
+      const config = entry.session.getState().config;
+      const physical = entry.dispatch.geminiTurn?.physicalModel ?? config.model;
+      const logical = entry.dispatch.geminiTurn?.logicalModel ?? entry.info.model;
+      if (physical) {
+        if (unavailable) pools.unavailable(physical);
+        else if (future)
+          pools.exhausted(physical, resetsAt * 1000, limit.rateLimitType === "ultra_cooldown");
+      }
+      if (sharedGeminiSlug(logical)) {
+        if (this.isArchived || this.leadOutage || entry.info.model !== logical) return;
+        const route = this.selectGeminiModel(logical, physical, config.readOnly);
+        if (!route || (route.model === physical && route.retryAt === undefined)) return;
+        return { turnFinal: true, geminiRetry: { model: route.model, at: route.retryAt ?? now } };
+      }
+    }
+    if (future) return { resetsAt, turnFinal: true };
+  }
+
+  private selectGeminiModel(logicalModel: string, preferredPhysical?: string, readOnly?: boolean) {
+    return this.cb?.geminiPools?.select(
+      logicalModel,
+      preferredPhysical,
+      readOnly && logicalModel.startsWith("google-ai-ultra/") ? "google-ai-ultra" : undefined,
+    );
+  }
+
   private handleModelCommand(arg: string, agent: AgentEntry): string {
     const { name, model: current } = agent.info;
     const state = agent.session.getState();
@@ -1492,6 +1567,11 @@ export class Workspace {
           ? fallback
           : undefined;
     const fast = Boolean(state.config.fast) && supportsFastMode(next);
+    const selected = this.selectGeminiModel(next, undefined, state.config.readOnly);
+    const physical = selected?.model ?? next;
+    const physicalEffort = selected
+      ? clampGeminiEffort(physical, keep, agent.session.getAvailableThinkingLevels?.(physical))
+      : keep;
     if (crossesBackend) {
       const host = this.hostRegistry.get(this.hostId);
       if (!host?.connected || !host.replaceSession) return `Host not connected: ${this.hostId}`;
@@ -1499,8 +1579,8 @@ export class Workspace {
         ...state.config,
         ...(nextBackend === "pi" && this.cb?.piConfig?.()),
         backend: nextBackend,
-        model: next,
-        effort: keep,
+        model: physical,
+        effort: physicalEffort,
         fast,
         ...this.sessionStorage(),
       });
@@ -1513,9 +1593,13 @@ export class Workspace {
       this.cb?.onSessionReplaced?.(this, session);
       this.cb?.onCommandsUpdate?.(agent.info.id, session.getCommands?.() ?? []);
     } else {
-      agent.session.setModel!(next, keep, fast);
+      agent.session.setModel!(physical, physicalEffort, fast);
     }
     agent.info.model = next;
+    if (agent.dispatch.hold.kind === "rate_limit_retry" && agent.dispatch.hold.gemini) {
+      this.dispatcher.dropRetry(agent);
+      this.dispatcher.scheduleDequeueLater(agent);
+    }
     this.cb?.onAgentUpdated?.(this.id, this.agentInfo(agent));
     const known = choices.some((m) => m.id === next);
     return [
@@ -1530,6 +1614,8 @@ export class Workspace {
   }
 
   private effortLevels(agent: AgentEntry, model: string) {
+    if (model === agent.info.model && sharedGeminiSlug(model))
+      model = agent.session.routedModel ?? agent.session.getState().config.model ?? model;
     return (
       agent.session.getAvailableThinkingLevels?.(model) ??
       effortLevelsForModel(model, this.cb?.modelOptions?.())
@@ -2368,6 +2454,7 @@ export class Workspace {
           ...(a.dispatch.hold.kind === "rate_limit_retry" && {
             pausedUntil: a.dispatch.hold.until,
             lastEnvelope: a.dispatch.hold.envelope,
+            ...(a.dispatch.hold.gemini && { geminiRetry: a.dispatch.hold.gemini }),
           }),
         };
       }),
@@ -2510,6 +2597,7 @@ export class Workspace {
           kind: "rate_limit_retry",
           until: agentState.pausedUntil,
           envelope: restoredEnvelope,
+          ...(agentState.geminiRetry && { gemini: agentState.geminiRetry }),
         };
       }
       entry.turns.pendingFailures = agentState.pendingTurnFailures

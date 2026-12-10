@@ -31,6 +31,7 @@ import { row as object } from "./pi-values";
 import { childCompletion, childStarted } from "./panel-dispatch";
 import { futureReset, headerReset, notRecoverable } from "../quota/reset";
 import * as recovery from "./pi-recovery";
+import { GOOGLE_AI_ULTRA, piUltraLimit } from "./pi-ultra-limit";
 
 type QuotaContext = OAuthQuotaContext &
   Parameters<typeof provider.antigravityAdapter.isConfigured>[0];
@@ -500,13 +501,20 @@ export default function piExtension(pi: ExtensionAPI) {
 
   // Carry 429/SSE reset hints across transport hooks until `message_end` sees the assistant error.
   let reset: number | undefined, detail: string | undefined;
+  let ultraReset: { model: string; at: number } | undefined;
   pi.on("turn_start", () => {
-    reset = detail = undefined;
+    reset = detail = ultraReset = undefined;
   });
 
-  pi.on("after_provider_response", ({ status, headers }) => {
+  pi.on("after_provider_response", ({ status, headers }, ctx) => {
     detail = undefined;
     reset = status === 429 ? headerReset(headers) : undefined;
+    ultraReset = undefined;
+    if (status === 429 && ctx.model?.provider === GOOGLE_AI_ULTRA) {
+      const seconds = Number(headers["retry-after"]);
+      const at = seconds >= 300 ? futureReset(Date.now() / 1000 + seconds) : undefined;
+      if (at) ultraReset = { model: ctx.model.id, at };
+    }
   });
 
   pi.on("provider_stream_event", ({ data }) => {
@@ -527,8 +535,14 @@ export default function piExtension(pi: ExtensionAPI) {
       const limited =
         (detail && error.includes(detail)) ||
         /\b(?:429|rate[ _-]limit(?:ed|_exceeded)?|usage limit|too many requests)\b/i.test(error);
-      const retry = limited && !notRecoverable(error) && futureReset(reset);
-      reset = detail = undefined;
+      const retry =
+        message.provider === GOOGLE_AI_ULTRA
+          ? message.api === "google-interactions" &&
+            ultraReset?.model === message.model &&
+            piUltraLimit(error, message.model)?.kind === "allowance" &&
+            futureReset(ultraReset.at)
+          : limited && !notRecoverable(error) && futureReset(reset);
+      reset = detail = ultraReset = undefined;
       if (retry && message.stopReason === "error" && message.provider !== ACP)
         return { message: { ...message, yaatLimitReset: retry } };
     }

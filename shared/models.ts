@@ -1,3 +1,13 @@
+// These exact slugs have the same model identity across the two quota pools.
+export const sharedGeminiSlug = (id: string) =>
+  /^(?:antigravity-acp|google-ai-ultra)\/(gemini-4-(?:neon|hydrogen|carbon))$/.exec(id)?.[1];
+
+export function catalogMatch(ids: readonly string[], selected: string): string | undefined {
+  if (ids.includes(selected)) return selected;
+  const slug = sharedGeminiSlug(selected);
+  return slug && ids.find((id) => sharedGeminiSlug(id) === slug);
+}
+
 /** Parses a model ID into provider, snapshot date, and short display label. */
 export function parseModelId(id: string) {
   const suffix = id.match(/\[1m\]$/i)?.[0] ?? "";

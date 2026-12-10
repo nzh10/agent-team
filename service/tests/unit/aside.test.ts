@@ -1429,7 +1429,12 @@ describe("Server aside lifecycle & protocol isolation", () => {
   function installFakeSessions(sent: SentRecord[] = []) {
     const sessionsByAgentId = new Map<string, FakeSession>();
     const register = (id: string, config: SessionConfig): HostSessionHandle => {
-      const session = new FakeSession(config);
+      const session = Object.assign(new FakeSession(config), {
+        setRoutedModel: (model: string, effort?: string) => {
+          session.setModel(model, effort, false);
+          return Promise.resolve();
+        },
+      });
       session.abort = () => {
         session.isRunning = false;
       };
@@ -2063,13 +2068,19 @@ describe("Server aside lifecycle & protocol isolation", () => {
       `[pi]\n\n${presetToml("ProReviewer", "avatars/Perseus.jpg", "#AABBCC", "antigravity-acp/gemini-3-pro", "high")}\n\n${presetToml("Code Reviewer", "avatars/Laffey.jpg", "#D8A0D8", "antigravity-acp/gemini-4-hydrogen")}\n`,
     );
 
-    vi.spyOn(LocalHost.prototype, "discoverPiModels").mockResolvedValue(
-      ["gemini-4-carbon", "gemini-4-hydrogen", "gemini-3-pro"].map((modelId) => ({
+    vi.stubEnv("AGY_ACP_BIN", process.execPath);
+    vi.spyOn(LocalHost.prototype, "discoverPiModels").mockResolvedValue([
+      ...["gemini-4-carbon", "gemini-4-hydrogen", "gemini-3-pro"].map((modelId) => ({
         id: `antigravity-acp/${modelId}`,
         provider: "antigravity-acp",
         modelId,
       })),
-    );
+      {
+        id: "google-ai-ultra/gemini-4-carbon",
+        provider: "google-ai-ultra",
+        modelId: "gemini-4-carbon",
+      },
+    ]);
 
     const wsId = "ws-main";
     seedWorkspace(base, root, wsId, [

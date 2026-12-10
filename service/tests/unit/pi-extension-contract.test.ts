@@ -1305,6 +1305,36 @@ it(
   },
 );
 
+it(
+  "carries an exact Ultra allowance reset, not a per-minute hint",
+  { tags: ["fast"] },
+  async () => {
+    const h = await fixture();
+    const model = { provider: "google-ai-ultra", id: "gemini-4-neon", api: "google-interactions" };
+    const at = 1_800_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(at * 1000);
+    const fail = (errorMessage: string, id = model.id) =>
+      h.run("message_end", {
+        message: { ...model, model: id, role: "assistant", stopReason: "error", errorMessage },
+      });
+    const http429 = (seconds: number) =>
+      h.run(
+        "after_provider_response",
+        { status: 429, headers: { "retry-after": String(seconds) } },
+        { model },
+      );
+    const allowance =
+      "429 You've reached your monthly Google AI Ultra allowance in third-party apps. Resets in 2h 2m. Learn more: https://ai.dev/connect";
+    http429(7301);
+    expect(fail(allowance)).toMatchObject({ message: { yaatLimitReset: at + 7301 } });
+    expect(fail(allowance)).toBeUndefined();
+    http429(7301);
+    expect(fail(allowance, "gemini-4-carbon")).toBeUndefined();
+    http429(30);
+    expect(fail("429 Rate limit exceeded (requests per minute)")).toBeUndefined();
+  },
+);
+
 it("keeps native rate-limit evidence on its own failed response", { tags: ["fast"] }, async () => {
   const h = await fixture();
   const at = Math.floor(Date.now() / 1000) + 300;

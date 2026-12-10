@@ -70,6 +70,18 @@ it("adds with the chosen preset and drops an unsupported effort on a model chang
   expect(onAdd).toHaveBeenCalledExactlyOnceWith("A", gemini, "k", "#fff", undefined);
 });
 
+it("selects the matching Gemini slug for a preset even if Pi only advertises the other pool", () => {
+  const id = "google-ai-ultra/gemini-4-neon";
+  const view = render(
+    add({
+      presets: [{ ...preset, model: "antigravity-acp/gemini-4-neon", effort: "high" }],
+      models: [...models, { id, label: "Neon", backend: "pi", effortLevels: ["high"] }],
+    }),
+  );
+  expect((view.getByLabelText("Model") as HTMLSelectElement).value).toBe(id);
+  expect((view.getByLabelText("Reasoning effort") as HTMLSelectElement).value).toBe("high");
+});
+
 it("opens setup without adding an agent, unlocks after sign-in, and falls back on sign-out", () => {
   const onAdd = vi.fn();
   const onOpenCodexSetup = vi.fn();

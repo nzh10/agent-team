@@ -47,6 +47,7 @@ import { piAssistantUsage, type UsageRecorder } from "./usage-observation";
 import * as host from "./types";
 import { PiReply } from "./pi-stream";
 import { PiCatalog } from "./pi-catalog";
+import { GOOGLE_AI_ULTRA, piUltraLimit } from "./pi-ultra-limit";
 import { contentText as userText, row as obj, rows, string as str, type Row } from "./pi-values";
 
 export interface PiSessionOptions extends Pick<host.SessionConfig, "piBinary" | "piArgs"> {
@@ -69,6 +70,7 @@ type Engine = {
   token: string;
   acpBoundarySteer: boolean;
   acpTarget?: AcpProcessTarget;
+  applying?: Promise<void>;
 };
 
 function resolvePackageRoot(entryPath: string): string {
@@ -99,6 +101,7 @@ class Turn {
   stoppedMessage?: AssistantMessage;
   settling?: { interrupted: boolean; drained: Promise<void> };
   reset = 0;
+  ultraLimit?: ReturnType<typeof piUltraLimit>;
   refusal = "";
   attempt?: host.DispatchAttempt;
   modelStep = "";
@@ -137,6 +140,8 @@ export class PiSession extends HostSessionBase {
   private opening?: Turn;
   private disposed = false;
   private isolationFailed = false;
+  private routed = false;
+  private routing = false;
   private stopping?: Promise<boolean>;
 
   private bridge: PanelBridge;
@@ -289,6 +294,7 @@ export class PiSession extends HostSessionBase {
     return (
       this.runState !== "idle" ||
       !!this.extUi.size ||
+      this.routing ||
       this.life.phase === "starting" ||
       this.life.phase === "closing"
     );
@@ -327,21 +333,59 @@ export class PiSession extends HostSessionBase {
   setPiConfig = (config: Partial<host.SessionConfig>) => Object.assign(this.config, config);
 
   setModel(model: string, effort?: string) {
-    this.config.model = this.catalog.find(model)?.id ?? model;
+    const next = this.catalog.find(model)?.id ?? model;
+    if (next !== this.config.model) this.routed = false;
+    this.config.model = next;
     this.config.effort = effort;
-    if (this.life.phase === "ready") {
+    if (this.life.phase === "ready" && !this.opening && !this.routing) {
       const generation = this.generation;
-      void this.catalog
-        .apply(
-          this.life.engine.rpc,
-          () => this.generation === generation && this.life.phase === "ready",
-        )
+      void this.applyOptions(this.life.engine)
         .catch(() => undefined)
         .finally(() => {
           if (this.generation === generation && this.life.phase === "ready")
             this.emit("config_applied");
         });
     }
+  }
+
+  get routedModel() {
+    return this.routed && this.engine ? this.catalog.applied : undefined;
+  }
+
+  async setRoutedModel(model: string, effort?: string): Promise<void> {
+    if (this.disposed || this.dispatchBlocked || this.isRunning || this.routing)
+      throw Error("Pi is not idle for a routed model change");
+    if (this.life.phase !== "idle" && this.life.phase !== "ready")
+      throw Error("Pi is not ready for a routed model change");
+    const target = { model: this.catalog.find(model)?.id ?? model, effort };
+    if (this.life.phase === "ready") {
+      const engine = this.life.engine;
+      this.routing = true;
+      try {
+        await this.applyOptions(engine, target);
+        if (this.life.phase !== "ready" || this.engine !== engine)
+          throw Error("Pi process changed during routed model selection");
+      } finally {
+        this.routing = false;
+      }
+    }
+    this.routed = true;
+    Object.assign(this.config, target);
+  }
+
+  private applyOptions(engine: Engine, route?: { model: string; effort?: string }) {
+    const apply = async () => {
+      if (this.engine !== engine || this.life.phase !== "ready")
+        throw Error("Pi is not ready for a model change");
+      await this.catalog.apply(
+        engine.rpc,
+        route,
+        () => this.engine === engine && this.life.phase === "ready",
+      );
+    };
+    const pending = (engine.applying ?? Promise.resolve()).then(apply);
+    engine.applying = pending.catch(() => undefined);
+    return pending;
   }
 
   setEffort(level: string) {
@@ -508,6 +552,10 @@ export class PiSession extends HostSessionBase {
         effectiveExtraArgs.push(...extraArgs);
       }
       args.push("-e", extension, ...effectiveExtraArgs);
+      if (this.routed && c.model) {
+        args.push("--model", c.model);
+        if (c.effort) args.push("--thinking", c.effort);
+      }
       const { rpcFactory } = options;
       const spawnOptions = { binary, cwd, env, args };
       rpc = rpcFactory ? rpcFactory(spawnOptions) : PiRpcClient.spawn(spawnOptions);
@@ -550,15 +598,14 @@ export class PiSession extends HostSessionBase {
       this.catalog.levels = levels?.levels;
       this.catalog.applied = state.model && `${state.model.provider}/${state.model.id}`;
       this.catalog.load(models, commands, agentDir, options.catalogOnly);
-      if (!c.model || this.catalog.applied === c.model) this.catalog.validate();
-      // A resumed (e.g. aside-forked) session reports the thinking level its
-      // history parked at; apply this agent's configured model/effort now so
-      // the first send does not silently run at the parent's effort.
-      await this.catalog.apply(rpc, () => generation === this.generation);
-      // Stop/close may have raced the apply calls above: never install a
-      // cancelled engine as ready. Throwing lands in catch, which
-      // unregisters the bridge and shuts the child down.
-      if (generation !== this.generation) throw new Error("Pi startup identity mismatch");
+      if (!this.routed && (!c.model || this.catalog.applied === c.model)) this.catalog.validate();
+      if (!this.routed && !options.catalogOnly) {
+        // A resumed (e.g. aside-forked) session reports the thinking level its
+        // history parked at; apply this agent's configured model/effort now so
+        // the first send does not silently run at the parent's effort.
+        await this.catalog.apply(rpc, undefined, () => generation === this.generation);
+        if (generation !== this.generation) throw new Error("Pi startup identity mismatch");
+      }
 
       this.set({ phase: "ready", engine });
       this.emit("commands", this.catalog.commands);
@@ -577,7 +624,7 @@ export class PiSession extends HostSessionBase {
     hooks?: host.SendHooks,
   ): Promise<host.SendReceipt> {
     if (this.dispatchBlocked) return rejected("ACP process isolation is not confirmed");
-    if (this.disposed || this.isRunning)
+    if (this.disposed || this.isRunning || this.routing)
       return rejected("Pi session is busy or disposed", !this.disposed);
     const envelope = typeof input === "string" ? { inputId: randomUUID(), text: input } : input;
     const turn = (this.opening = new Turn(envelope));
@@ -596,8 +643,11 @@ export class PiSession extends HostSessionBase {
         this.catalog.find(this.config.model)?.id ?? this.config.model ?? this.catalog.applied;
       const policy = this.provider.preflight(envelope.text, model);
       if (policy) throw new Error(policy);
-      await this.catalog.apply(engine.rpc);
-      if (this.opening !== turn || this.life.phase !== "ready")
+      await this.applyOptions(
+        engine,
+        this.routed && model ? { model, effort: this.config.effort } : undefined,
+      );
+      if (this.opening !== turn || this.life.phase !== "ready" || this.engine !== engine)
         throw new Error("Pi is already processing a turn");
 
       const wire = encodePrompt(envelope, engine.token);
@@ -861,6 +911,7 @@ export class PiSession extends HostSessionBase {
       turn.stoppedMessage = undefined;
       turn.failure = undefined;
       turn.reset = 0;
+      turn.ultraLimit = undefined;
       turn.modelStep = randomUUID();
       turn.firstDelta = false;
       const trigger = turn.steer?.observed
@@ -893,6 +944,7 @@ export class PiSession extends HostSessionBase {
       turn.stoppedMessage = undefined;
       turn.failure = undefined;
       turn.reset = 0;
+      turn.ultraLimit = undefined;
       this.provider.retry();
       const delay = Math.round(Number(f.delayMs) / 1000);
       this.event({
@@ -906,6 +958,7 @@ export class PiSession extends HostSessionBase {
       if (f.success === false && raw && raw !== turn.failure?.raw) {
         turn.failure = this.provider.diagnose(raw, false);
         turn.reset = 0;
+        turn.ultraLimit = undefined;
       }
       this.event({ kind: "retry", content: "" });
     } else if (String(f.type).startsWith("tool_execution_")) this.tool(turn, f);
@@ -936,7 +989,18 @@ export class PiSession extends HostSessionBase {
         ? this.provider.diagnose(str(msg.errorMessage) || "Pi assistant failed")
         : undefined;
     turn.refusal = turn.failure ? userText(msg.content) : "";
-    const nativeReset = message.provider === ACP ? undefined : futureReset(msg.yaatLimitReset);
+    const ultra = message.provider === GOOGLE_AI_ULTRA;
+    turn.ultraLimit =
+      ultra &&
+      message.api === "google-interactions" &&
+      `${message.provider}/${message.model}` === this.catalog.applied &&
+      turn.failure
+        ? piUltraLimit(turn.failure.raw, message.model)
+        : undefined;
+    const nativeReset =
+      message.provider !== ACP && (!ultra || turn.ultraLimit?.kind === "allowance")
+        ? futureReset(msg.yaatLimitReset)
+        : undefined;
     turn.reset = classified?.resetsAt ?? nativeReset ?? 0;
 
     const usage = this.sessionId && piAssistantUsage(this.sessionId, msg);
@@ -1030,9 +1094,25 @@ export class PiSession extends HostSessionBase {
               : ""),
         }
       : turn.failure;
-    const limit =
-      failure && turn.reset && turn.accepted && !interrupted
-        ? { resetsAt: turn.reset, refusalText: turn.refusal }
+    const canRecover = failure && turn.accepted && !interrupted;
+    const ultraLimit = canRecover && !this.stopping ? turn.ultraLimit : undefined;
+    const ultraReset =
+      ultraLimit?.kind === "allowance"
+        ? (futureReset(turn.reset) ?? futureReset(ultraLimit.resetsAt))
+        : undefined;
+    const limit: SessionEventMeta["limit"] =
+      ultraLimit?.kind === "allowance"
+        ? {
+            resetsAt: ultraReset || Date.now() / 1000 + 30 * 60,
+            refusalText: turn.refusal,
+            ...(!ultraReset && { rateLimitType: "ultra_cooldown" }),
+          }
+        : canRecover && !turn.ultraLimit && turn.reset
+          ? { resetsAt: turn.reset, refusalText: turn.refusal }
+          : undefined;
+    const rateLimit: SessionEventMeta["rateLimit"] =
+      ultraLimit?.kind === "unavailable"
+        ? { rateLimitType: "ultra_unavailable", turnFinal: true }
         : undefined;
     const terminal: host.StreamEvent =
       failure && !interrupted
@@ -1129,7 +1209,7 @@ export class PiSession extends HostSessionBase {
     const contextPending = compact ? undefined : readContext().catch(() => null);
     terminal.context = compact ? this.context : null;
     const meta: SessionEventMeta | undefined =
-      contextPending || limit ? { contextPending, limit } : undefined;
+      contextPending || limit || rateLimit ? { contextPending, limit, rateLimit } : undefined;
     this.emitEvent(terminal, meta);
     this.emit("done", terminal);
   }

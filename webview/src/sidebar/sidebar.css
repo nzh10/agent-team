@@ -72,6 +72,10 @@
   &[aria-expanded="true"] > .quota-caret {
     transform: rotate(90deg);
   }
+  &[aria-current="true"] > .quota-name {
+    text-decoration: underline solid currentColor 1px;
+    text-underline-offset: 2px;
+  }
 }
 .quota-caret {
   display: inline-flex;

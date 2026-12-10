@@ -44,6 +44,10 @@ describe("loadConfig", () => {
     expect(legacy.telemetry).toEqual(telemetryDefaults);
     expect(legacy.workspace.archive_after_days).toBe(14);
     expect(legacy.auth).toBeNull();
+    expect(legacy.pi).toEqual({
+      enabled: true,
+      gemini_pool_priority: ["antigravity-acp", "google-ai-ultra"],
+    });
     expect(legacy.projects).toEqual({ quota_details_in_context: false });
     expect(legacy.usage.pricing).toEqual({ schedules: [], receipts: [] });
   });
@@ -99,34 +103,52 @@ describe("loadConfig", () => {
     if (expected === undefined) expect(presets[0]).not.toHaveProperty("when_to_use");
   });
 
-  it("reads Pi and restart settings with explicit enabled default and mutually exclusive package lists", () => {
-    const restart_command = ["launchctl", "kickstart", "-k", "gui/501/test"];
-    expect(config().pi).toEqual({ enabled: true });
-    expect(config({ pi: { enabled: false } }).pi).toEqual({ enabled: false });
+  it.each([false, true])(
+    "reads Pi and restart settings with explicit enabled default and mutually exclusive package lists (Ultra first: %s)",
+    (ultraFirst) => {
+      const priority = ultraFirst
+        ? ["google-ai-ultra", "antigravity-acp"]
+        : ["antigravity-acp", "google-ai-ultra"];
+      const restart_command = ["launchctl", "kickstart", "-k", "gui/501/test"];
+      expect(config().pi).toEqual({
+        enabled: true,
+        gemini_pool_priority: ["antigravity-acp", "google-ai-ultra"],
+      });
+      expect(config({ pi: { enabled: false } }).pi).toEqual({
+        enabled: false,
+        gemini_pool_priority: ["antigravity-acp", "google-ai-ultra"],
+      });
 
-    const withPackages = config({
-      pi: { packages: ["pkg:a", "pkg:b"], offline: true },
-      server: { restart_command },
-    });
-    expect(withPackages.pi).toEqual({
-      enabled: true,
-      packages: ["pkg:a", "pkg:b"],
-      offline: true,
-    });
-    expect(withPackages.server.restart_command).toEqual(restart_command);
+      const withPackages = config({
+        pi: {
+          packages: ["pkg:a", "pkg:b"],
+          offline: true,
+          ...(ultraFirst && { gemini_pool_priority: priority }),
+        },
+        server: { restart_command },
+      });
+      expect(withPackages.pi).toEqual({
+        enabled: true,
+        gemini_pool_priority: priority,
+        packages: ["pkg:a", "pkg:b"],
+        offline: true,
+      });
+      expect(withPackages.server.restart_command).toEqual(restart_command);
 
-    const withExclusions = config({ pi: { exclude_packages: ["pkg:c"], offline: false } });
-    expect(withExclusions.pi).toEqual({
-      enabled: true,
-      exclude_packages: ["pkg:c"],
-      offline: false,
-    });
+      const withExclusions = config({ pi: { exclude_packages: ["pkg:c"], offline: false } });
+      expect(withExclusions.pi).toEqual({
+        enabled: true,
+        gemini_pool_priority: ["antigravity-acp", "google-ai-ultra"],
+        exclude_packages: ["pkg:c"],
+        offline: false,
+      });
 
-    expect(() => config({ pi: { packages: ["pkg:a"], exclude_packages: ["pkg:c"] } })).toThrow(
-      "Cannot set both pi.packages and pi.exclude_packages",
-    );
-    expect(() => config({ pi: { enabled: "false" } })).toThrow("pi.enabled");
-  });
+      expect(() => config({ pi: { packages: ["pkg:a"], exclude_packages: ["pkg:c"] } })).toThrow(
+        "Cannot set both pi.packages and pi.exclude_packages",
+      );
+      expect(() => config({ pi: { enabled: "false" } })).toThrow("pi.enabled");
+    },
+  );
 
   it("ignores unknown and retired keys in existing configs while preserving active settings", () => {
     const legacyGenerated = [
@@ -153,6 +175,22 @@ describe("loadConfig", () => {
       effort: "high",
     });
     expect(loaded.pi).toMatchObject({ enabled: true, offline: true, acp: { proxy: {} } });
+  });
+});
+
+describe("Gemini pool priority", () => {
+  it.each([
+    '"antigravity-acp"',
+    "[]",
+    '["antigravity-acp"]',
+    '["antigravity-acp", "antigravity-acp"]',
+    '["google-ai-ultra", "google-ai-ultra"]',
+    '["antigravity-acp", "ultra"]',
+    '["antigravity-acp", "google-ai-ultra", "antigravity-acp"]',
+  ])("rejects %s", (value) => {
+    expect(() => config(`[pi]\ngemini_pool_priority = ${value}`)).toThrow(
+      "Invalid pi.gemini_pool_priority",
+    );
   });
 });
 

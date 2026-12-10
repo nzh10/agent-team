@@ -11,6 +11,8 @@ import { ccpaObservation } from "../../src/acp-proxy/limit-evidence";
 import { ACP_PREPARE_STEP } from "../../src/session/acp/auth";
 import { Workspace, type WorkspaceCallbacks } from "../../src/workspace/workspace";
 import { closeHistory, loadAll, saveIndex, saveWorkspace } from "../../src/workspace/state";
+import type { SessionEventMeta } from "../../src/session/handle";
+import { PiRpcResponseError } from "../../src/session/pi-rpc";
 import { PiSession } from "../../src/session/pi";
 import {
   createPiBranchedSession,
@@ -80,7 +82,13 @@ function assistantStart() {
 function assistantEnd(
   content: Array<Record<string, unknown>>,
   stopReason = "stop",
-  fields?: { errorMessage?: string; provider?: string; model?: string; yaatLimitReset?: number },
+  fields?: {
+    errorMessage?: string;
+    provider?: string;
+    model?: string;
+    api?: string;
+    yaatLimitReset?: number;
+  },
 ) {
   const frame = piFrame("message_end", { role: "assistant" });
   return { ...frame, message: { ...frame.message, content, stopReason, ...fields } };
@@ -1325,5 +1333,193 @@ describe("aside fork Pi session anchoring", { tags: ["fast"] }, () => {
     expect(applied).not.toHaveBeenCalled();
     h.clients[0].respond(frame);
     await vi.waitFor(() => expect(applied).toHaveBeenCalledTimes(1));
+  });
+});
+
+const ultra = { provider: "google-ai-ultra", id: "gemini-4-neon" };
+const acp = { provider: "antigravity-acp", id: "gemini-4-neon" };
+const model = (physical: typeof ultra) => `${physical.provider}/${physical.id}`;
+
+// Error strings emitted by physical Pi 1.9.0's google-interactions transport
+// against a local HTTP stand-in. The RPC event scaffolding is from Pi recordings.
+const allowance = "429 You've reached your monthly Google AI Ultra allowance in third-party apps.";
+const guide = "Learn more: https://ai.dev/connect";
+const account =
+  "403 Permission denied Your Google account does not have an eligible Google AI Ultra plan. Upgrade at https://ai.dev/ultra, or use a Gemini API key.";
+const unsupported =
+  "400 Model isn't supported for this request gemini-4-neon is not available on the Google AI Ultra plan. Choose another model.";
+const unavailable = { rateLimitType: "ultra_unavailable", turnFinal: true };
+
+const assistantError = (errorMessage: string, fields?: Parameters<typeof assistantEnd>[2]) =>
+  assistantEnd([], "error", {
+    provider: ultra.provider,
+    model: ultra.id,
+    api: "google-interactions",
+    errorMessage,
+    ...fields,
+  });
+
+describe("PiSession Ultra allowance and ineligibility", { tags: ["fast"] }, () => {
+  it.each([
+    ["long reset", `${allowance} Resets in 2h 2m. ${guide}`, 7301, undefined],
+    ["Pi-formatted reset", `${allowance} Resets in 2h 2m. ${guide}`, 7320, undefined],
+    ["estimated cooldown", `${allowance} ${guide}`, 1800, "ultra_cooldown"],
+    ["account ineligible", account, undefined, "ultra_unavailable"],
+    ["payment required", account.replace("403", "402"), undefined, "ultra_unavailable"],
+    [
+      "service disabled",
+      "403 SERVICE_DISABLED The Google AI Ultra plan is currently unavailable in Pi.",
+      undefined,
+      "ultra_unavailable",
+    ],
+    [
+      "zero plan limit",
+      "429 Please upgrade your tier gemini-4-neon is not available on the Google AI Ultra plan. Choose another model.",
+      undefined,
+      "ultra_unavailable",
+    ],
+    ["unsupported request does not disqualify the account", unsupported, undefined, undefined],
+    ["per-minute", "429 Rate limit exceeded (requests per minute)", undefined, undefined],
+    ["transient", "503 Service unavailable", undefined, undefined],
+    ["sign-in", "401 Permission denied Run /login to sign in again.", undefined, undefined],
+  ] as const)("reports only settled evidence: %s", async (scenario, error, seconds, kind) => {
+    const h = harness({ startupModel: ultra, models: [ultra] });
+    const seen = vi.fn();
+    h.session.on("event", (event: StreamEvent, meta?: SessionEventMeta) => {
+      if (event.kind === "error") seen(meta?.limit, meta?.rateLimit);
+    });
+    await h.session.send("work");
+    const at = 1_800_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(at * 1000);
+    h.emit(piFrame("agent_start"));
+    h.emit(capturedUserEnd("work"));
+    h.emit(
+      assistantError(error, {
+        yaatLimitReset:
+          scenario === "long reset" ? at + 7301 : scenario === "per-minute" ? at + 30 : undefined,
+      }),
+    );
+    expect(seen).not.toHaveBeenCalled();
+    h.emit(piFrame("agent_settled"));
+    expect(seen).toHaveBeenCalledExactlyOnceWith(
+      seconds
+        ? {
+            resetsAt: at + seconds,
+            refusalText: "",
+            ...(kind === "ultra_cooldown" && { rateLimitType: kind }),
+          }
+        : undefined,
+      kind === "ultra_unavailable" ? unavailable : undefined,
+    );
+  });
+
+  it.each([
+    "replacement retry error",
+    "later success",
+    "unconfirmed input",
+    "interrupted",
+    "wrong model",
+    "ACP",
+  ] as const)("discards unsupported evidence: %s", async (scenario) => {
+    const physical = scenario === "ACP" ? acp : ultra;
+    const h = harness({ startupModel: physical, models: [physical] });
+    const evidence = vi.fn();
+    h.session.on("event", (_event: StreamEvent, meta?: SessionEventMeta) => {
+      if (meta?.limit || meta?.rateLimit) evidence(meta);
+    });
+    await h.session.send("work");
+    h.emit(piFrame("agent_start"));
+    if (scenario !== "unconfirmed input") h.emit(capturedUserEnd("work"));
+    h.emit(
+      assistantError(account, {
+        provider: physical.provider,
+        model: scenario === "wrong model" ? "gemini-4-carbon" : physical.id,
+      }),
+    );
+    if (scenario === "replacement retry error")
+      h.emit({ ...piFrame("auto_retry_end"), success: false, finalError: "Retry cancelled" });
+    if (scenario === "later success") {
+      h.emit(piFrame("auto_retry_start"));
+      h.emit(piFrame("message_end", { role: "assistant" }));
+    }
+    h.emit({ ...piFrame("agent_settled"), aborted: scenario === "interrupted" });
+    expect(h.done).toHaveBeenCalledOnce();
+    expect(evidence).not.toHaveBeenCalled();
+  });
+});
+
+describe("PiSession.setRoutedModel", { tags: ["fast"] }, () => {
+  it("applies an idle route before the first prompt and switches back on the same engine", async () => {
+    const h = harness({
+      startupModel: ultra,
+      models: [ultra, acp],
+      options: { env: { AGY_ACP_BIN: process.execPath } },
+    });
+    const { session, factory } = h;
+    await session.setRoutedModel(model(acp), "high");
+    expect(factory).not.toHaveBeenCalled();
+    expect(session.getState().config).toMatchObject({ model: model(acp), effort: "high" });
+    await expect(session.send("work")).resolves.toEqual({ disposition: "started" });
+    expect(factory.mock.calls[0][0].args?.slice(-4)).toEqual([
+      "--model",
+      model(acp),
+      "--thinking",
+      "high",
+    ]);
+    const client = h.clients[0];
+    expect(
+      client.wire.filter(({ type }) =>
+        ["set_model", "set_thinking_level", "prompt"].includes(type),
+      ),
+    ).toEqual([
+      expect.objectContaining({ type: "set_model", provider: acp.provider, modelId: acp.id }),
+      expect.objectContaining({ type: "set_thinking_level", level: "high" }),
+      expect.objectContaining({ type: "prompt" }),
+    ]);
+    await expect(session.setRoutedModel(model(ultra), "low")).rejects.toThrow("not idle");
+    client.event(piFrame("agent_start"));
+    client.event(capturedUserEnd("work"));
+    finishRecordedAssistant(client.event);
+    const native = session.getState();
+    await session.setRoutedModel(model(ultra), "low");
+    expect(session.effectiveEffort).toBe("low");
+    expect(session.getState()).toMatchObject({
+      sessionId: native.sessionId,
+      sessionFile: native.sessionFile,
+      config: { model: model(ultra), effort: "low" },
+    });
+    expect(factory).toHaveBeenCalledOnce();
+  });
+
+  it("checks a pre-start effort before claiming the first prompt", async () => {
+    const h = harness({ startupModel: ultra, models: [ultra] });
+    const claim = vi.fn();
+    await h.session.setRoutedModel(model(ultra), "max");
+    expect(h.factory).not.toHaveBeenCalled();
+    await expect(h.session.send("work", { onBeforeWrite: claim })).resolves.toMatchObject({
+      disposition: "rejected",
+      error: expect.stringContaining("has no effort max") as unknown,
+    });
+    expect(claim).not.toHaveBeenCalled();
+    expect(h.clients[0].wire.find(({ type }) => type === "prompt")).toBeUndefined();
+  });
+
+  it("rejects invalid physical model or effort without writing a prompt", async () => {
+    const h = harness({ startupModel: ultra, models: [ultra, acp] });
+    await h.session.ensureStarted();
+    await expect(h.session.setRoutedModel("google-ai-ultra/missing")).rejects.toThrow(
+      "not available",
+    );
+    const client = h.clients[0];
+    const call = vi.spyOn(client.rpc, "call");
+    call.mockRejectedValueOnce(new PiRpcResponseError("no ACP auth"));
+    await expect(h.session.setRoutedModel(model(acp))).rejects.toThrow("no ACP auth");
+    await expect(h.session.setRoutedModel(model(acp), "max")).rejects.toThrow("has no effort max");
+    call.mockRejectedValueOnce(new PiRpcResponseError("effort update failed"));
+    await expect(h.session.setRoutedModel(model(acp), "high")).rejects.toThrow(
+      "effort update failed",
+    );
+    expect(h.session.getState().config.model).toBeUndefined();
+    expect(client.wire.find(({ type }) => type === "prompt")).toBeUndefined();
   });
 });

@@ -1,3 +1,4 @@
+import type { QuotaState } from "../../../shared/quota";
 import type {
   AgentInfo,
   Message,
@@ -58,6 +59,34 @@ export const quotaReading = (now: number) => ({
     },
   ],
 });
+
+export function geminiPoolQuota(
+  now: number,
+  active: "antigravity-acp" | "google-ai-ultra",
+  ultraReady = true,
+): QuotaState {
+  return {
+    refreshing: false,
+    rows: [
+      {
+        provider: "antigravity-acp",
+        name: "Gemini",
+        active: active === "antigravity-acp",
+        availability: "available",
+        observedAt: now,
+        windows: [{ label: "weekly", usedPct: 40 }],
+      },
+      {
+        provider: "google-ai-ultra",
+        name: "Google AI Ultra",
+        active: active === "google-ai-ultra",
+        availability: ultraReady ? "available" : "unavailable",
+        observedAt: now,
+        windows: [],
+      },
+    ],
+  };
+}
 
 export function mobileAttention(now: number) {
   const session = (id: string, over: Partial<Workspace> = {}) =>

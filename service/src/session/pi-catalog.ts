@@ -93,27 +93,51 @@ export class PiCatalog {
     }
   }
 
-  async apply(rpc: PiRpcClient, isCurrent?: () => boolean) {
+  async apply(
+    rpc: PiRpcClient,
+    route?: { model: string; effort?: string },
+    isCurrent?: () => boolean,
+  ) {
     const guard = () => {
       if (isCurrent && !isCurrent()) throw new Error("Pi startup identity mismatch");
     };
-    const config = this.config;
-    if (config.model && config.model !== this.applied) {
-      const m = this.find(config.model);
-      if (!m) throw Error(`Pi model not available: ${config.model}`);
-      await rpc.call("set_model", { provider: m.provider, modelId: m.modelId });
+    const config = route ?? this.config;
+    const m = this.find(config.model);
+    if (config.model && !m && (route || config.model !== this.applied))
+      throw Error(`Pi model not available: ${config.model}`);
+    const changingModel = m && config.model && m.id !== this.applied;
+    if (changingModel) {
+      const selected = await rpc.call("set_model", { provider: m.provider, modelId: m.modelId });
       guard();
-      const levels = (await rpc.call("get_available_thinking_levels"))?.levels;
-      guard();
-      this.applied = m.id;
-      this.levels = levels;
+      // A native model change selects its own effective thinking level.
+      this.effort = this.levels = undefined;
+      this.applied = route ? selected && `${selected.provider}/${selected.id}` : m.id;
+      if (this.applied !== m.id) throw Error(`Pi did not select model ${m.id}`);
     }
-    this.validate();
+    if (!this.levels && (route || changingModel)) {
+      this.levels = (await rpc.call("get_available_thinking_levels"))?.levels;
+      guard();
+    }
+    if (route?.effort && !this.levels?.includes(route.effort))
+      throw Error(`Pi model ${this.applied} has no effort ${route.effort}`);
+    if (!route) {
+      if (this.effort === undefined && config.effort && !this.levels?.includes(config.effort)) {
+        this.effort = (await rpc.call("get_state")).thinkingLevel;
+        guard();
+      }
+      this.validate();
+    }
     if (config.effort && config.effort !== this.effort) {
       const requested = config.effort;
       await rpc.call("set_thinking_level", { level: requested });
       guard();
-      this.effort = requested;
+      this.effort = route ? undefined : requested;
     }
+    if (this.effort === undefined) {
+      this.effort = (await rpc.call("get_state")).thinkingLevel;
+      guard();
+    }
+    if (route?.effort && this.effort !== route.effort)
+      throw Error(`Pi did not select effort ${route.effort} for ${this.applied}`);
   }
 }

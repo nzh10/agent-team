@@ -137,12 +137,16 @@ export class Server {
                   ({ session }) => session.getAvailableModels?.() ?? [],
                 ),
           ),
-      modelsChanged: (previous, current) => this.workspaceHub.modelsChanged(previous, current),
+      modelsChanged: (previous, current) => {
+        this.quotaService.geminiPools.setModels(current);
+        this.workspaceHub.modelsChanged(previous, current);
+      },
       codexQuotaChanged: (wasConfigured, notify) =>
         this.quotaService.onCodexQuotaChanged(wasConfigured, notify),
       authChanged: (codexAuth) => this.wsHub.broadcastUI({ type: "codex_auth_update", codexAuth }),
     });
     this.quotaService = new ServerQuotaService({
+      geminiPriority: () => this.config.pi?.gemini_pool_priority,
       hasCodexQuota: () => this.catalog.hasCodexQuota,
       dispatchAllowed: () => this.dispatchAllowed,
       isClosing: () => this.closing,

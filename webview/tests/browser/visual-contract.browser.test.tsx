@@ -41,6 +41,7 @@ import { renderTranscript } from "../helpers/transcriptBrowserKit";
 import { paintedContrast } from "../helpers/contrast";
 import {
   agent,
+  geminiPoolQuota,
   message,
   project,
   quotaReading,
@@ -699,6 +700,51 @@ async function disabledPin() {
   await expect.element(close).toHaveFocus();
   await disabled.click({ force: true });
   expect(pin).toHaveBeenCalledOnce();
+}
+
+async function geminiPoolRowGeometry() {
+  stubHealth();
+  const now = Date.now();
+  const { sock } = mountSocketApp(
+    session.id,
+    initFrame([session], { quota: geminiPoolQuota(now, "antigravity-acp", false) }),
+  );
+  if (innerWidth < 768) {
+    await page.getByRole("button", { name: /^Open workspace menu/ }).click();
+    await expect.poll(() => box(".sidebar").left).toBe(0);
+  }
+  await document.fonts.ready;
+  const acp = page.getByRole("button", { name: /^Agy: Gemini/ });
+  const ultra = page.getByRole("button", { name: /^Ultra\b/ });
+  const measure = (row: Element) => [box(row).left, box(row).top, box(row).width, box(row).height];
+  const initialRows = [measure(acp.element()), measure(ultra.element())];
+  const checkRows = async (active: Locator, inactive: Locator, ultraStatus: string) => {
+    await expect.element(ultra.getByText(ultraStatus)).toBeVisible();
+    expect(get(".quota-name", ultra.element()).textContent).toBe("Ultra");
+    const activeName = styleOf(get(".quota-name", active.element()));
+    expect(activeName.textDecorationLine).toBe("underline");
+    expect(activeName.textDecorationStyle).toBe("solid");
+    expect(activeName.textDecorationThickness).toBe("1px");
+    expect(activeName.textDecorationColor).toBe(activeName.color);
+    expect(styleOf(get(".quota-name", inactive.element())).textDecorationLine).toBe("none");
+    expect([measure(acp.element()), measure(ultra.element())]).toEqual(initialRows);
+    for (const row of [acp, ultra]) {
+      expect(row.element().querySelector(".quota-badge")).toBeNull();
+      // Check that both painted labels and the summary fit in the existing row boxes.
+      for (const el of row.element().querySelectorAll<HTMLElement>(".quota-name, .quota-summary")) {
+        expect(el.scrollWidth).toBeLessThanOrEqual(el.clientWidth);
+      }
+      for (const el of row.element().querySelectorAll(".quota-name, .quota-detail-meta")) {
+        expectLegible(el);
+      }
+    }
+  };
+  await checkRows(acp, ultra, "Not available");
+  socketReceiver(sock).receive({
+    type: "quota_snapshot",
+    quota: geminiPoolQuota(now, "google-ai-ultra"),
+  });
+  await checkRows(ultra, acp, "Ready");
 }
 
 async function sidebarRevealGeometry() {
@@ -1394,6 +1440,7 @@ const specimens = [
     specimen("transcript name and text palette", transcriptPalette, theme, desktop),
     specimen("active sidebar cue and action", activeSidebar, theme, desktop),
     ...bothWidths("sidebar disclosure motion and access", sidebarRevealGeometry, theme),
+    ...bothWidths("sidebar Gemini pool row geometry and contrast", geminiPoolRowGeometry, theme),
     specimen("companion Pin enabled and disabled", disabledPin, theme, { width: 1000 }),
     ...bothWidths("Files panel lazy fallback loading and error", filesFallbackGeometry, theme),
   ]),

@@ -83,7 +83,8 @@ export function piHarness(
   const factory = vi.fn((opts: PiRpcSpawnOptions) => {
     expect(register).toHaveBeenCalledTimes(clients.length + 1);
     expect(opts.env?.YAAT_PANEL_TOKEN).toMatch(/^[a-f\d]{64}$/);
-    const model = override.startupModel ?? { provider: "mock", id: "test" };
+    let model = override.startupModel ?? { provider: "mock", id: "test" };
+    let thinkingLevel = "low";
     const { sessionFile, sessionId, startup } = openPiSession(
       opts,
       dir,
@@ -112,8 +113,20 @@ export function piHarness(
         const frame = JSON.parse(chunk.toString()) as Frame;
         wire.push(frame);
         const boot = startup.get(frame.type);
-        if (boot) event({ ...boot, id: frame.id });
-        else if (frame.type === "prompt") {
+        if (boot)
+          event({
+            ...boot,
+            id: frame.id,
+            ...(frame.type === "get_state" && { data: { ...boot.data, model, thinkingLevel } }),
+          });
+        else if (frame.type === "set_model") {
+          model = { provider: String(frame.provider), id: String(frame.modelId) };
+          thinkingLevel = "low";
+          if (frame.type !== override.holdCommand) respond(frame, model);
+        } else if (frame.type === "set_thinking_level") {
+          thinkingLevel = String(frame.level);
+          if (frame.type !== override.holdCommand) respond(frame);
+        } else if (frame.type === "prompt") {
           if (!override.holdPromptReply && override.delayedQuota && frame.message === "/quota")
             setTimeout(() => respond(frame, { disposition }), 31000);
           else if (!override.holdPromptReply)

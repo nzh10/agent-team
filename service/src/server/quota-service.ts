@@ -1,3 +1,9 @@
+import {
+  DEFAULT_GEMINI_POOL_PRIORITY,
+  GeminiPoolRouter,
+  geminiAgyRow,
+  type GeminiPool,
+} from "../quota/gemini-pools";
 import { backendForModel } from "../config/presets";
 import {
   QuotaMonitor,
@@ -25,6 +31,7 @@ export interface QuotaReadContext {
 }
 
 export interface ServerQuotaServiceDeps {
+  geminiPriority: () => readonly GeminiPool[] | undefined;
   hasCodexQuota: () => boolean;
   dispatchAllowed: () => boolean;
   isClosing: () => boolean;
@@ -37,8 +44,15 @@ export class ServerQuotaService {
   private readonly codexQuota: CodexQuotaSource;
   readonly monitor: QuotaMonitor<QuotaReadContext>;
   private acpQuotaReady?: boolean;
+  readonly geminiPools: GeminiPoolRouter;
 
   constructor(private readonly deps: ServerQuotaServiceDeps) {
+    this.geminiPools = new GeminiPoolRouter({
+      priority: () => deps.geminiPriority() ?? DEFAULT_GEMINI_POOL_PRIORITY,
+      acpReady: () => inspectAcpRuntime().ready,
+      acpRows: () => this.monitor.state().rows,
+      changed: () => deps.broadcastQuota(this.state()),
+    });
     this.codexQuota = new CodexQuotaSource(deps.hasCodexQuota);
     this.monitor = new QuotaMonitor(
       (quota) => deps.broadcastQuota(this.state(quota)),
@@ -105,18 +119,25 @@ export class ServerQuotaService {
       ? quota.rows.filter((row) => row.provider !== dropCodex)
       : quota.rows;
     const seenAcp = new Set(filtered.filter((row) => row.provider === ACP).map((row) => row.name));
-    const rows = filtered.map((row) => {
-      if (row.provider !== ACP) return row;
-      const name = normalizeAcpGroupName(row.name);
-      if (name === row.name || seenAcp.has(name)) return row;
-      seenAcp.add(name);
-      return { ...row, name };
-    });
+    // Ultra has no balance endpoint: project catalog availability and settled provider evidence only.
+    const rows = filtered
+      .filter((row) => row.provider !== "google-ai-ultra")
+      .map((row) => {
+        if (row.provider !== ACP) return row;
+        if ((geminiAgyRow(row) || !row.name) && this.geminiPools.acpActive)
+          return { ...row, active: true };
+        const name = normalizeAcpGroupName(row.name);
+        if (name === row.name || seenAcp.has(name)) return row;
+        seenAcp.add(name);
+        return { ...row, name };
+      });
+    rows.push(this.geminiPools.ultraRow());
     return { ...quota, rows, acpPrepareStep: ACP_PREPARE_STEP };
   }
 
   checkAcpReadiness(): void {
     if (this.deps.isClosing()) return;
+    this.geminiPools.expire(Date.now());
     const ready = inspectAcpRuntime().ready;
     if (ready === this.acpQuotaReady) return;
     this.acpQuotaReady = ready;

@@ -522,6 +522,11 @@ export class WorkspaceHub {
         }
       },
       schedules: this.deps.schedules,
+      geminiPools: this.deps.quotaService.geminiPools,
+      onRouteWake: (wsId, agentId, delay) => {
+        if (delay === undefined) this.deps.retries.cancelRetry(wsId, agentId);
+        else this.deps.retries.scheduleRetry(wsId, agentId, delay);
+      },
 
       onAgentBusy: (wsId, agentId, streamAt) => {
         this.deps.wsHub.broadcastUI({
@@ -568,7 +573,11 @@ export class WorkspaceHub {
           });
         }
         const agent = ws.agents.get(agentId);
-        const provider = agent && this.deps.quotaService.providerForModel(agent.info.model);
+        const provider =
+          agent &&
+          this.deps.quotaService.providerForModel(
+            agent.session.getState().config.model ?? agent.info.model,
+          );
         if (provider && this.deps.wsHub.size > 0)
           this.deps.quotaService.refresh({ force: false, providers: [provider] });
       },

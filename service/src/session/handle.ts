@@ -94,7 +94,8 @@ export interface ProcessIsolation {
 // Structured sideband metadata emitted alongside a terminal StreamEvent.
 export interface SessionEventMeta {
   readonly contextPending?: Promise<ContextUsage | null>;
-  readonly limit?: TurnLimit;
+  readonly limit?: TurnLimit & { readonly rateLimitType?: "ultra_cooldown" };
+  readonly rateLimit?: { readonly rateLimitType: "ultra_unavailable"; readonly turnFinal: true };
   readonly isolation?: ProcessIsolation;
 }
 
@@ -184,6 +185,9 @@ export interface HostSessionHandle extends EventEmitter {
   setEffort?(level: string): void;
   setFastMode?(on: boolean): void;
   setModel?(model: string, effort: string | undefined, fast: boolean): void;
+  ensureStarted?(): Promise<void>;
+  readonly routedModel?: string;
+  setRoutedModel?(model: string, effort?: string): Promise<void>;
   setGoal?(goal: string | null): void;
   interrupt?(): Promise<boolean>;
   readonly interruptPending?: boolean;

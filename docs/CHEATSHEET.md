@@ -72,6 +72,13 @@ AGENT_TEAM_HOST=127.0.0.1 AGENT_TEAM_PORT=9801 AGENT_TEAM_BASE_DIR="$demo_dir" n
 
 ## Compatibility & quick fixes
 
+### Gemini pools
+
+`[pi]` defaults to `gemini_pool_priority = ["antigravity-acp", "google-ai-ultra"]`.
+Reverse the order to prefer Ultra. The list must include both IDs exactly once.
+In the sidebar's **Quota used** section, the selected Gemini pool's name is underlined.
+When there are no usage windows, **Ultra** shows **Ready** or **Not available**.
+
 ### Antigravity ACP (`agy acp` + `pi-antigravity-acp-provider`)
 
 | Symptom / compatibility trap                                                            | Why (short)                                                                                                                                                           | How to fix                                                                                                                                                                                                                                                        |

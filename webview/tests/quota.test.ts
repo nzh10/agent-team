@@ -1,4 +1,4 @@
-import { act, fireEvent } from "@testing-library/react";
+import { act, fireEvent, within } from "@testing-library/react";
 import { afterEach, expect, expectTypeOf, it, vi } from "vitest";
 import {
   QUOTA_STALE_AFTER,
@@ -19,6 +19,7 @@ import {
 } from "../src/sidebar/quota";
 
 import { initFrame } from "./fakeSocket";
+import { geminiPoolQuota } from "./helpers/fixtures";
 import { stubAppSocket } from "./helpers/projectApp";
 import { latestSocket, mountStateApp, openSocket, receive } from "./helpers/stateTestKit";
 
@@ -111,8 +112,24 @@ it("refreshes quota independently by provider and replaces the snapshot after re
   });
   const next = latestSocket();
   expect(next).not.toBe(sock);
-  act(() => openSocket(next, snapshot(rows.slice(0, 1))));
+  const quota = geminiPoolQuota(Date.now(), "google-ai-ultra");
+  act(() => openSocket(next, initFrame([], { quota })));
   expect(next.frames()).toContainEqual({ type: "refresh_quota", force: false });
   expect(view.queryByRole("button", { name: /Codex/ })).toBeNull();
-  expect(view.getByRole("button", { name: /Agy: Gemini/ })).toBeTruthy();
+  const ultra = view.getByRole("button", { name: /^Ultra\b/ });
+  expect(ultra.getAttribute("aria-current")).toBe("true");
+  expect(within(ultra).getByText("Ready")).toBeTruthy();
+  expect(within(ultra).queryByText(/%/)).toBeNull();
+  fireEvent.click(ultra);
+  expect(view.getByText("No usage percentages reported.")).toBeTruthy();
+  receive(next, {
+    type: "quota_snapshot",
+    quota: geminiPoolQuota(Date.now(), "antigravity-acp", false),
+  });
+  expect(view.getByRole("button", { name: /Agy: Gemini/ }).getAttribute("aria-current")).toBe(
+    "true",
+  );
+  expect(ultra.hasAttribute("aria-current")).toBe(false);
+  expect(within(ultra).getByText("Not available")).toBeTruthy();
+  expect(within(ultra).queryByRole("img")).toBeNull();
 });
