@@ -11,8 +11,8 @@ import {
 } from "react";
 import {
   clipAsidePreview,
-  extractAsideMentions,
   originLabel,
+  type AsideContextMode,
   type AsideJumpTarget,
   type CommandInfo,
   type Workspace,
@@ -32,7 +32,7 @@ import { fitComposer } from "../viewport/fitComposer";
 import { ExtensionUi } from "../workspace/ExtensionUi";
 import { agentQueues } from "../workspace/agents";
 import { AgentAvatar, Avatar } from "../workspace/avatar";
-import { shortModel, usableModels } from "../workspace/models";
+import { shortModel } from "../workspace/models";
 import { AsideComposerBar, useAsideScope } from "./AsideComposerBar";
 import { AsideModelList } from "./AsideModelList";
 import { SchedulePopover } from "./SchedulePopover";
@@ -97,6 +97,7 @@ type MentionCandidate = {
   avatar: string;
   color: string;
   model?: string;
+  contextMode?: AsideContextMode;
 };
 
 export const ChatComposer = memo(function ChatComposer({
@@ -119,9 +120,6 @@ export const ChatComposer = memo(function ChatComposer({
   const client = useServerClient();
   const { connected } = useConnectionStatus();
   const extensionUi = useServerSelector((s) => s.extensionUi);
-  const presets = useServerSelector((s) => s.presets);
-  const models = useServerSelector((s) => s.models);
-  const codexAuth = useServerSelector((s) => s.codexAuth);
   const {
     quotedMsg,
     pendingImages,
@@ -251,58 +249,30 @@ export const ChatComposer = memo(function ChatComposer({
         model: a.model,
       }));
     }
-    const seenNames = new Set<string>();
-    const seenModels = new Set<string>();
-    const list: MentionCandidate[] = [];
-    if (isLiveAside && resolvedAside) {
-      for (const a of resolvedAside.agents) {
-        const k = a.name.trim().toLowerCase();
-        if (!k || seenNames.has(k)) continue;
-        seenNames.add(k);
-        if (a.model) seenModels.add(a.model);
-        list.push({ key: a.id, name: a.name, avatar: a.avatar, color: a.color, model: a.model });
-      }
-    }
-    for (const a of workspace.agents) {
-      const k = a.name.trim().toLowerCase();
-      if (!k || seenNames.has(k)) continue;
-      seenNames.add(k);
-      if (a.model) seenModels.add(a.model);
-      list.push({
-        key: `parent:${a.id}`,
-        name: a.name,
-        avatar: a.avatar,
-        color: a.color,
-        model: a.model,
-      });
-    }
-    for (const p of presets) {
-      const k = p.name.trim().toLowerCase();
-      if (!k || seenNames.has(k)) continue;
-      seenNames.add(k);
-      if (p.model) seenModels.add(p.model);
-      list.push({
-        key: `preset:${p.name}`,
+    if (isDraftAside && asideScope?.kind === "draft") {
+      return asideScope.picks.map((p) => ({
+        key: `pick:${p.model}`,
         name: p.name,
         avatar: p.avatar,
         color: p.color,
         model: p.model,
+        ...(p.contextMode ? { contextMode: p.contextMode } : {}),
+      }));
+    }
+    if (isLiveAside && resolvedAside) {
+      return resolvedAside.agents.map((a) => {
+        const contextMode = resolvedAside.aside?.advisors[a.id]?.contextMode;
+        return {
+          key: a.id,
+          name: a.name,
+          avatar: a.avatar,
+          color: a.color,
+          model: a.model,
+          ...(contextMode ? { contextMode } : {}),
+        };
       });
     }
-    for (const m of usableModels(models, codexAuth)) {
-      if (seenModels.has(m.id)) continue;
-      seenModels.add(m.id);
-      const label = shortModel(m.id);
-      list.push({
-        key: `model:${m.id}`,
-        name: label,
-        insertText: label.replace(/\s+/g, "-"),
-        avatar: "",
-        color: "var(--border-strong)",
-        model: m.id,
-      });
-    }
-    return list;
+    return [];
   })();
   const mentionAgents = mentionCandidates.filter((a) => {
     if (mentionQuery === null) return false;
@@ -388,11 +358,8 @@ export const ChatComposer = memo(function ChatComposer({
     e.target.value = "";
   };
 
-  const draftHasMention =
-    isDraftAside && extractAsideMentions(textareaRef.current?.value ?? "").length > 0;
   const hasDraftPicks =
-    !isDraftAside ||
-    (asideScope?.kind === "draft" && (asideScope.picks.length > 0 || draftHasMention));
+    !isDraftAside || (asideScope?.kind === "draft" && asideScope.picks.length > 0);
   const canSend = (hasInput || (!inAsideScope && pendingImages.length > 0)) && hasDraftPicks;
   const showPrimary = !targetBusy || canSend || sending || uploading;
   const primaryLabel = uploading ? "Uploading..." : targetBusy ? "Queue" : "Send";
@@ -602,19 +569,14 @@ export const ChatComposer = memo(function ChatComposer({
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => applyMention(a)}
             >
-              {a.avatar ? (
-                <Avatar avatar={a.avatar} color={a.color} name={a.name} size={20} />
-              ) : (
-                <span className="aside-model-empty-circle" aria-hidden="true" />
-              )}
+              <Avatar avatar={a.avatar} color={a.color} name={a.name} size={20} />
               <span className="clip mention-name">{a.name}</span>
-              <span className="clip mention-model">
-                {a.model
-                  ? shortModel(a.model) === a.name
-                    ? a.model
-                    : shortModel(a.model)
-                  : "Invite"}
-              </span>
+              {a.contextMode === "fork" && <span className="mention-context">(fork)</span>}
+              {a.model && (
+                <span className="clip mention-model">
+                  {shortModel(a.model) === a.name ? a.model : shortModel(a.model)}
+                </span>
+              )}
             </div>
           ))}
         </div>
@@ -721,6 +683,9 @@ export const ChatComposer = memo(function ChatComposer({
                             inline
                           />
                           <span className="quote-bundle-chip-name">{source.agentName}</span>
+                          {source.contextMode === "fork" && (
+                            <span className="quote-bundle-chip-context">(fork)</span>
+                          )}
                         </button>
                       ) : (
                         <>
@@ -732,6 +697,9 @@ export const ChatComposer = memo(function ChatComposer({
                             inline
                           />
                           <span className="quote-bundle-chip-name">{source.agentName}</span>
+                          {source.contextMode === "fork" && (
+                            <span className="quote-bundle-chip-context">(fork)</span>
+                          )}
                         </>
                       )}
                       <button
@@ -834,7 +802,7 @@ export const ChatComposer = memo(function ChatComposer({
                   ? "Aside is handed off (read-only)"
                   : isDraftAside
                     ? asideScope?.kind === "draft" && asideScope.picks.length === 0
-                      ? "Pick a model or @mention an advisor, then ask..."
+                      ? "Pick a model, then ask..."
                       : "Ask aside about this message..."
                     : isLiveAside
                       ? selectedAsideAgent
@@ -883,7 +851,7 @@ export const ChatComposer = memo(function ChatComposer({
                 isDraftAside
                   ? hasDraftPicks
                     ? "Send"
-                    : "Pick a model or @mention an advisor first"
+                    : "Pick a model first"
                   : retryTargetAgents.length
                     ? retryTargetBusy
                       ? `Queue message for ${retryTargetNames}`

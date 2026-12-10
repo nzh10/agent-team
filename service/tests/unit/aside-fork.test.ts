@@ -10,6 +10,7 @@ import { createPiBranchedSession } from "../../src/session/pi-storage";
 import type { PromptEnvelope as PE } from "../../src/session/types";
 import { yaatLayout } from "../../src/storage/layout";
 import { buildAsidePrompt } from "../../src/workspace/aside-context";
+import { wireMessage } from "../../src/workspace/summary";
 import type { AgentInfo, Message } from "../../src/workspace/types";
 import { Workspace, type WorkspaceCallbacks } from "../../src/workspace/workspace";
 import { FakeHost, FakeSession } from "./fakes";
@@ -81,9 +82,9 @@ function makeForkFamily(opts: { uploadsDir?: string } = {}) {
   const residencyStub = { load: () => true, schedule: vi.fn(), flush: vi.fn(), saveIndex: vi.fn() };
   const callbacks: WorkspaceCallbacks = {
     ...workspaceCallbacks,
-    onAgentIdle: (w, a, id) => idle.push({ workspaceId: w, agentId: a, forkableMessageId: id }),
+    onAgentIdle: (w, a, id) => idle.push({ workspaceId: w, agentId: a, forkableSessionId: id }),
     onAgentUpdated: (_w, a, t) =>
-      upd.push({ forkableMessageId: a.forkableMessageId, transient: t }),
+      upd.push({ forkableSessionId: a.forkableSessionId, transient: t }),
   };
   const parentCwd = tempDir("yaat-aside-fork-cwd-");
   const parent = new Workspace(WS_PARENT, "Main", "proj", host.id, parentCwd, hosts, callbacks);
@@ -136,7 +137,7 @@ const hubInternals = (f: Fam): ForkHubInternals => f.hub as unknown as ForkHubIn
 const setFlush = (f: Fam, flush: (id: string, all?: boolean) => void) =>
   void (hubInternals(f).deps.residency.flush = flush);
 const entryOf = (f: Fam) => f.parent.agents.get(f.parentAgent.id)!;
-const forkableOf = (f: Fam) => f.parent.agentInfo(entryOf(f)).forkableMessageId;
+const forkableOf = (f: Fam) => f.parent.agentInfo(entryOf(f)).forkableSessionId;
 const latestReply = (f: Fam) =>
   f.parent.messages.filter((m) => m.agentId === f.parentAgent.id && m.id !== ANCHOR).at(-1)!;
 const findAside = (f: Fam) => f.registry.findAsideByAnchor(WS_PARENT, ANCHOR);
@@ -266,6 +267,108 @@ describe("aside fork creation (happy paths)", () => {
     expect(records[0].yaatInheritedEndId).toBe("a1");
     expect(agent.session.getState().config.effort).toBe("high");
     expect(f.sessions.get(agent.info.id)!.envelopes[0].attachmentIds).toBeUndefined();
+    expect(wireMessage(f.anchorMsg)).toMatchObject({ forkableSessionId: f.sessionId });
+    expect(wireMessage(f.anchorMsg).piForkAnchor).toBeUndefined();
+  });
+  it("forks an earlier historical Pi reply after later turns and after compaction, truncating at its leaf", async () => {
+    const f = makeForkFamily();
+    const laterEntries = [
+      piMsgEntry("u2", "a1", "user", "later question"),
+      piMsgEntry("a2", "u2", "assistant", "later answer"),
+      {
+        type: "compaction",
+        id: "c1",
+        parentId: "a2",
+        timestamp: TS0,
+        summary: "summary",
+        firstKeptEntryId: "a2",
+        tokensBefore: 100,
+      },
+      piMsgEntry("u3", "c1", "user", "post-compaction question"),
+      piMsgEntry("a3", "u3", "assistant", "post-compaction answer"),
+    ];
+    fs.appendFileSync(f.sessionFile, laterEntries.map((e) => JSON.stringify(e)).join("\n") + "\n");
+    f.parent.messages.push(
+      testMsg("m-later", "later answer", 2, {
+        agentId: f.parentAgent.id,
+        model: "mock/test",
+        piForkAnchor: { sessionId: f.sessionId, sessionFile: f.sessionFile, leafId: "a2" },
+      }),
+      testMsg("m-post-compact", "post-compaction answer", 3, {
+        agentId: f.parentAgent.id,
+        model: "mock/test",
+        piForkAnchor: { sessionId: f.sessionId, sessionFile: f.sessionFile, leafId: "a3" },
+      }),
+    );
+    const { aside } = await sendAside(f.hub, "check original reply", {
+      advisors: [f.forkSpec()],
+    });
+    const [agent] = [...aside.agents.values()];
+    const records = readPiFile(agent.session.getState().sessionFile!);
+    expect(records[0].yaatInheritedEndId).toBe("a1");
+    expect(records.slice(1).map((r) => r.id)).toEqual(["u1", "a1"]);
+
+    const { aside: afterCompact } = await f.hub.sendAside({
+      parentWorkspaceId: WS_PARENT,
+      anchorMessageId: "m-post-compact",
+      content: "check post-compaction reply",
+      advisors: [f.forkSpec()],
+    });
+    const [postAgent] = [...afterCompact.agents.values()];
+    const postRecords = readPiFile(postAgent.session.getState().sessionFile!);
+    expect(postRecords[0].yaatInheritedEndId).toBe("a3");
+    expect(postRecords.slice(1).map((r) => r.id)).toEqual([
+      "u1",
+      "a1",
+      "u2",
+      "a2",
+      "c1",
+      "u3",
+      "a3",
+    ]);
+  });
+  it("counts a name-claimed preset model toward the guest pool in AsideHub", async () => {
+    const f = makeForkFamily();
+    f.parentAgent.name = "Perseus";
+    const models = [
+      "mock/test",
+      "mock/preset-claimed",
+      "mock/guest-2",
+      "mock/guest-3",
+      "mock/guest-4",
+    ].map((id) => ({ id, label: id, backend: "pi" as const }));
+    const hub = new AsideHub({
+      baseDir: f.instance,
+      uploadsDir: "/tmp",
+      registry: f.registry,
+      config: () => ({
+        presets: [{ name: "Perseus", avatar: "p", color: "#222", model: "mock/preset-claimed" }],
+      }),
+      piConfig: () => ({}),
+      models: () => models,
+      hostRegistry: f.hosts,
+      residency: {
+        load: () => true,
+        schedule: vi.fn(),
+        flush: vi.fn(),
+        saveIndex: vi.fn(),
+      } as never,
+      wsHub: { broadcastUI: vi.fn() } as never,
+      isProjectSealed: () => false,
+      makeCallbacks: () => ({ ...workspaceCallbacks }),
+      listInfo: (w: Workspace) => w.getInfo(false),
+      unarchiveWorkspace: () => true,
+    } as never);
+    const { aside } = await sendAside(hub, "first", {
+      advisors: [advisorSpec("mock/preset-claimed", { carryForward: false })],
+    });
+    const [claimed] = [...aside.agents.values()];
+    expect(claimed.info.name).not.toBe("Perseus");
+    await hub.inviteAdvisor(aside.id, advisorSpec("mock/guest-2", { carryForward: false }));
+    await hub.inviteAdvisor(aside.id, advisorSpec("mock/guest-3", { carryForward: false }));
+    await expect(
+      hub.inviteAdvisor(aside.id, advisorSpec("mock/guest-4", { carryForward: false })),
+    ).rejects.toThrow(/Aside guest limit \(3\) reached/);
   });
   it("resolves persona to anchored author for fork, fresh send, and invites", async () => {
     const setup = () => {
@@ -302,9 +405,33 @@ describe("aside fork creation (fail-closed)", () => {
   const noAnchor: Setup = (f) => (f.anchorMsg.piForkAnchor = undefined);
   const replaced: Setup = (f) => (f.parentSession.sessionId = "x");
   const busyAuthor: Setup = (f) => (f.parentSession.isRunning = true);
-  const advanced: Setup = (f) => {
-    const entry = piMsgEntry("u2", "a1", "user", "later");
-    fs.appendFileSync(f.sessionFile, JSON.stringify(entry) + "\n");
+  const queuedAuthor: Setup = (f) =>
+    f.parent.messages.push(
+      testMsg("m-q", "queued", 2, {
+        kind: "user",
+        queuedFor: f.parentAgent.id,
+        status: "queued",
+      }),
+    );
+  const missingLeaf: Setup = (f) => {
+    f.anchorMsg.piForkAnchor = {
+      sessionId: f.sessionId,
+      sessionFile: f.sessionFile,
+      leafId: "nonexistent",
+    };
+  };
+  const brokenLeaf: Setup = (f) => {
+    const entries = [
+      piMsgEntry("b1", "ghost", "assistant", "orphan"),
+      piMsgEntry("u2", "a1", "user", "valid"),
+      piMsgEntry("a2", "u2", "assistant", "valid"),
+    ];
+    fs.appendFileSync(f.sessionFile, entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
+    f.anchorMsg.piForkAnchor = {
+      sessionId: f.sessionId,
+      sessionFile: f.sessionFile,
+      leafId: "b1",
+    };
   };
   const otherModel: Advisors = (f) => [f.forkSpec({ model: "mock/other" })];
   const badMode: Advisors = (f) => [f.forkSpec({ contextMode: "sideways" as never })];
@@ -336,8 +463,10 @@ describe("aside fork creation (fail-closed)", () => {
     ["stale anchorMsg.model", setStaleModel, otherModel, /anchored reply model mock\/test/, null],
     ["no piForkAnchor", noAnchor, null, /no verified Pi fork/, null],
     ["replaced session", replaced, null, /no longer matches/, null],
-    ["advanced session", advanced, null, /advanced past/, null],
+    ["missing leafId", missingLeaf, null, /no longer valid/, null],
+    ["broken leafId chain", brokenLeaf, null, /no longer valid/, null],
     ["busy author", busyAuthor, null, /busy/, null],
+    ["queued for author", queuedAuthor, null, /busy/, null],
     ["invalid contextMode", null, badMode, /Invalid aside contextMode/, null],
     ["repeated model fresh-first", null, dupFreshFirst, /already has a mock\/test advisor/, null],
     ["repeated model fork-first", null, dupForkFirst, /already has a mock\/test advisor/, null],
@@ -377,9 +506,19 @@ describe("fork-aware aside prompts", () => {
         userText,
         carryForwardReply: { content: "stale carry-forward", timestamp: 1 },
       }).prompt;
-    expect(promptFor("fork question")).toContain("Read-only aside fork");
-    expect(promptFor("fork question")).not.toContain("[Anchored message context]");
-    expect(promptFor("fork question")).toContain("[New aside turns since your last reply]");
+    const firstForkPrompt = promptFor("fork question");
+    expect(firstForkPrompt).toContain(
+      `[You are ${agents.get(forkId)!.name}, a forked read-only advisor in this aside; other participants: ${agents.get(peerId)!.name}.]`,
+    );
+    expect(firstForkPrompt).toContain("Read-only aside fork");
+    expect(firstForkPrompt).toContain(
+      "the main session may have continued past the anchored message",
+    );
+    expect(firstForkPrompt).toContain(
+      "files on disk and project records reflect current live state",
+    );
+    expect(firstForkPrompt).not.toContain("[Anchored message context]");
+    expect(firstForkPrompt).toContain("[New aside turns since your last reply]");
     const asideMsg = {
       kind: "user",
       queuedFor: forkId,
@@ -464,8 +603,8 @@ describe("aside fork rollback and partial fanout", () => {
     );
   });
 });
-describe("forkableMessageId projection", () => {
-  it("clean reply clears on busy/error/queued/non-Pi; survives /context + restore/idle", async () => {
+describe("forkableSessionId projection", () => {
+  it("clears on busy/queued/non-Pi/unloaded/stopped; survives /context + restore/idle", async () => {
     const f = makeForkFamily();
     const pushMsg = (id: string, content: string, ts: number, extra: Partial<Message>) =>
       f.parent.messages.push(testMsg(id, content, ts, { agentId: f.parentAgent.id, ...extra }));
@@ -480,22 +619,21 @@ describe("forkableMessageId projection", () => {
       apply();
       expect(forkableOf(f)).toBeNull();
       restore();
-      expect(forkableOf(f)).toBe(ANCHOR);
+      expect(forkableOf(f)).toBe(f.sessionId);
     };
     f.parentSession.isRunning = true;
     expect(forkableOf(f)).toBeNull();
     f.parentSession.isRunning = false;
-    toggle(() => pushMsg("m-error", "", 21, { status: "error" }), pop);
     toggle(() => pushQueued("m-queued"), pop);
     f.parentSession.getState().config.backend = "codex";
     expect(forkableOf(f)).toBeNull();
     f.parentSession.getState().config.backend = "pi";
-    expect(forkableOf(f)).toBe(ANCHOR);
+    expect(forkableOf(f)).toBe(f.sessionId);
     pushMsg("m-context", "/context", 30, { localCommand: true });
-    expect(forkableOf(f)).toBe(ANCHOR);
+    expect(forkableOf(f)).toBe(f.sessionId);
     const restored = Workspace.fromState(f.parent.getState(), f.hosts, { ...workspaceCallbacks });
-    expect(restored.agentInfo(restored.agents.get(f.parentAgent.id)!).forkableMessageId).toBe(
-      ANCHOR,
+    expect(restored.agentInfo(restored.agents.get(f.parentAgent.id)!).forkableSessionId).toBe(
+      f.sessionId,
     );
     f.parent.unloadMessages();
     expect(forkableOf(f)).toBeNull();
@@ -507,7 +645,7 @@ describe("forkableMessageId projection", () => {
     session.emit("event", { kind: "text_delta", content: "hi" });
     session.isRunning = false;
     session.emit("event", resultEvent({ piForkAnchor: anchor }));
-    expect(f.idle.at(-1)).toMatchObject({ forkableMessageId: latestReply(f).id });
+    expect(f.idle.at(-1)).toMatchObject({ forkableSessionId: f.sessionId });
     await f.parent.sendMessage("again", f.parentAgent.id);
     session.emit("event", { kind: "text_delta", content: "partial" });
     session.emit("event", resultEvent({ interrupted: true, piForkAnchor: anchor }));
@@ -515,7 +653,7 @@ describe("forkableMessageId projection", () => {
     expect(latestReply(f).piForkAnchor).toBeUndefined();
     expect(forkableOf(f)).toBeNull();
   });
-  it("cancel_queued and config_applied recompute forkableMessageId", async () => {
+  it("cancel_queued and config_applied recompute forkableSessionId", async () => {
     const f = makeForkFamily();
     const queued = testMsg("m-q", "next", 22, {
       kind: "user",
@@ -524,7 +662,7 @@ describe("forkableMessageId projection", () => {
     });
     f.parent.messages.push(queued);
     f.parent.cancelQueued("m-q");
-    expect(forkableOf(f)).toBe(ANCHOR);
+    expect(forkableOf(f)).toBe(f.sessionId);
     const session = f.parentSession as unknown as HostSessionHandle;
     session.getAvailableThinkingLevels = () => ["low", "high"];
     let settleRpc!: () => void;
@@ -542,7 +680,7 @@ describe("forkableMessageId projection", () => {
     };
     f.parent.setAgentEffort(f.parentAgent.id, "high");
     settleRpc();
-    await vi.waitFor(() => expect(f.upd.at(-1)).toMatchObject({ forkableMessageId: null }));
-    expect(forkableOf(f)).toBeNull();
+    await vi.waitFor(() => expect(f.upd.at(-1)).toMatchObject({ forkableSessionId: f.sessionId }));
+    expect(forkableOf(f)).toBe(f.sessionId);
   });
 });

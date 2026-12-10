@@ -271,12 +271,12 @@ export function AsideTurnRow({
               )}
               {advisor?.effort && (
                 <span className="aside-turn-effort" title={`Reasoning effort ${advisor.effort}`}>
-                  · {advisor.effort}
+                  {modelLabel ? `· ${advisor.effort}` : advisor.effort}
                 </span>
               )}
               {advisor && aside.aside?.advisors[advisor.id]?.contextMode === "fork" && (
                 <span className="aside-turn-context" title="Forked from the anchored reply">
-                  · fork
+                  (fork)
                 </span>
               )}
               <span className="aside-turn-time" title={timeTitle}>

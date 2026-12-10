@@ -832,7 +832,7 @@ describe("Aside v11 visual & reading-anchor contract", () => {
       if (mobile) await emulateTouch(true);
 
       const allen = presetAgent("a1", "Allen", "openai-codex/gpt-5.4", "#8AB4F8", {
-        forkableMessageId: "m1",
+        forkableSessionId: "s1",
       });
       const perseus = presetAgent("adv1", "Perseus", "claude-opus-5-5", "#C0C0C0");
       const parent = workspace("w1", { name: "Fork toggle aside", agents: [allen] });
@@ -845,7 +845,9 @@ describe("Aside v11 visual & reading-anchor contract", () => {
         ],
         aside: asideInfo("w1", "m1", { turnCount: 2, latestPreview: "Perseus take" }),
       });
-      const anchor = rMsg("m1", "a1", "Anchor reply to fork from.", 50);
+      const anchor = rMsg("m1", "a1", "Anchor reply to fork from.", 50, {
+        forkableSessionId: "s1",
+      });
       // Draft phase boots without the aside (its button on m1 would enter the
       // live aside instead); the live phase reboots with the aside present.
       await bootBrowserAside({
@@ -877,9 +879,7 @@ describe("Aside v11 visual & reading-anchor contract", () => {
       const expectAligned = (row: Element) => {
         const persona = get(".aside-model-persona", row);
         const label = get(".aside-model-ctx-label", row);
-        const dot = get(".aside-model-dot", row);
         expect(Math.abs(centerYOf(persona) - centerYOf(label))).toBeLessThanOrEqual(1.5);
-        expect(Math.abs(centerYOf(persona) - centerYOf(dot))).toBeLessThanOrEqual(1.5);
       };
 
       // Draft phase: selecting the anchored author's row swaps the static
@@ -892,14 +892,14 @@ describe("Aside v11 visual & reading-anchor contract", () => {
       expectInViewport(popup);
       expectNoHorizontalOverflow(0, document.documentElement, popup);
       let gptRow = rowWith(popup, "gpt 5.4");
-      expect(gptRow.textContent).toContain("· fresh");
+      expect(gptRow.textContent).toContain("(fresh)");
       await pressInPopup(get(".aside-model-btn", gptRow), popup);
       await expect
         .poll(() => gptRow.querySelector(".aside-model-ctx-label")?.textContent)
         .toBe("fresh");
       expectAligned(gptRow);
       expectLegible(get(".aside-model-ctx-label", gptRow));
-      expectLegible(get(".aside-model-dot", gptRow));
+      expect(gptRow.querySelector(".aside-model-dot")).toBeNull();
       const freshHeight = box(gptRow).height;
       const draftToggle = get(".aside-model-ctx-toggle", gptRow);
       await ensureVisible(draftToggle, popup);
@@ -985,4 +985,126 @@ describe("Aside v11 visual & reading-anchor contract", () => {
       expectNoHorizontalOverflow(0, document.documentElement, popup);
     },
   );
+
+  it("renders capped guest row hover tooltip and limit footer stacked above live confirm footer", async () => {
+    await themedViewport(1280, 900, "light");
+    const ayanami = presetAgent("a1", "Ayanami", "antigravity-acp/gemini-4-neon", "#A5B4FC");
+    const sigrika = presetAgent("adv-sig", "Sigrika", "antigravity-acp/gemini-4-carbon", "#FB7185");
+    const parent = workspace("w1", { name: "Guest cap visual", agents: [ayanami] });
+    const aside = workspace("aside-cap", {
+      agents: [sigrika],
+      messagesLoaded: true,
+      messages: [uMsg("u1", "Check?", 100), rMsg("r1", "adv-sig", "Take", 110, { replyTo: "u1" })],
+      aside: asideInfo("w1", "m1", {
+        anchor: { messageId: "m1", agentId: "a1", author: "Ayanami", content: "Anchor" },
+        advisors: { "adv-sig": { agentId: "adv-sig", readOnlyEnforcement: "hard" } },
+      }),
+    });
+    const config = {
+      ...browserAsideConfig(true),
+      presets: [
+        {
+          name: "Ayanami",
+          avatar: "avatars/Ayanami.jpg",
+          color: "#A5B4FC",
+          model: "kimi-coding/k3.1-pro-highspeed",
+        },
+      ],
+      models: [
+        {
+          id: "antigravity-acp/gemini-4-neon",
+          label: "gemini 4 neon",
+          backend: "pi" as const,
+        },
+        {
+          id: "antigravity-acp/gemini-4-carbon",
+          label: "gemini 4 carbon",
+          backend: "pi" as const,
+        },
+        {
+          id: "kimi-coding/k3.1-pro-highspeed",
+          label: "k3.1 pro highspeed",
+          backend: "pi" as const,
+        },
+        { id: "openai-codex/gpt-6.1-terra", label: "gpt 6.1 terra", backend: "pi" as const },
+        { id: "openrouter/qwen/qwen4-max", label: "qwen4 max", backend: "pi" as const },
+      ],
+    };
+    await bootBrowserAside({
+      parent,
+      asides: [aside],
+      config,
+      history: [rMsg("m1", "a1", "Anchor", 50)],
+    });
+
+    const card = get('.aside-card[data-aside-id="aside-cap"]');
+    await pressEl(get(".aside-card-body", card), false);
+    await pressEl(get(".aside-scope-add"), false);
+    const popup = get(".aside-model-popup");
+    const rowWith = (text: string) =>
+      [...popup.querySelectorAll(".aside-model-row")].find((r) => r.textContent?.includes(text))!;
+    await pressEl(get(".aside-model-btn", rowWith("k3.1 pro highspeed")), false);
+    await pressEl(get(".aside-model-btn", rowWith("gpt 6.1 terra")), false);
+
+    const capped = rowWith("qwen4 max");
+    expect(capped.classList.contains("guest-capped")).toBe(true);
+    const hoverMain = get(".aside-model-main", capped);
+    expect(hoverMain.getAttribute("title")).toBe("Guest limit reached (3 max)");
+    expectHittable(hoverMain);
+    expect(Number(getComputedStyle(capped).opacity)).toBeLessThan(0.7);
+    const limitFooter = get(".aside-model-limit", popup);
+    const confirmFooter = get(".aside-model-confirm", popup);
+    expect(box(limitFooter).bottom).toBeLessThanOrEqual(box(confirmFooter).top + 1);
+    expectLegible(get(".aside-model-limit-action", limitFooter));
+    expectNoHorizontalOverflow(0, document.documentElement, popup, limitFooter, confirmFooter);
+  });
+
+  it("ellipsizes long multi-source aside forward-ref names on mobile width while keeping preview visible and dot-free", async () => {
+    await themedViewport(375, 812, "light");
+    const perseus = presetAgent("a1", "PerseusLongNameAlpha", "openai-codex/gpt-5.4", "#A5B4FC");
+    const parent = workspace("w-narrow", { name: "Main", agents: [perseus] });
+    await bootBrowserAside({
+      parent,
+      asides: [],
+      history: [
+        rMsg("m1", "a1", "Anchor reply", 50),
+        uMsg("m2", "Apply both findings", 100, {
+          forwardRef: {
+            messageId: "r-1",
+            asideId: "aside-narrow",
+            anchorMessageId: "m1",
+            fromAgent: "Aside",
+            fromAvatar: "avatars/Perseus.jpg",
+            preview:
+              "PerseusLongNameAlpha: Prefer HttpOnly cookies | SigrikaLongAdvisorBeta: Add CSRF checks",
+            sources: [
+              {
+                agentName: "PerseusLongNameAlpha",
+                agentAvatar: "avatars/Perseus.jpg",
+                messageId: "r-1",
+                contextMode: "fork",
+              },
+              {
+                agentName: "SigrikaLongAdvisorBeta",
+                agentAvatar: "avatars/Ayanami.jpg",
+                messageId: "r-2",
+                contextMode: "fresh",
+              },
+            ],
+          },
+        }),
+      ],
+    });
+
+    const ref = get("#msg-m2 .forward-ref");
+    const kind = get(".forward-ref-kind", ref);
+    const names = get(".forward-ref-names", ref);
+    const preview = get(".forward-ref-preview", ref);
+    expect(kind.textContent).toBe("Aside");
+    expect(ref.textContent).not.toContain("·");
+    expect(names.textContent).toContain("(fork)");
+    expect(names.scrollWidth).toBeGreaterThan(names.clientWidth);
+    expect(box(preview).width).toBeGreaterThanOrEqual(60);
+    expectNoHorizontalOverflow(0, document.documentElement, ref);
+  });
 });

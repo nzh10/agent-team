@@ -218,12 +218,9 @@ export function createPiBranchedSession(opts: {
   leafId: string;
   targetDir: string;
   instanceRoot?: string;
-  requireLatestLeaf?: boolean;
 }): NativeSession {
   const { source, cwd, leafId, targetDir, instanceRoot } = opts;
   const list = entriesStrict(source, cwd) as PiBranchedEntry[];
-  if (opts.requireLatestLeaf && list.at(-1)?.id !== leafId)
-    throw new Error(`Pi session has advanced past fork leaf ${leafId}`);
   const labelsById = new Map<string, { label: string; timestamp: string }>();
   for (const entry of list) {
     if (entry.type !== "label") continue;
@@ -278,6 +275,13 @@ export function createPiBranchedSession(opts: {
     throw error;
   }
   return { id: newSessionId, file: newSessionFile };
+}
+
+export function tryPiEntryCount(
+  piSession: NativeSession | undefined,
+  cwd: string,
+): number | undefined {
+  return optional(() => entries(piSession, cwd, "append").length);
 }
 
 export function dispatchAttempt(

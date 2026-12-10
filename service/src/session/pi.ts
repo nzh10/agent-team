@@ -16,6 +16,7 @@ import {
   dispatchAttempt,
   entriesStrict,
   persistedInput,
+  tryPiEntryCount,
   validatePiLeafChain,
   verifySessionHeader,
 } from "./pi-storage";
@@ -91,6 +92,18 @@ type PendingSteer = {
   observed: boolean;
 };
 
+function readOnlyToolset(tools: PanelToolset | null): PanelToolset {
+  const filtered =
+    tools?.tools.filter((t) => t.access === "read" && t.name !== "ask_questions") ?? [];
+  const base = tools?.instructions?.trim() ?? "";
+  const instructions = !base
+    ? READ_ONLY_ADVISOR_INSTRUCTIONS
+    : base.includes(READ_ONLY_ADVISOR_INSTRUCTIONS)
+      ? base
+      : `${READ_ONLY_ADVISOR_INSTRUCTIONS}\n\n${base}`;
+  return { tools: filtered, instructions };
+}
+
 class Turn {
   readonly id = randomUUID();
   readonly startedAt = Date.now();
@@ -104,6 +117,7 @@ class Turn {
   ultraLimit?: ReturnType<typeof piUltraLimit>;
   refusal = "";
   attempt?: host.DispatchAttempt;
+  beforeEntryCount?: number;
   modelStep = "";
   wakeAnnounced = false;
   nextTrigger = "";
@@ -333,7 +347,7 @@ export class PiSession extends HostSessionBase {
   getUsageInfo = () => Promise.resolve(this.stats ?? null);
 
   setPanelTools(tools: PanelToolset | null) {
-    this.tools = this.config.readOnly ? null : tools;
+    this.tools = this.config.readOnly ? readOnlyToolset(tools) : tools;
     if (this.engine) this.bridge.notifyToolsetChanged(this.engine.key);
   }
 
@@ -464,8 +478,7 @@ export class PiSession extends HostSessionBase {
     const token = this.bridge.registerSession({
       sessionKey: key,
       dialogs: this.questions,
-      getToolset: () =>
-        c.readOnly ? { tools: [], instructions: READ_ONLY_ADVISOR_INSTRUCTIONS } : this.tools,
+      getToolset: () => (c.readOnly ? readOnlyToolset(this.tools) : this.tools),
       onTools: (names) => {
         this.ownerTools = new Set(names);
       },
@@ -855,6 +868,9 @@ export class PiSession extends HostSessionBase {
       const opening = this.opening;
       if (!opening?.attempt) this.opening = undefined;
       const turn = new Turn();
+      turn.beforeEntryCount = this.native
+        ? tryPiEntryCount(this.native, this.config.cwd)
+        : undefined;
       this.set({ phase: "running", engine, turn });
       if (!opening?.attempt) {
         this.beginProviderTurn();
@@ -1147,19 +1163,24 @@ export class PiSession extends HostSessionBase {
           }
         : { kind: "result", content: turn.reply.text, effort: this.catalog.effort, interrupted };
     // A clean finished turn parks the session at its last JSONL entry; record
-    // that exact leaf so a later fork can prove the session never advanced.
+    // that exact leaf so a later aside fork can branch at this reply.
     // The leaf must prove THIS turn: strictly read the entries appended
-    // after the turn's dispatch attempt, requiring the validated
-    // root-to-leaf chain for the final entry to contain a newly appended
-    // assistant entry, and a final entry with an id whose parent chain
-    // terminates cleanly at an explicit `parentId === null` root
-    // (validatePiLeafChain). A leaf on a sibling branch that omits the
-    // appended assistant does not prove this turn.
-    // Interrupted, failed, truncated, missing-parentId, or otherwise
+    // after the turn began, requiring the validated root-to-leaf chain for
+    // the final entry to contain a newly appended assistant entry, and a
+    // final entry with an id whose parent chain terminates cleanly at an
+    // explicit `parentId === null` root (validatePiLeafChain). A leaf on a
+    // sibling branch that omits the appended assistant does not prove this
+    // turn. Interrupted, failed, truncated, missing-parentId, or otherwise
     // unidentifiable leaves get no anchor (fail closed).
-    if (terminal.kind === "result" && !interrupted && !failure && this.native && turn.attempt) {
+    const beforeEntryCount = turn.attempt?.beforeEntryCount ?? turn.beforeEntryCount;
+    if (
+      terminal.kind === "result" &&
+      !interrupted &&
+      !failure &&
+      this.native &&
+      beforeEntryCount !== undefined
+    ) {
       const native = this.native;
-      const beforeEntryCount = turn.attempt.beforeEntryCount;
       try {
         const allEntries = entriesStrict(native, this.config.cwd);
         const appended = allEntries.slice(beforeEntryCount);

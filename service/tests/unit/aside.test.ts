@@ -12,6 +12,7 @@ import {
   computeAsideSummary,
   countAsideTurns,
   defaultAsideTargetId,
+  formatAsideQuotePrompt,
   isAcceptedAsideReply,
   isAsideGuestName,
   resolveAsidePersona,
@@ -21,6 +22,7 @@ import {
 import { Server } from "../../src/server/server";
 import { AsideHub } from "../../src/server/aside-hub";
 import { WorkspaceHub } from "../../src/server/workspace-hub";
+import { HistoryService } from "../../src/workspace/history-service";
 import { ProjectManager } from "../../src/project/manager";
 import { WorkspaceRegistry } from "../../src/server/workspace-registry";
 import { TranscriptWire } from "../../src/server/transcript-wire";
@@ -30,7 +32,7 @@ import { CodexSession } from "../../src/session/codex";
 import type { RpcMessage, Transport } from "../../src/session/codex-rpc";
 import type { HostSessionHandle } from "../../src/session/handle";
 import { LocalHost } from "../../src/session/host";
-import { PanelSocket } from "../../src/session/panel-socket";
+import { PanelSocket, type ToHost } from "../../src/session/panel-socket";
 import { PiSession } from "../../src/session/pi";
 import piExtension from "../../src/session/pi-extension";
 import { PiRpcClient } from "../../src/session/pi-rpc";
@@ -42,12 +44,21 @@ import type {
   SessionConfig,
 } from "../../src/session/types";
 import {
+  ASIDE_FORK_FRAMING,
+  ASIDE_FRESH_FRAMING,
   buildAsidePrompt,
   computeSeenMessageIds,
   formatAsideTranscriptForHandoff,
 } from "../../src/workspace/aside-context";
 import { HistoryResidency } from "../../src/workspace/history-residency";
-import { closeHistory, loadAll, saveIndex, saveWorkspace } from "../../src/workspace/state";
+import {
+  closeHistory,
+  historyFile,
+  historyIndexFile,
+  loadAll,
+  saveIndex,
+  saveWorkspace,
+} from "../../src/workspace/state";
 import type { AgentInfo, Message } from "../../src/workspace/types";
 import { Workspace, type WorkspaceCallbacks } from "../../src/workspace/workspace";
 import { FakeHost, FakeSession } from "./fakes";
@@ -712,9 +723,10 @@ describe("read-only session enforcement", () => {
     await session.dispose();
   });
 
-  it("launches Pi read-only sessions with --tools allowlist, YAAT_READ_ONLY=1, and zero panel tools", async () => {
+  it("launches Pi read-only sessions with --tools allowlist, YAAT_READ_ONLY=1, and filtered read-only panel tools", async () => {
     const dir = testDirectory("yaat-aside-pi-");
     let capturedOptions: { args: string[]; env: NodeJS.ProcessEnv } | undefined;
+    let capturedToolset: { tools: Array<{ name: string }>; instructions: string } | undefined;
 
     let expectedSessionId = "pi-ro-1";
     class MockPiRpc extends EventEmitter {
@@ -765,14 +777,14 @@ describe("read-only session enforcement", () => {
           const client = PanelSocket.connect(port, key, token);
           client.read((frame) => {
             if ((frame as { kind?: string }).kind === "toolset") {
-              expect((frame as { tools: unknown[] }).tools).toEqual([]);
-              expect((frame as { instructions: string }).instructions).toBe(
-                READ_ONLY_ADVISOR_INSTRUCTIONS,
-              );
+              capturedToolset = frame as unknown as {
+                tools: Array<{ name: string }>;
+                instructions: string;
+              };
               client.send({
                 kind: "ready",
                 report: {
-                  ownerToolNames: [],
+                  ownerToolNames: capturedToolset.tools.map((t) => t.name),
                   quotaProviders: [],
                   requiredExtensionsRegistered: false,
                   subagentsSessionId: null,
@@ -787,11 +799,33 @@ describe("read-only session enforcement", () => {
     );
 
     session.setPanelTools({
-      instructions: "Should not leak",
-      tools: [panelTool("finish_task")],
+      instructions: `${READ_ONLY_ADVISOR_INSTRUCTIONS}\n\nProject notes available.`,
+      tools: [
+        {
+          tier: "core",
+          access: "read",
+          name: "read_note",
+          description: "read_note",
+          shape: {},
+          handler: () => Promise.resolve("ok"),
+        },
+        {
+          tier: "core",
+          access: "read",
+          name: "ask_questions",
+          description: "ask_questions",
+          shape: {},
+          handler: () => Promise.resolve("ok"),
+        },
+        panelTool("finish_task"),
+      ],
     });
 
     await session.ensureStarted();
+    expect(capturedToolset).toBeDefined();
+    expect(capturedToolset!.tools.map((t) => t.name)).toEqual(["read_note"]);
+    expect(capturedToolset!.instructions).toContain(READ_ONLY_ADVISOR_INSTRUCTIONS);
+    expect(capturedToolset!.instructions.split(READ_ONLY_ADVISOR_INSTRUCTIONS)).toHaveLength(2);
     expect(capturedOptions).toBeDefined();
     expect(capturedOptions!.args.filter((a) => a === "--tools")).toHaveLength(1);
     expect(capturedOptions!.args).not.toContain("--no-tools");
@@ -818,6 +852,7 @@ describe("read-only session enforcement", () => {
     for (const [name, value] of Object.entries({
       YAAT_READ_ONLY: "1",
       PI_SUBAGENT_CHILD: undefined,
+      YAAT_PI_SUBAGENTS_ROOT: undefined,
       YAAT_PANEL_PORT: String((server.address() as AddressInfo).port),
       YAAT_PANEL_KEY: "ro-key",
       YAAT_PANEL_TOKEN: "ro-token",
@@ -895,6 +930,526 @@ describe("read-only session enforcement", () => {
       ),
     );
     expect(readResults.every((r) => !(r as { block?: boolean } | undefined)?.block)).toBe(true);
+
+    for (const fn of hooks.get("session_shutdown") ?? []) fn({}, ctx);
+  });
+
+  it("exposes read-only panel tools in Codex read-only threads without duplicating instructions", async () => {
+    const dir = testDirectory("yaat-aside-codex-ro-tools-");
+    const transport = new MockCodexTransport();
+    CodexSession.hooks = { transport: () => transport };
+
+    const session = new CodexSession({
+      cwd: dir,
+      backend: "codex",
+      model: "openai-codex/gpt-5.4",
+      readOnly: true,
+    });
+    const readTool = (name: string, tier: "core" | "deferred" = "core") => ({
+      tier,
+      access: "read" as const,
+      name,
+      description: name,
+      shape: {},
+      handler: () => Promise.resolve("ok"),
+    });
+    session.setPanelTools({
+      instructions: `${READ_ONLY_ADVISOR_INSTRUCTIONS}\n\nExtra project read note.`,
+      tools: [
+        readTool("read_note"),
+        readTool("read_session", "deferred"),
+        readTool("ask_questions"),
+        panelTool("write_note"),
+      ],
+    });
+
+    await session.send("Check project notes");
+
+    const startCall = transport.sent.find(
+      (r): r is { id: number | string; method: string; params?: unknown } =>
+        "method" in r && r.method === "thread/start",
+    );
+    expect(startCall).toBeDefined();
+    const params = startCall!.params as Record<string, unknown>;
+    expect(params.sandbox).toBe("read-only");
+    const devInstructions = String(params.developerInstructions);
+    expect(devInstructions.split(READ_ONLY_ADVISOR_INSTRUCTIONS)).toHaveLength(2);
+    expect(devInstructions).not.toContain("panel.ask_questions");
+
+    const dynamicTools = params.dynamicTools as Array<{
+      name: string;
+      tools: Array<{ name: string; deferLoading?: boolean }>;
+    }>;
+    expect(dynamicTools).toHaveLength(1);
+    expect(dynamicTools[0].tools.map((t) => t.name)).toEqual(["read_note", "read_session"]);
+    expect(dynamicTools[0].tools[0].deferLoading).toBeUndefined();
+    expect(dynamicTools[0].tools[1].deferLoading).toBe(true);
+    expect(session.getState().panelToolsDeclared).toBe(true);
+
+    await session.dispose();
+  });
+
+  it("does not advertise project tools when resuming a pre-upgrade Codex aside thread without declared dynamicTools", async () => {
+    const dir = testDirectory("yaat-aside-codex-resume-");
+    const preTransport = new MockCodexTransport();
+    CodexSession.hooks = { transport: () => preTransport };
+    onTestFinished(() => {
+      CodexSession.hooks = null;
+    });
+
+    const projectInstructions =
+      'You may read project "Alpha" notes (read_note under /notes), issues (list_issues, read_issue).';
+    const tools = {
+      instructions: `${READ_ONLY_ADVISOR_INSTRUCTIONS}\n\n${projectInstructions}`,
+      tools: [
+        {
+          name: "read_note",
+          description: "Read a note",
+          access: "read" as const,
+          tier: "core" as const,
+          shape: {},
+          handler: () => Promise.resolve("note-body"),
+        },
+      ],
+    };
+
+    // 1. Pre-upgrade persisted Codex aside (has sessionId, no panelToolsDeclared):
+    // thread/resume cannot add dynamicTools, so developerInstructions must not advertise read_note.
+    const preUpgrade = CodexSession.fromState({
+      sessionId: "thr_pre_upgrade",
+      config: { backend: "codex", cwd: dir, readOnly: true },
+      usage: {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read_tokens: 0,
+        cache_creation_tokens: 0,
+        turns: 0,
+        duration_ms: 0,
+      },
+    });
+    preUpgrade.setPanelTools(tools);
+    await preUpgrade.send("Check notes");
+    const resumePre = preTransport.sent.find(
+      (r): r is { id: number | string; method: string; params?: unknown } =>
+        "method" in r && r.method === "thread/resume",
+    );
+    expect(resumePre).toBeDefined();
+    const preDev = String((resumePre!.params as Record<string, unknown>).developerInstructions);
+    expect(preDev).toContain(READ_ONLY_ADVISOR_INSTRUCTIONS);
+    expect(preDev).not.toContain("read_note");
+    await preUpgrade.dispose();
+
+    // 2. Post-upgrade persisted Codex aside (panelToolsDeclared: true):
+    // thread/resume keeps advertising the already-declared project tools.
+    const postTransport = new MockCodexTransport();
+    CodexSession.hooks = { transport: () => postTransport };
+    const postUpgrade = CodexSession.fromState({
+      sessionId: "thr_post_upgrade",
+      panelToolsDeclared: true,
+      config: { backend: "codex", cwd: dir, readOnly: true },
+      usage: {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_read_tokens: 0,
+        cache_creation_tokens: 0,
+        turns: 0,
+        duration_ms: 0,
+      },
+    });
+    postUpgrade.setPanelTools(tools);
+    await postUpgrade.send("Check notes");
+    const resumePost = postTransport.sent.find(
+      (r): r is { id: number | string; method: string; params?: unknown } =>
+        "method" in r && r.method === "thread/resume",
+    );
+    expect(resumePost).toBeDefined();
+    const postDev = String((resumePost!.params as Record<string, unknown>).developerInstructions);
+    expect(postDev).toContain(READ_ONLY_ADVISOR_INSTRUCTIONS);
+    expect(postDev).toContain("read_note");
+    await postUpgrade.dispose();
+  });
+
+  it("scopes ProjectManager.toolsFor(aside) by project vs isolated vs standalone parent", () => {
+    const dir = tempDir("yaat-aside-toolsfor-");
+    const host = new FakeHost();
+    const hosts = workspaceRegistry(host);
+    const byId = new Map<string, Workspace>();
+    const manager = new ProjectManager(dir, {
+      workspaces: () => [...byId.values()].filter((w) => !w.aside),
+      workspace: (id: string) => byId.get(id),
+      asidesOf: (id: string) => [...byId.values()].filter((w) => w.aside?.parentWorkspaceId === id),
+      createWorkspace: (name: string, cwd: string, projectLink?: Workspace["projectLink"]) => {
+        const ws = new Workspace("ws-lead", name, "proj", host.id, cwd, hosts, workspaceCallbacks);
+        ws.projectLink = projectLink;
+        byId.set(ws.id, ws);
+        return ws;
+      },
+      removeWorkspace: (id: string) => byId.delete(id),
+      addAgent: () => {},
+      saveWorkspaceNow: () => {},
+      workspaceChanged: () => {},
+      broadcast: () => {},
+      modelCatalog: () => ({ models: ["gpt-5.4"], defaultModel: "gpt-5.4", options: [] }),
+      agentPresets: () => [{ name: "Lead", model: "gpt-5.4", avatar: "l", color: "#111" }],
+      agentScheduleEnabled: () => true,
+      scheduleAction: () => "ok",
+    } as never);
+
+    const project = manager.create("Alpha", null);
+    const localInstrPath = path.join(dir, "projects", project.id, "INSTRUCTIONS.md");
+    fs.writeFileSync(localInstrPath, "SECRET_LOCAL_INSTRUCTIONS");
+
+    const makeParentAndAside = (
+      idSuffix: string,
+      projectLink?: Workspace["projectLink"],
+    ): Workspace => {
+      const parent = new Workspace(
+        `ws-parent-${idSuffix}`,
+        "Parent",
+        "proj",
+        host.id,
+        dir,
+        hosts,
+        workspaceCallbacks,
+      );
+      parent.projectLink = projectLink;
+      byId.set(parent.id, parent);
+      const aside = new Workspace(
+        `ws-aside-${idSuffix}`,
+        "Aside",
+        "proj",
+        host.id,
+        dir,
+        hosts,
+        workspaceCallbacks,
+        undefined,
+        undefined,
+        asideState(parent.id),
+      );
+      byId.set(aside.id, aside);
+      return aside;
+    };
+
+    const projectAside = makeParentAndAside("proj", { projectId: project.id, role: "worker" });
+    const projSet = manager.toolsFor(projectAside);
+    const coreNames = projSet.tools.filter((t) => t.tier === "core").map((t) => t.name);
+    const deferredNames = projSet.tools.filter((t) => t.tier === "deferred").map((t) => t.name);
+    expect(new Set(coreNames)).toEqual(
+      new Set(["read_note", "list_issues", "read_issue", "read_board", "project_status"]),
+    );
+    expect(new Set(deferredNames)).toEqual(
+      new Set(["read_session", "search_history", "read_entry", "query_history"]),
+    );
+    expect(projSet.tools.every((t) => t.access === "read")).toBe(true);
+    expect(projSet.tools.some((t) => t.name === "ask_questions")).toBe(false);
+    expect(projSet.tools.some((t) => t.name === "schedule_message")).toBe(false);
+    expect(projSet.instructions).toContain(READ_ONLY_ADVISOR_INSTRUCTIONS);
+    expect(projSet.instructions).not.toContain("SECRET_LOCAL_INSTRUCTIONS");
+
+    const isolatedAside = makeParentAndAside("iso", {
+      projectId: project.id,
+      role: "worker",
+      isolated: true,
+    });
+    const isoSet = manager.toolsFor(isolatedAside);
+    expect(isoSet.tools).toEqual([]);
+    expect(isoSet.instructions).toContain(READ_ONLY_ADVISOR_INSTRUCTIONS);
+    expect(isoSet.instructions).not.toContain("SECRET_LOCAL_INSTRUCTIONS");
+
+    const standaloneAside = makeParentAndAside("standalone", undefined);
+    const standaloneSet = manager.toolsFor(standaloneAside);
+    expect(standaloneSet.tools).toEqual([]);
+    expect(standaloneSet.instructions).toContain(READ_ONLY_ADVISOR_INSTRUCTIONS);
+
+    // Project deletion revokes child aside tools and blocks stale tool calls.
+    const asideAgentInfo = projectAside.addAgent("Sigrika", "gpt-5.4", "s", "#111", {
+      backend: "pi",
+      readOnly: true,
+    });
+    const setPanelTools = vi.fn();
+    projectAside.agents.get(asideAgentInfo.id)!.session.setPanelTools = setPanelTools;
+    const staleReadSession = projSet.tools.find((t) => t.name === "read_session")!;
+    manager.delete(project.id);
+    expect(setPanelTools).toHaveBeenCalledWith(expect.objectContaining({ tools: [] }));
+    expect(() => staleReadSession.handler({ session_id: "ws-lead" })).toThrow(
+      "Project read access is no longer available for this aside",
+    );
+  });
+
+  it("restricts project aside history tools to the aside's own project sessions", async () => {
+    const dir = tempDir("yaat-aside-history-scope-");
+    const host = new FakeHost();
+    const hosts = workspaceRegistry(host);
+    const byId = new Map<string, Workspace>();
+    const history = new HistoryService(historyIndexFile(dir), historyFile(dir));
+    onTestFinished(async () => {
+      await history.close();
+      closeHistory(dir);
+    });
+    let leadSeq = 0;
+    const manager = new ProjectManager(dir, {
+      workspaces: () => [...byId.values()].filter((w) => !w.aside),
+      workspace: (id: string) => byId.get(id),
+      asidesOf: (id: string) => [...byId.values()].filter((w) => w.aside?.parentWorkspaceId === id),
+      createWorkspace: (name: string, cwd: string, projectLink?: Workspace["projectLink"]) => {
+        const ws = new Workspace(
+          `ws-lead-${++leadSeq}`,
+          name,
+          "proj",
+          host.id,
+          cwd,
+          hosts,
+          workspaceCallbacks,
+        );
+        ws.projectLink = projectLink;
+        byId.set(ws.id, ws);
+        return ws;
+      },
+      removeWorkspace: (id: string) => byId.delete(id),
+      addAgent: () => {},
+      loadWorkspace: () => true,
+      history,
+      saveWorkspaceNow: () => {},
+      workspaceChanged: () => {},
+      broadcast: () => {},
+      modelCatalog: () => ({ models: ["gpt-5.4"], defaultModel: "gpt-5.4", options: [] }),
+      agentPresets: () => [{ name: "Lead", model: "gpt-5.4", avatar: "l", color: "#111" }],
+      agentScheduleEnabled: () => true,
+      scheduleAction: () => "ok",
+    } as never);
+
+    const projectA = manager.create("Alpha", null);
+    const projectB = manager.create("Beta", null);
+    const wsA = [...byId.values()].find((w) => w.projectLink?.projectId === projectA.id)!;
+    const wsB = [...byId.values()].find((w) => w.projectLink?.projectId === projectB.id)!;
+    const wsStandalone = new Workspace(
+      "ws-standalone",
+      "Standalone",
+      "other",
+      host.id,
+      dir,
+      hosts,
+      workspaceCallbacks,
+    );
+    byId.set(wsStandalone.id, wsStandalone);
+
+    wsA.messages.push(testMsg("m-a", "MARKER_INSIDE_ALPHA", 10, { kind: "user" }));
+    wsB.messages.push(testMsg("m-b", "MARKER_OUTSIDE_BETA", 20, { kind: "user" }));
+    wsStandalone.messages.push(testMsg("m-s", "MARKER_STANDALONE", 30, { kind: "user" }));
+    saveWorkspace(dir, wsA.getState());
+    saveWorkspace(dir, wsB.getState());
+    saveWorkspace(dir, wsStandalone.getState());
+    closeHistory(dir);
+
+    const asideA = new Workspace(
+      "ws-aside-a",
+      "Aside A",
+      "proj",
+      host.id,
+      dir,
+      hosts,
+      workspaceCallbacks,
+    );
+    asideA.aside = {
+      parentWorkspaceId: wsA.id,
+      anchorMessageId: "m-a",
+      anchor: { messageId: "m-a", author: "You", content: "hi" },
+      advisors: {},
+    };
+    byId.set(asideA.id, asideA);
+
+    const asideTools = manager.toolsFor(asideA).tools;
+    const tool = (name: string) => asideTools.find((t) => t.name === name)!;
+
+    // Cross-project parameter is not even exposed on aside history tool schemas.
+    expect("project" in tool("search_history").shape).toBe(false);
+    expect("project" in tool("query_history").shape).toBe(false);
+
+    // search_history only returns project A hits and rejects project="*" / outside session_id.
+    const hitA = await tool("search_history").handler({ query: "MARKER_INSIDE_ALPHA" });
+    expect(hitA).toContain("MARKER_INSIDE_ALPHA");
+    const hitB = await tool("search_history").handler({ query: "MARKER_OUTSIDE_BETA" });
+    expect(hitB).not.toContain("MARKER_OUTSIDE_BETA");
+    await expect(
+      tool("search_history").handler({ query: "MARKER_OUTSIDE_BETA", project: "*" }),
+    ).rejects.toThrow(/restricted to the current project/i);
+    await expect(tool("search_history").handler({ session_id: wsB.id })).rejects.toThrow(
+      /outside project/i,
+    );
+    await expect(tool("search_history").handler({ session_id: wsStandalone.id })).rejects.toThrow(
+      /outside project/i,
+    );
+
+    // query_history only sees project A sessions and rejects project="*".
+    const qA = await tool("query_history").handler({ sql: "SELECT session, text FROM entries" });
+    expect(qA).toContain("MARKER_INSIDE_ALPHA");
+    expect(qA).not.toContain("MARKER_OUTSIDE_BETA");
+    expect(qA).not.toContain("MARKER_STANDALONE");
+    await expect(
+      tool("query_history").handler({ sql: "SELECT id FROM sessions", project: "*" }),
+    ).rejects.toThrow(/restricted to the current project/i);
+
+    // read_session permits project A, rejects project B and standalone.
+    expect(await tool("read_session").handler({ session_id: wsA.id })).toContain(
+      "MARKER_INSIDE_ALPHA",
+    );
+    await expect(tool("read_session").handler({ session_id: wsB.id })).rejects.toThrow(
+      /outside project/i,
+    );
+    await expect(tool("read_session").handler({ session_id: wsStandalone.id })).rejects.toThrow(
+      /outside project/i,
+    );
+
+    // read_entry permits project A's entry and rejects entries from project B / standalone.
+    const bEntries = await history.entries(wsB.id, ["m-b"]);
+    const sEntries = await history.entries(wsStandalone.id, ["m-s"]);
+    const aEntries = await history.entries(wsA.id, ["m-a"]);
+    expect(await tool("read_entry").handler({ entry: aEntries[0].entry })).toContain(
+      "MARKER_INSIDE_ALPHA",
+    );
+    await expect(tool("read_entry").handler({ entry: bEntries[0].entry })).rejects.toThrow(
+      /outside project/i,
+    );
+    await expect(tool("read_entry").handler({ entry: sEntries[0].entry })).rejects.toThrow(
+      /outside project/i,
+    );
+  });
+
+  it("allows read-only panel tools and tool_search in pi-extension when YAAT_READ_ONLY=1 while blocking write/bash tools", async () => {
+    const frames: ToHost[] = [];
+    let peer!: PanelSocket;
+    const server = createServer((socket) => {
+      peer = new PanelSocket(socket);
+      peer.read<ToHost>((op) => frames.push(op));
+    });
+    await once(server.listen(0, "127.0.0.1"), "listening");
+    onTestFinished(async () => {
+      peer?.close();
+      await once(server.close(), "close");
+    });
+
+    for (const [name, value] of Object.entries({
+      YAAT_READ_ONLY: "1",
+      PI_SUBAGENT_CHILD: undefined,
+      YAAT_PI_SUBAGENTS_ROOT: undefined,
+      YAAT_PANEL_PORT: String((server.address() as AddressInfo).port),
+      YAAT_PANEL_KEY: "ro-key",
+      YAAT_PANEL_TOKEN: "ro-token",
+    })) {
+      vi.stubEnv(name, value);
+    }
+
+    const hooks = new Map<string, Array<(e: unknown, ctx: unknown) => unknown>>();
+    let active = ["read", "bash", "edit", "write", "grep"];
+    const registered = new Map<string, { name: string }>();
+    const pi = {
+      registerCommand: () => {},
+      events: { on: () => () => {} },
+      on: (name: string, fn: (e: unknown, ctx: unknown) => unknown) => {
+        const list = hooks.get(name) ?? [];
+        list.push(fn);
+        hooks.set(name, list);
+      },
+      getAllTools: () => [...registered.values()],
+      getActiveTools: () => active,
+      setActiveTools: (names: string[]) => {
+        active = names;
+      },
+      registerTool: (t: { name: string }) => {
+        registered.set(t.name, t);
+      },
+    } as unknown as ExtensionAPI;
+
+    await createToolSearchExtension()(pi);
+    piExtension(pi);
+
+    const ctx = {
+      sessionManager: { getSessionId: () => "s-ro-panel", getHeader: () => ({}) },
+      modelRegistry: {},
+      model: {
+        api: "openai-responses",
+        compat: { supportsMidConvoSystemMessages: true, supportsToolSearch: true },
+      },
+    };
+    for (const fn of hooks.get("session_start") ?? []) fn({}, ctx);
+    await vi.waitFor(() =>
+      expect(frames[0]).toEqual({ kind: "auth", key: "ro-key", token: "ro-token" }),
+    );
+
+    peer.send({
+      kind: "toolset",
+      version: 1,
+      instructions: `${READ_ONLY_ADVISOR_INSTRUCTIONS}\n\nProject notes available.`,
+      tools: [
+        { name: "read_note", description: "read note", schema: {}, tier: "core", access: "read" },
+        {
+          name: "read_session",
+          description: "read session",
+          schema: {},
+          tier: "deferred",
+          access: "read",
+        },
+        {
+          name: "write_note",
+          description: "write note",
+          schema: {},
+          tier: "core",
+          access: "write",
+        },
+        {
+          name: "ask_questions",
+          description: "ask",
+          schema: {},
+          tier: "core",
+          access: "read",
+        },
+      ],
+    });
+
+    await vi.waitFor(() => expect(frames.some((f) => f.kind === "ready")).toBe(true));
+    const ready = frames.find((f) => f.kind === "ready") as {
+      report: { ownerToolNames: string[] };
+    };
+    expect(ready.report.ownerToolNames).toEqual(["read_note", "read_session"]);
+    expect(registered.has("write_note")).toBe(false);
+    expect(registered.has("ask_questions")).toBe(false);
+
+    const options = {
+      selectedTools: ["read", "bash", "edit", "grep", "write_note", "ask_questions"],
+      sections: {} as Record<string, string>,
+    };
+    for (const fn of hooks.get("before_agent_start") ?? []) {
+      await fn(
+        {
+          type: "before_agent_start",
+          messageType: "user",
+          prompt: "check notes",
+          systemPromptOptions: options,
+        },
+        ctx,
+      );
+    }
+    expect(options.selectedTools).toEqual(["read", "grep", "read_note", "tool_search"]);
+    expect(options.sections.agent_team_panel).toContain(READ_ONLY_ADVISOR_INSTRUCTIONS);
+
+    const toolCallHandlers = hooks.get("tool_call") ?? [];
+    const isBlocked = (toolName: string) =>
+      toolCallHandlers.some(
+        (fn) =>
+          (
+            fn({ type: "tool_call", toolCallId: `tc-${toolName}`, toolName, input: {} }, ctx) as
+              { block?: boolean } | undefined
+          )?.block === true,
+      );
+
+    expect(isBlocked("read")).toBe(false);
+    expect(isBlocked("read_note")).toBe(false);
+    expect(isBlocked("read_session")).toBe(false);
+    expect(isBlocked("tool_search")).toBe(false);
+    expect(isBlocked("bash")).toBe(true);
+    expect(isBlocked("write_note")).toBe(true);
+    expect(isBlocked("ask_questions")).toBe(true);
+    expect(isBlocked("finish_task")).toBe(true);
 
     for (const fn of hooks.get("session_shutdown") ?? []) fn({}, ctx);
   });
@@ -1259,9 +1814,13 @@ describe("Workspace handoff and bundle quote", () => {
       ],
     });
 
-    expect(sentPrompt).toContain('[Aside review of "Cache tokens in localStorage"]');
-    expect(sentPrompt).toContain("— Perseus:\nUse HttpOnly cookies.");
-    expect(sentPrompt).toContain("— Shorekeeper:\nAlso add CSRF token.");
+    expect(sentPrompt).toContain('[Read-only aside on message "Cache tokens in localStorage"]');
+    expect(sentPrompt).toContain(
+      "— Perseus (fresh read-only advisor; saw only the anchored message and this aside):\nUse HttpOnly cookies.",
+    );
+    expect(sentPrompt).toContain(
+      "— Shorekeeper (fresh read-only advisor; saw only the anchored message and this aside):\nAlso add CSRF token.",
+    );
     expect(sentPrompt).toContain("Apply both suggestions");
 
     const userRow = ws.messages.find((m) => m.kind === "user");
@@ -1270,7 +1829,7 @@ describe("Workspace handoff and bundle quote", () => {
     expect(userRow?.forwardRef?.fromAgent).toBe("Aside");
     expect(userRow?.forwardRef?.sources).toHaveLength(2);
     expect(userRow?.forwardRef?.preview).toBe(
-      "Perseus: Use HttpOnly cookies. · Shorekeeper: Also add CSRF token.",
+      "Perseus: Use HttpOnly cookies. | Shorekeeper: Also add CSRF token.",
     );
 
     // Single-source aside bundle quote omits redundant "<Name>: " from preview
@@ -1481,31 +2040,6 @@ describe("Server aside lifecycle & protocol isolation", () => {
     });
   }
 
-  async function waitAsideAgents(
-    client: Awaited<ReturnType<typeof connectClient>>,
-    match: (a: { name: string; model: string }) => boolean,
-    label: string,
-  ) {
-    return vi.waitFor(
-      () => {
-        const hit = client
-          .all("workspace_updated")
-          .map(
-            (f) =>
-              f as unknown as {
-                workspace: {
-                  agents: Array<{ id: string; name: string; model: string; avatar: string }>;
-                };
-              },
-          )
-          .find((f) => f.workspace?.agents?.some(match));
-        if (!hit) throw new Error(`Waiting for workspace_updated with ${label}`);
-        return hit.workspace.agents;
-      },
-      { timeout: 4000 },
-    );
-  }
-
   it("supports parallel fanout, mid-aside invite, carry-forward, atomic open_workspace, ws-router guards, promote, and cascade archive/delete", async () => {
     const { base, root, web } = bootServerDirs("yaat-aside-srv-");
     const wsId = "ws-main";
@@ -1571,7 +2105,18 @@ describe("Server aside lifecycle & protocol isolation", () => {
       expect(client.all("error").length).toBeGreaterThan(errBefore);
     });
 
-    // 4. Mid-aside @Shorekeeper mention adds Shorekeeper with a "joined" divider & prior turns.
+    // 4. Mid-aside invite adds Shorekeeper with a "joined" divider & prior turns.
+    const resInvite = await sendRpc(client, {
+      type: "aside_invite",
+      asideId,
+      advisor: {
+        name: "Shorekeeper",
+        model: "antigravity-acp/gemini-3-pro",
+        avatar: "avatars/Shorekeeper.jpg",
+        color: "#7DD3FC",
+      },
+    });
+    expect(resInvite.ok).toBe(true);
     const resJoin = await rpcAside(client, wsId, anchorMsgId, "@Shorekeeper please weigh in");
     expect(resJoin.ok).toBe(true);
     const shorekeeperPrompt = sent.at(-1)!.text;
@@ -1847,8 +2392,15 @@ describe("Server aside lifecycle & protocol isolation", () => {
     await vi.waitFor(() => {
       expect(sent.length).toBeGreaterThan(0);
     });
-    expect(sent[0].text).toContain(`— Perseus:\n${fullEarlyReply}`);
-    expect(sent[0].text).toContain("— Laffey:\nLaffey reply 105");
+    expect(sent[0].text).toContain(
+      '[Read-only aside on Allen\'s message "Store tokens in localStorage"]',
+    );
+    expect(sent[0].text).toContain(
+      `— Perseus (fresh read-only advisor; saw only the anchored message and this aside):\n  Asked: "Initial review"\n${fullEarlyReply}`,
+    );
+    expect(sent[0].text).toContain(
+      '— Laffey (fresh read-only advisor; saw only the anchored message and this aside):\n  Asked: "Follow-up 105"\nLaffey reply 105',
+    );
   });
 
   it("preserves archived aside turnCount, latestPreview, and lastReplyByAdvisor across server restart", async () => {
@@ -2053,7 +2605,7 @@ describe("Server aside lifecycle & protocol isolation", () => {
     expect(perseus2Prompt).not.toContain("GPT-5.4 says use SameSite=Lax.");
   });
 
-  it("resolves @carbon and @gemini-4-carbon mentions to available models with unused preset personas", async () => {
+  it("allocates disjoint guest personas for picked models, carries forward across asides, and routes participant aliases and multi-word names", async () => {
     const { base, root, web } = bootServerDirs("yaat-aside-mention-model-");
     const presetToml = (
       name: string,
@@ -2094,8 +2646,12 @@ describe("Server aside lifecycle & protocol isolation", () => {
 
     const { client } = await startServer(base, web);
 
-    // 1. @carbon resolves to antigravity-acp/gemini-4-carbon with a disjoint guest persona (never stealing bound presets).
-    const res1 = await rpcAside(client, wsId, "m-1", "@carbon please inspect this");
+    // 1. Picked unmapped model gets a disjoint guest persona (never stealing bound presets).
+    const res1 = await rpcAside(client, wsId, "m-1", "please inspect this", {
+      advisors: [
+        { name: "Carbon", model: "antigravity-acp/gemini-4-carbon", avatar: "c", color: "#111" },
+      ],
+    });
     expect(res1.ok).toBe(true);
     const created1 = await nextCreatedAside(client);
     expect(created1.aside.agents).toHaveLength(1);
@@ -2108,46 +2664,45 @@ describe("Server aside lifecycle & protocol isolation", () => {
     finishTurn(sessionsByAgentId.get(carbonAdvisor.id)!, "Carbon inspection result.");
     await waitDone(client, created1.aside.id, 2);
 
-    // 2. @gemini-4-hydrogen in the same aside picks a DIFFERENT unused preset persona.
-    const resJoin = await rpcAside(client, wsId, "m-1", "@gemini-4-hydrogen compare with @pro");
-    expect(resJoin.ok).toBe(true);
-    const updated1Agents = await waitAsideAgents(
-      client,
-      (a) => a.model === "antigravity-acp/gemini-4-hydrogen",
-      "hydrogen advisor",
-    );
-    const hydrogenAdvisor = agentByModel(updated1Agents, "antigravity-acp/gemini-4-hydrogen");
-    const proAdvisor = updated1Agents.find((a) => a.model === "antigravity-acp/gemini-3-pro")!;
-    expect(hydrogenAdvisor).toBeDefined();
-    expect(hydrogenAdvisor.name).not.toBe(carbonAdvisor.name);
-    expect(hydrogenAdvisor.avatar).toMatch(/^avatars\//);
-    // @pro matched the preset explicitly bound to antigravity-acp/gemini-3-pro.
-    expect(proAdvisor).toBeDefined();
-    expect(proAdvisor.name).toBe("ProReviewer");
+    // 2. Unjoined @gemini-4-hydrogen / @pro do NOT auto-add; they stay plain text and route to the seated advisor.
+    const sentBefore = sent.length;
+    const resUnjoined = await rpcAside(client, wsId, "m-1", "@gemini-4-hydrogen compare with @pro");
+    expect(resUnjoined.ok).toBe(true);
+    expect(sent.length).toBe(sentBefore + 1);
+    expect(sent.at(-1)!.agentId).toBe(carbonAdvisor.id);
+    finishTurn(sessionsByAgentId.get(carbonAdvisor.id)!, "Still just me.");
+    await waitDone(client, created1.aside.id, 4);
 
-    // 3. New aside mentioning @gemini-4-carbon reuses the prior persona for that modelId and carries forward!
-    const res2 = await rpcAside(client, wsId, "m-2", "@gemini-4-carbon check anchor 2");
+    // 3. New aside picking gemini-4-carbon and gemini-4-hydrogen reuses prior guest persona + carries forward,
+    // and multi-word participant @Code Reviewer routes strictly to Code Reviewer without truncating at the space.
+    const res2 = await rpcAside(client, wsId, "m-2", "@Code Reviewer please double check this", {
+      advisors: [
+        { name: "Carbon", model: "antigravity-acp/gemini-4-carbon", avatar: "c", color: "#111" },
+        {
+          name: "Code Reviewer",
+          model: "antigravity-acp/gemini-4-hydrogen",
+          avatar: "avatars/Laffey.jpg",
+          color: "#D8A0D8",
+        },
+      ],
+    });
     expect(res2.ok).toBe(true);
     const created2 = await nextCreatedAside(client);
-    const carbonAdvisor2 = created2.aside.agents[0];
-    expect(carbonAdvisor2.model).toBe("antigravity-acp/gemini-4-carbon");
+    const carbonAdvisor2 = agentByModel(created2.aside.agents, "antigravity-acp/gemini-4-carbon");
+    const multiWordAdvisor = created2.aside.agents.find((a) => a.name === "Code Reviewer")!;
     expect(carbonAdvisor2.name).toBe(carbonAdvisor.name);
+    expect(multiWordAdvisor).toBeDefined();
+    expect(multiWordAdvisor.model).toBe("antigravity-acp/gemini-4-hydrogen");
+    // Only @Code Reviewer received the turn; @carbon alias routes to carbonAdvisor2 on follow-up with carry-forward.
+    expect(sent.some((p) => p.agentId === multiWordAdvisor.id)).toBe(true);
+    expect(sent.some((p) => p.agentId === carbonAdvisor2.id)).toBe(false);
+
+    const resCarbonAlias = await rpcAside(client, wsId, "m-2", "@carbon check anchor 2");
+    expect(resCarbonAlias.ok).toBe(true);
     const prompt2 = sent.find((p) => p.agentId === carbonAdvisor2.id)!.text;
     expect(prompt2).toContain(
-      "[Prior aside conclusion (your own previous reply)]:\nCarbon inspection result.",
+      "[Prior aside conclusion (your own previous reply)]:\nStill just me.",
     );
-
-    // 4. Multi-word preset name (@Code Reviewer) resolves cleanly without truncating at the space.
-    const resMulti = await rpcAside(client, wsId, "m-2", "@Code Reviewer please double check this");
-    expect(resMulti.ok).toBe(true);
-    const updated2Agents = await waitAsideAgents(
-      client,
-      (a) => a.name === "Code Reviewer",
-      "Code Reviewer",
-    );
-    const multiWordAdvisor = updated2Agents.find((a) => a.name === "Code Reviewer");
-    expect(multiWordAdvisor).toBeDefined();
-    expect(multiWordAdvisor!.model).toBe("antigravity-acp/gemini-4-hydrogen");
   });
 
   it("enforces done-only acceptance, failed-Turn-1 anchor retention, guest pool cap, and joined-divider routing", () => {
@@ -2260,6 +2815,54 @@ describe("Server aside lifecycle & protocol isolation", () => {
       kind: "exhausted",
       limit: ASIDE_GUEST_LIMIT,
     });
+  });
+
+  it("re-applies read-only project tools to restored project asides on server startup", async () => {
+    const { base, root, web } = bootServerDirs("yaat-aside-restore-tools-");
+    const sessionsByAgentId = installFakeSessions();
+    const projectId = "proj-restore-aside";
+    const projectsDir = path.join(base, "projects", projectId);
+    fs.mkdirSync(path.join(projectsDir, "notes"), { recursive: true });
+    fs.writeFileSync(
+      path.join(projectsDir, "project.json"),
+      JSON.stringify({
+        id: projectId,
+        name: "RestoreProj",
+        root,
+        createdAt: 1000,
+        status: "active",
+      }),
+    );
+    saveWorkspace(base, {
+      id: "ws-parent",
+      name: "Parent",
+      project: "repo",
+      hostId: "local",
+      cwd: root,
+      createdAt: 1000,
+      agents: [savedAgent("a-main", "Allen", root)],
+      messages: [seedMsg("m-anchor", "Anchor reply", 1002)],
+      projectLink: { projectId, role: "worker" },
+    });
+    seedWorkspace(base, root, "ws-aside-restored", [], {
+      agents: [savedAgent("adv-restored", "Sigrika", root)],
+      aside: asideState("ws-parent"),
+    });
+    saveIndex(base, ["ws-parent", "ws-aside-restored"]);
+
+    await startServer(base, web);
+    await vi.waitFor(() => {
+      const asideSession = sessionsByAgentId.get("adv-restored");
+      const tools = asideSession?.panelTools?.tools.map((t) => t.name) ?? [];
+      expect(tools).toContain("read_note");
+      expect(tools).toContain("list_issues");
+      expect(tools).toContain("read_issue");
+    });
+    const tools = sessionsByAgentId.get("adv-restored")!.panelTools!.tools;
+    expect(tools.every((t) => t.access === "read")).toBe(true);
+    expect(tools.some((t) => t.name === "ask_questions" || t.name === "schedule_message")).toBe(
+      false,
+    );
   });
 });
 
@@ -2647,18 +3250,26 @@ describe("aside family lifecycle (Commit 4 regressions)", () => {
 });
 
 describe("aside routing, validation, and unified set_effort (Commit 5 regressions)", () => {
-  it("mixed @existing @new mentions reach both advisors (mentions beat explicit targets)", async () => {
+  it("mentions of multiple seated participants reach all of them (mentions beat explicit targets) and never auto-add unjoined names", async () => {
     const { hosts, sessions, aside, advisor, registry } = makeFamily(family5Options);
     const { hub } = makeAsideHub(registry, hosts);
+    const { agent: secondAdvisor } = await hub.inviteAdvisor(aside.id, {
+      name: "Laffey",
+      model: "claude-sonnet-4-6",
+      avatar: "avatars/Laffey.jpg",
+      color: "#D8A0D8",
+    });
     expect(sessions.get(advisor.id)).toBeDefined();
-    await sendAside(hub, "@Perseus @Laffey please both weigh in", { targetAgentIds: [advisor.id] });
-    const laffeyAdvisor = [...aside.agents.values()].find((e) => e.info.name === "Laffey")!;
-    expect(laffeyAdvisor).toBeDefined();
+    await sendAside(hub, `@Perseus @${secondAdvisor.name} @Shorekeeper please both weigh in`, {
+      targetAgentIds: [advisor.id],
+    });
+    expect(aside.agents.size).toBe(2);
+    expect([...aside.agents.values()].some((e) => e.info.name === "Shorekeeper")).toBe(false);
     expect(sessions.get(advisor.id)!.sent.some((text) => text.includes("both weigh in"))).toBe(
       true,
     );
     expect(
-      sessions.get(laffeyAdvisor.info.id)!.sent.some((text) => text.includes("both weigh in")),
+      sessions.get(secondAdvisor.id)!.sent.some((text) => text.includes("both weigh in")),
     ).toBe(true);
   });
 
@@ -2903,25 +3514,70 @@ describe("aside routing, validation, and unified set_effort (Commit 5 regression
     expect(streamingFrame.asides?.map((a) => a.workspaceId)).toContain(aside.id);
   });
 
-  it("draft aside with only a resolving @mention sends, and an unresolvable mention errors cleanly", async () => {
-    const { hub } = hubFamily();
-    const sent = await sendAside(hub, "@Laffey please review this", {
-      anchorMessageId: "m-anchor-2",
-      advisors: [],
+  it("routes draft guest @name to that guest only, and treats unmatched @tokens as plain text for default targets", async () => {
+    const { family, hub } = hubFamily({
+      models: () => piModels("model-a", "model-b"),
     });
-    expect(sent.created).toBe(true);
-    expect([...sent.aside.agents.values()].map((e) => e.info.name)).toContain("Laffey");
+    // Determine which guest name model-b resolves to (e.g. Sigrika) so draft @<GuestName> routes only to it.
+    const probe = await sendAside(hub, "probe", {
+      anchorMessageId: "m-anchor-2",
+      advisors: [advisorSpec("model-a"), advisorSpec("model-b")],
+    });
+    const modelBGuestName = [...probe.aside.agents.values()].find(
+      (e) => e.info.model === "model-b",
+    )!.info.name;
+    expect(isAsideGuestName(modelBGuestName)).toBe(true);
 
-    const family2 = makeFamily(family5Options);
-    const { hub: hub2 } = makeAsideHub(family2.registry, family2.hosts);
-    await expect(
-      sendAside(hub2, "@NobodyHere please review this", {
-        anchorMessageId: "m-anchor-2",
-        advisors: [],
-        parentWorkspaceId: family2.parent.id,
-      }),
-    ).rejects.toThrow("No advisor matches the @mention");
-    expect(family2.registry.findAsideByAnchor(family2.parent.id, "m-anchor-2")).toBeUndefined();
+    // Fresh anchor: draft with two picks mentioning @<GuestName> routes strictly to that guest.
+    family.parent.messages.push(
+      testMsg("m-anchor-3", "anchor three", 3, { agentId: family.parentAgent.id }),
+      testMsg("m-anchor-4", "anchor four", 4, { agentId: family.parentAgent.id }),
+    );
+    const targeted = await sendAside(hub, `@${modelBGuestName} review only this`, {
+      anchorMessageId: "m-anchor-3",
+      advisors: [advisorSpec("model-a"), advisorSpec("model-b")],
+    });
+    expect(targeted.aside.agents.size).toBe(2);
+    for (const entry of targeted.aside.agents.values()) {
+      const hit = family.sessions
+        .get(entry.info.id)!
+        .sent.some((text) => text.includes("review only this"));
+      expect(hit).toBe(entry.info.name === modelBGuestName);
+    }
+
+    // Draft with unmatched @types/node and @unjoined routes to ALL draft picks as plain text (no hard error).
+    const plainDraft = await sendAside(hub, "check @types/node and @unjoined", {
+      anchorMessageId: "m-anchor-4",
+      advisors: [advisorSpec("model-a"), advisorSpec("model-b")],
+    });
+    expect(plainDraft.aside.agents.size).toBe(2);
+    for (const entry of plainDraft.aside.agents.values()) {
+      expect(
+        family.sessions
+          .get(entry.info.id)!
+          .sent.some((text) => text.includes("check @types/node and @unjoined")),
+      ).toBe(true);
+    }
+
+    // Live aside with unmatched @unjoined does NOT add anyone and routes to defaultAsideTargetId.
+    const defaultTarget = [...targeted.aside.agents.values()].find(
+      (e) => e.info.name === modelBGuestName,
+    )!;
+    const otherTarget = [...targeted.aside.agents.values()].find(
+      (e) => e.info.name !== modelBGuestName,
+    )!;
+    const beforeOther = family.sessions.get(otherTarget.info.id)!.sent.length;
+    const defaultSession = family.sessions.get(defaultTarget.info.id)!;
+    defaultSession.isRunning = false;
+    defaultSession.emit("event", { kind: "done" });
+    await sendAside(hub, "ask @unjoined about @types/node", {
+      anchorMessageId: "m-anchor-3",
+    });
+    expect(targeted.aside.agents.size).toBe(2);
+    expect(
+      defaultSession.sent.some((text) => text.includes("ask @unjoined about @types/node")),
+    ).toBe(true);
+    expect(family.sessions.get(otherTarget.info.id)!.sent.length).toBe(beforeOther);
   });
 
   it("rebuilds a queued aside turn at dispatch when the prior turn fails", async () => {
@@ -3070,7 +3726,7 @@ describe("aside routing, validation, and unified set_effort (Commit 5 regression
     );
   });
 
-  it("keeps a prior guest name when both colliding models are mentioned together", async () => {
+  it("keeps a prior guest name when both colliding models are picked together", async () => {
     const { hub } = hubFamily({
       models: () => piModels("model-a", "model-b"),
     });
@@ -3080,9 +3736,9 @@ describe("aside routing, validation, and unified set_effort (Commit 5 regression
     const priorName = [...first.aside.agents.values()].find((e) => e.info.model === "model-a")!.info
       .name;
     expect(isAsideGuestName(priorName)).toBe(true);
-    const second = await sendAside(hub, "@model-b @model-a both please", {
+    const second = await sendAside(hub, "both please", {
       anchorMessageId: "m-anchor-2",
-      advisors: [],
+      advisors: [advisorSpec("model-b"), advisorSpec("model-a")],
     });
     const nameFor = (model: string) =>
       [...second.aside.agents.values()].find((e) => e.info.model === model)!.info.name;
@@ -3455,9 +4111,9 @@ describe("aside routing, validation, and unified set_effort (Commit 5 regression
     const { hub } = makeAsideHub(family.registry, family.hosts, {
       models: () => piModels("model-a", "model-b", "model-c"),
     });
-    const sent = await sendAside(hub, "@model-c @model-a @model-b please weigh in", {
+    const sent = await sendAside(hub, "please weigh in", {
       anchorMessageId: "m-anchor-3",
-      advisors: [],
+      advisors: [advisorSpec("model-c"), advisorSpec("model-a"), advisorSpec("model-b")],
     });
     expect(sent.aside.agents.size).toBe(3);
     const names = [...sent.aside.agents.values()].map((e) => e.info.name);
@@ -3544,77 +4200,592 @@ describe("aside routing, validation, and unified set_effort (Commit 5 regression
       expect.objectContaining({ type: "workspace_unarchived" }),
     );
   });
+});
 
-  it("applies [projects].effort on empty-parent preset fallback while letting explicit preset effort win", async () => {
-    const hosts = workspaceRegistry();
-    const registry = new WorkspaceRegistry();
-    const parent = Workspace.fromState(
+describe("Q6 unified aside quote hydration, recipient-aware formatting, and inbound framing", () => {
+  it("formatAsideQuotePrompt renders all 4 recipient/source roles, unloaded excerpt, anchorStale, and Asked dedup", () => {
+    const baseSources = [
       {
-        id: "ws-empty-parent",
-        name: "Empty parent",
-        project: "demo",
-        hostId: "local",
-        cwd: "/tmp/demo",
-        agents: [],
-        createdAt: 1,
-        messages: [
-          {
-            id: "m-anchor",
-            kind: "agent",
-            agentId: "retired",
-            content: "Historic output",
-            timestamp: 10,
-            status: "done",
-          },
-          {
-            id: "m-anchor-2",
-            kind: "agent",
-            agentId: "retired",
-            content: "Second historic output",
-            timestamp: 20,
-            status: "done",
-          },
-        ],
+        workspaceId: "ws-aside-1",
+        messageId: "r-fork",
+        agentId: "adv-fork",
+        agentName: "Perseus",
+        content: "Fork branch finding.",
+        contextMode: "fork" as const,
+        forkedFromAgentId: "agent-perseus",
+        asked: "Check lock contention",
       },
-      hosts,
-      workspaceCallbacks,
-    );
-    registry.add(parent);
-    const presets = [
-      { name: "Defaulted", avatar: "D", color: "#111" },
-      { name: "ExplicitEffort", avatar: "E", color: "#222", effort: "low" },
+      {
+        workspaceId: "ws-aside-1",
+        messageId: "r-fresh-same",
+        agentId: "adv-fresh-same",
+        agentName: "Perseus",
+        agentModel: "gpt-5.5",
+        content: "Fresh same-name finding.",
+        contextMode: "fresh" as const,
+        asked: "Check lock contention",
+      },
+      {
+        workspaceId: "ws-aside-1",
+        messageId: "r-fresh-other",
+        agentId: "adv-sigrika",
+        agentName: "Sigrika",
+        content: "Fresh other finding.",
+        contextMode: "fresh" as const,
+        asked: "What about memory leaks?",
+      },
+      {
+        workspaceId: "ws-aside-gone",
+        messageId: "r-gone",
+        agentId: "",
+        agentName: "aside advisor",
+        content: "Cached excerpt.",
+        unloaded: true,
+      },
     ];
-    const { hub } = makeAsideHub(registry, hosts, {
-      config: () => ({
-        presets,
-        projects: { model: "gpt-5.5", effort: "high" },
-      }),
-      models: () => [
+
+    const toPerseus = formatAsideQuotePrompt({
+      anchorPreview: "Store tokens in localStorage",
+      anchorAuthor: "Perseus",
+      anchorStale: true,
+      sources: baseSources,
+      recipient: { id: "agent-perseus", name: "Perseus", model: "gpt-5.5" },
+      userText: "Reconcile these.",
+    });
+    expect(toPerseus).toBe(
+      [
+        '[Read-only aside on Perseus\'s message "Store tokens in localStorage"]',
+        "(The main thread has continued since that message; reconcile with current context and repo state.)",
+        "— Perseus (a read-only branch of YOU, forked at that message; separate session):",
+        '  Asked: "Check lock contention"',
+        "Fork branch finding.",
+        "— Perseus (separate fresh read-only advisor using your name/model; no memory of this thread):",
+        "Fresh same-name finding.",
+        "— Sigrika (fresh read-only advisor; saw only the anchored message and this aside):",
+        '  Asked: "What about memory leaks?"',
+        "Fresh other finding.",
+        "— aside advisor (read-only aside; excerpt):",
+        "Cached excerpt.",
+        "",
+        "Reconcile these.",
+      ].join("\n"),
+    );
+
+    const toAyanami = formatAsideQuotePrompt({
+      anchorPreview: "Store tokens in localStorage",
+      anchorAuthor: "Perseus",
+      anchorStale: false,
+      sources: baseSources.slice(0, 3),
+      recipient: { id: "agent-ayanami", name: "Ayanami" },
+      userText: "Apply findings.",
+    });
+    expect(toAyanami).not.toContain("main thread has continued");
+    expect(toAyanami).toContain("— Perseus (read-only branch of Perseus forked at that message):");
+    expect(toAyanami).toContain(
+      "— Perseus (fresh read-only advisor; saw only the anchored message and this aside):",
+    );
+    expect(toAyanami).not.toContain("branch of YOU");
+    expect(toAyanami).not.toContain("using your name");
+
+    // Same name but different model must not claim the models match.
+    const toPerseusDifferentModel = formatAsideQuotePrompt({
+      anchorPreview: "Store tokens in localStorage",
+      anchorAuthor: "Perseus",
+      anchorStale: false,
+      sources: [baseSources[1]],
+      recipient: { id: "agent-perseus", name: "Perseus", model: "gpt-6.0" },
+      userText: "Check this.",
+    });
+    expect(toPerseusDifferentModel).toContain(
+      "— Perseus (separate fresh read-only advisor using your name; no memory of this thread):",
+    );
+    expect(toPerseusDifferentModel).not.toContain("name/model");
+
+    // Advisory-only ACP fork quoted to its origin agent must not assert that no edits occurred.
+    const acpForkPrompt = formatAsideQuotePrompt({
+      anchorPreview: "Store tokens in localStorage",
+      anchorAuthor: "Perseus",
+      anchorStale: false,
+      sources: [
         {
-          id: "gpt-5.5",
-          label: "gpt 5.5",
-          backend: "codex" as const,
-          effortLevels: ["low", "high"],
+          ...baseSources[0],
+          agentModel: "antigravity-acp/gemini-3-pro",
+        },
+      ],
+      recipient: { id: "agent-perseus", name: "Perseus", model: "antigravity-acp/gemini-3-pro" },
+      userText: "Check this.",
+    });
+    expect(acpForkPrompt).not.toContain("made no edits");
+  });
+
+  it("hydrateAsideQuote authoritatively hydrates fork/fresh metadata, Asked extraction, display order, anchorStale, and recipient-relative queued envelopes", async () => {
+    const family = makeFamily({
+      autoSend: true,
+      model: "gpt-5.5",
+      anchors: ["m-anchor"],
+    });
+    const { parent, aside, parentAgent, advisor: forkedAdvisor, registry, sessions } = family;
+    // Rename parentAgent to Perseus and add a second main agent Ayanami.
+    parentAgent.name = "Perseus";
+    const ayanami = parent.addAgent(
+      "Ayanami",
+      "gpt-5.5",
+      "avatars/Ayanami.jpg",
+      "#88f",
+      { backend: "codex" } as never,
+      undefined,
+      { announce: false },
+    );
+    const sigrika = aside.addAgent(
+      "Sigrika",
+      "gpt-5.5",
+      "avatars/Sigrika.jpg",
+      "#fb7",
+      { backend: "codex", readOnly: true } as never,
+      undefined,
+      { announce: false },
+    );
+    aside.aside!.anchor.author = "Perseus";
+    aside.aside!.anchor.content = "Cache tokens in localStorage";
+    aside.aside!.advisors[forkedAdvisor.id] = {
+      agentId: forkedAdvisor.id,
+      presetName: "Perseus",
+      readOnlyEnforcement: "hard",
+      contextMode: "fork",
+      forkedFrom: { workspaceId: parent.id, agentId: parentAgent.id, messageId: "m-anchor" },
+    };
+    aside.aside!.advisors[sigrika.id] = {
+      agentId: sigrika.id,
+      presetName: "Sigrika",
+      readOnlyEnforcement: "hard",
+      contextMode: "fresh",
+    };
+
+    const longQuestion = `@Perseus, @Sigrika: ${"a".repeat(240)}`;
+    // Parallel fanout: index 0 is Perseus (finishes later, ts=200), index 1 is Sigrika (finishes earlier, ts=150).
+    aside.messages.push(
+      testMsg("u-f0", longQuestion, 100, {
+        kind: "user",
+        queuedFor: forkedAdvisor.id,
+        aside: { fanout: "f1", index: 0, included: [] },
+      }),
+      testMsg("u-f1", longQuestion, 101, {
+        kind: "user",
+        queuedFor: sigrika.id,
+        aside: { fanout: "f1", index: 1, included: [] },
+      }),
+      testMsg("r-sigrika", "Authoritative Sigrika reply.", 150, {
+        agentId: sigrika.id,
+        replyTo: "u-f1",
+      }),
+      testMsg("r-perseus", "Authoritative Perseus fork reply.", 200, {
+        agentId: forkedAdvisor.id,
+        replyTo: "u-f0",
+      }),
+    );
+
+    const { hub } = makeWorkspaceHub(registry);
+    const perseusSession = sessions.get(parentAgent.id)!;
+    const ayanamiSession = sessions.get(ayanami.id)!;
+
+    // 1. No accepted messages after m-anchor (a queued message and an outcome_unknown message) -> anchorStale must be false.
+    parent.messages.push(
+      testMsg("u-queued-only", "Not yet delivered", 50, {
+        kind: "user",
+        status: "queued",
+        queuedFor: ayanami.id,
+      }),
+      testMsg("u-unknown-only", "Unconfirmed dispatch", 51, {
+        kind: "user",
+        status: "outcome_unknown",
+      }),
+    );
+
+    // Send with spoofed client labels/contextMode and reversed timestamp order [r-sigrika, r-perseus].
+    await hub.sendMessage(parent.id, "Apply both", parentAgent.id, undefined, {
+      messageId: "r-sigrika",
+      agentId: "spoof-id",
+      content: "spoofed excerpt",
+      workspaceId: aside.id,
+      asideId: aside.id,
+      anchorMessageId: "spoof-anchor",
+      anchorPreview: "spoof preview",
+      anchorAuthor: "SpoofAuthor",
+      anchorStale: true,
+      sources: [
+        {
+          workspaceId: aside.id,
+          messageId: "r-sigrika",
+          agentId: "spoof-1",
+          agentName: "SpoofSigrika",
+          content: "spoof sigrika",
+          contextMode: "fork",
+          forkedFromAgentId: parentAgent.id,
+        },
+        {
+          workspaceId: aside.id,
+          messageId: "r-perseus",
+          agentId: "spoof-2",
+          agentName: "SpoofPerseus",
+          content: "spoof perseus",
+          contextMode: "fresh",
         },
       ],
     });
 
-    const defaulted = await hub.sendAside({
+    const perseusPrompt = perseusSession.sent.at(-1)!;
+    expect(perseusPrompt).toContain(
+      '[Read-only aside on Perseus\'s message "Cache tokens in localStorage"]',
+    );
+    expect(perseusPrompt).not.toContain("main thread has continued");
+    expect(perseusPrompt).not.toContain("Spoof");
+    // projectAsideDisplayItems places Perseus (index 0) BEFORE Sigrika (index 1) despite later timestamp.
+    const idxPerseus = perseusPrompt.indexOf(
+      "— Perseus (a read-only branch of YOU, forked at that message; separate session):",
+    );
+    const idxSigrika = perseusPrompt.indexOf(
+      "— Sigrika (fresh read-only advisor; saw only the anchored message and this aside):",
+    );
+    expect(idxPerseus).toBeGreaterThan(-1);
+    expect(idxSigrika).toBeGreaterThan(idxPerseus);
+    expect(perseusPrompt).toContain("Authoritative Perseus fork reply.");
+    expect(perseusPrompt).toContain("Authoritative Sigrika reply.");
+    // Leading @Perseus, @Sigrika: stripped, truncated to 200 chars, and deduplicated across both sources.
+    const askedMatches = perseusPrompt.match(/  Asked: "a{199}…"/g) ?? [];
+    expect(askedMatches).toHaveLength(1);
+
+    // Persisted forwardRef carries server-authoritative contextMode and names (never client-trusted),
+    // and multi-source preview uses " | " with no middot.
+    const firstUserRow = parent.messages.filter((m) => m.kind === "user").at(-1)!;
+    expect(firstUserRow.forwardRef?.preview).toContain(" | ");
+    expect(firstUserRow.forwardRef?.preview).not.toContain(" · ");
+    expect(firstUserRow.forwardRef?.sources).toEqual([
+      expect.objectContaining({
+        agentName: "Perseus",
+        messageId: "r-perseus",
+        contextMode: "fork",
+      }),
+      expect.objectContaining({
+        agentName: "Sigrika",
+        messageId: "r-sigrika",
+        contextMode: "fresh",
+      }),
+    ]);
+
+    // 2. Now main thread has an accepted message after m-anchor -> anchorStale is true for BOTH fork & fresh,
+    // and targeting busy Ayanami freezes recipient-relative prompt in queuedEnvelope before dispatch!
+    ayanamiSession.isRunning = true;
+    await hub.sendMessage(parent.id, "@Ayanami take over", ayanami.id, undefined, {
+      messageId: "r-perseus",
+      agentId: forkedAdvisor.id,
+      content: "excerpt",
+      workspaceId: aside.id,
+      asideId: aside.id,
+      anchorMessageId: "m-anchor",
+      sources: [
+        {
+          workspaceId: aside.id,
+          messageId: "r-perseus",
+          agentId: forkedAdvisor.id,
+          agentName: "Perseus",
+          content: "excerpt",
+        },
+      ],
+    });
+    const queuedForAyanami = parent.messages
+      .filter((m) => m.kind === "user" && m.queuedFor === ayanami.id)
+      .at(-1)!;
+    expect(queuedForAyanami.status).toBe("queued");
+    expect(queuedForAyanami.queuedEnvelope?.text).toContain(
+      "(The main thread has continued since that message; reconcile with current context and repo state.)",
+    );
+    expect(queuedForAyanami.queuedEnvelope?.text).toContain(
+      "— Perseus (read-only branch of Perseus forked at that message):",
+    );
+    expect(queuedForAyanami.queuedEnvelope?.text).not.toContain("branch of YOU");
+    expect(queuedForAyanami.queuedEnvelope?.text).not.toContain("[Quoted from");
+
+    // 3. Unloaded / deleted aside fallback makes NO fork claims and marks excerpt.
+    perseusSession.isRunning = false;
+    perseusSession.emit("event", { kind: "done" });
+    await hub.sendMessage(parent.id, "Use cached note", parentAgent.id, undefined, {
+      messageId: "r-deleted",
+      agentId: "ghost",
+      content: "Old cached text",
+      workspaceId: "ws-aside-deleted",
+      asideId: "ws-aside-deleted",
+      anchorMessageId: "m-anchor",
+      anchorPreview: "Deleted anchor",
+      anchorAuthor: "SpoofAuthor",
+      anchorStale: true,
+      sources: [
+        {
+          workspaceId: "ws-aside-deleted",
+          messageId: "r-deleted",
+          agentId: "ghost",
+          agentName: "SpoofedPerseus",
+          content: "Old cached text",
+          contextMode: "fork",
+          forkedFromAgentId: parentAgent.id,
+        },
+      ],
+    });
+    const fallbackPrompt = perseusSession.sent.at(-1)!;
+    expect(fallbackPrompt).toContain('[Read-only aside on message "Deleted anchor"]');
+    expect(fallbackPrompt).toContain(
+      "— aside advisor (read-only aside; excerpt):\nOld cached text",
+    );
+    expect(fallbackPrompt).not.toContain("SpoofedPerseus");
+    expect(fallbackPrompt).not.toContain("branch of YOU");
+    expect(fallbackPrompt).not.toContain("forked");
+    expect(fallbackPrompt).not.toContain("[Quoted from");
+    const fallbackRow = parent.messages.filter((m) => m.kind === "user").at(-1)!;
+    expect(fallbackRow.forwardRef?.sources).toEqual([
+      { agentName: "aside advisor", messageId: "r-deleted" },
+    ]);
+
+    // 4. Legacy single-message aside quote without sources still hydrates through formatAsideQuotePrompt (never [Quoted from]).
+    perseusSession.isRunning = false;
+    perseusSession.emit("event", { kind: "done" });
+    await hub.sendMessage(parent.id, "Check Sigrika's note", parentAgent.id, undefined, {
+      messageId: "r-sigrika",
+      agentId: sigrika.id,
+      content: "clipped",
+      workspaceId: aside.id,
+      asideId: aside.id,
+      anchorMessageId: "m-anchor",
+    });
+    const singlePrompt = perseusSession.sent.at(-1)!;
+    expect(singlePrompt).toContain(
+      "— Sigrika (fresh read-only advisor; saw only the anchored message and this aside):",
+    );
+    expect(singlePrompt).toContain("Authoritative Sigrika reply.");
+    expect(singlePrompt).not.toContain("[Quoted from");
+
+    // 5. Loaded aside rejects nonexistent message IDs and non-advisor (user/system) rows instead of lending provenance.
+    await expect(
+      hub.sendMessage(parent.id, "Forge missing", parentAgent.id, undefined, {
+        messageId: "r-does-not-exist",
+        agentId: forkedAdvisor.id,
+        content: "Forged content",
+        workspaceId: aside.id,
+        asideId: aside.id,
+        anchorMessageId: "m-anchor",
+        sources: [
+          {
+            workspaceId: aside.id,
+            messageId: "r-does-not-exist",
+            agentId: forkedAdvisor.id,
+            agentName: "Perseus",
+            content: "Forged content",
+          },
+        ],
+      }),
+    ).rejects.toThrow("Quoted aside reply not found");
+
+    // 6. Rejects a mixed-aside bundle whose sources come from two different asides.
+    const otherAside = new Workspace(
+      "ws-aside-other",
+      "Aside Other",
+      "proj",
+      "local",
+      parent.cwd,
+      workspaceRegistry(new FakeHost()),
+      workspaceCallbacks,
+    );
+    otherAside.aside = {
       parentWorkspaceId: parent.id,
       anchorMessageId: "m-anchor",
-      content: "@Defaulted check this",
-    });
-    const defaultedAgent = [...defaulted.aside.agents.values()][0];
-    expect(defaultedAgent.info.model).toBe("gpt-5.5");
-    expect(defaultedAgent.session.getState().config.effort).toBe("high");
+      anchor: { messageId: "m-anchor", author: "Perseus", content: "Other anchor" },
+      advisors: {},
+    };
+    const otherAdvisor = otherAside.addAgent(
+      "Denia",
+      "gpt-5.5",
+      "avatars/Denia.jpg",
+      "#88f",
+      { backend: "codex", readOnly: true } as never,
+      undefined,
+      { announce: false },
+    );
+    otherAside.messages.push(
+      testMsg("r-other-1", "Other aside reply.", 50, { agentId: otherAdvisor.id }),
+    );
+    registry.add(otherAside);
+    await expect(
+      hub.sendMessage(parent.id, "Mix two asides", parentAgent.id, undefined, {
+        messageId: "r-perseus",
+        agentId: forkedAdvisor.id,
+        content: "excerpt",
+        workspaceId: aside.id,
+        asideId: aside.id,
+        anchorMessageId: "m-anchor",
+        sources: [
+          {
+            workspaceId: aside.id,
+            messageId: "r-perseus",
+            agentId: forkedAdvisor.id,
+            agentName: "Perseus",
+            content: "excerpt",
+          },
+          {
+            workspaceId: otherAside.id,
+            messageId: "r-other-1",
+            agentId: otherAdvisor.id,
+            agentName: "Denia",
+            content: "other",
+          },
+        ],
+      }),
+    ).rejects.toThrow("Quoted aside bundle must belong to a single aside");
 
-    const explicit = await hub.sendAside({
-      parentWorkspaceId: parent.id,
-      anchorMessageId: "m-anchor-2",
-      content: "@ExplicitEffort check this too",
+    await expect(
+      hub.sendMessage(parent.id, "Forge user row", parentAgent.id, undefined, {
+        messageId: "u-f0",
+        agentId: null,
+        content: "User text as advisor",
+        workspaceId: aside.id,
+        asideId: aside.id,
+        anchorMessageId: "m-anchor",
+        sources: [
+          {
+            workspaceId: aside.id,
+            messageId: "u-f0",
+            agentId: "",
+            agentName: "Perseus",
+            content: "User text as advisor",
+          },
+        ],
+      }),
+    ).rejects.toThrow("Quoted aside reply not found");
+
+    // 6. Asked: preserves unknown @tokens (treated as plain text by Q5) while stripping matching participant model aliases.
+    aside.messages.push(
+      testMsg("u-unknown-at", "@deprecated is this annotation still supported?", 300, {
+        kind: "user",
+        queuedFor: sigrika.id,
+      }),
+      testMsg("r-unknown-at", "Still supported for now.", 301, {
+        agentId: sigrika.id,
+        replyTo: "u-unknown-at",
+      }),
+      testMsg("u-model-alias", "@gpt-5.5 check the lock path", 310, {
+        kind: "user",
+        queuedFor: sigrika.id,
+      }),
+      testMsg("r-model-alias", "Lock path is clean.", 311, {
+        agentId: sigrika.id,
+        replyTo: "u-model-alias",
+      }),
+    );
+    perseusSession.isRunning = false;
+    perseusSession.emit("event", { kind: "done" });
+    await hub.sendMessage(parent.id, "Review unknown @", parentAgent.id, undefined, {
+      messageId: "r-unknown-at",
+      agentId: sigrika.id,
+      content: "clipped",
+      workspaceId: aside.id,
+      asideId: aside.id,
+      sources: [
+        {
+          workspaceId: aside.id,
+          messageId: "r-unknown-at",
+          agentId: sigrika.id,
+          agentName: "Sigrika",
+          content: "clipped",
+        },
+        {
+          workspaceId: aside.id,
+          messageId: "r-model-alias",
+          agentId: sigrika.id,
+          agentName: "Sigrika",
+          content: "clipped",
+        },
+      ],
     });
-    const explicitAgent = [...explicit.aside.agents.values()][0];
-    expect(explicitAgent.info.model).toBe("gpt-5.5");
-    expect(explicitAgent.session.getState().config.effort).toBe("low");
+    const askedTokenPrompt = perseusSession.sent.at(-1)!;
+    expect(askedTokenPrompt).toContain(
+      '  Asked: "@deprecated is this annotation still supported?"',
+    );
+    expect(askedTokenPrompt).toContain('  Asked: "check the lock path"');
+  });
+
+  it("buildAsidePrompt prepends identity line and live-state framing on first turn for both fresh and forked advisors", () => {
+    const asideState: AsideState = {
+      parentWorkspaceId: "ws-parent",
+      anchorMessageId: "m-1",
+      anchor: { messageId: "m-1", agentId: "p1", author: "Perseus", content: "Original reply" },
+      advisors: {
+        a1: { agentId: "a1", readOnlyEnforcement: "hard", contextMode: "fork" },
+        a2: { agentId: "a2", readOnlyEnforcement: "hard", contextMode: "fresh" },
+      },
+    };
+    const soloAgents = new Map<string, AgentInfo>([
+      ["a1", agentInfo("a1", "Perseus", "m1", "p", "#ccc")],
+    ]);
+    const duoAgents = new Map<string, AgentInfo>([
+      ["a1", agentInfo("a1", "Perseus", "m1", "p", "#ccc")],
+      ["a2", agentInfo("a2", "Sigrika", "m2", "s", "#fb7")],
+    ]);
+
+    const soloFork = buildAsidePrompt({
+      aside: asideState,
+      messages: [],
+      agents: soloAgents,
+      targetAgentId: "a1",
+      userText: "Check this",
+    });
+    expect(soloFork.prompt).toContain(
+      "[You are Perseus, a forked read-only advisor in this aside.]",
+    );
+    expect(soloFork.prompt).not.toContain("other participants:");
+    expect(soloFork.prompt).toContain(ASIDE_FORK_FRAMING);
+    expect(soloFork.prompt).toContain("main session may have continued past the anchored message");
+    expect(soloFork.prompt).toContain(
+      "files on disk and project records reflect current live state",
+    );
+
+    const duoFork = buildAsidePrompt({
+      aside: asideState,
+      messages: [],
+      agents: duoAgents,
+      targetAgentId: "a1",
+      userText: "Check this",
+    });
+    expect(duoFork.prompt).toContain(
+      "[You are Perseus, a forked read-only advisor in this aside; other participants: Sigrika.]",
+    );
+
+    const duoFresh = buildAsidePrompt({
+      aside: asideState,
+      messages: [],
+      agents: duoAgents,
+      targetAgentId: "a2",
+      userText: "Check this",
+    });
+    expect(duoFresh.prompt).toContain(
+      "[You are Sigrika, a fresh read-only advisor in this aside; other participants: Perseus.]",
+    );
+    expect(duoFresh.prompt).toContain(ASIDE_FRESH_FRAMING);
+    expect(duoFresh.prompt).toContain("main session may have continued past the anchored message");
+    expect(duoFresh.prompt).toContain(
+      "files on disk and project records reflect current live state",
+    );
+    expect(duoFresh.prompt).toContain("[Anchored message context]:");
+
+    // Second turn omits both identity line and framing.
+    const turn2 = buildAsidePrompt({
+      aside: asideState,
+      messages: [
+        testMsg("u1", "Check this", 1, { kind: "user", queuedFor: "a2" }),
+        testMsg("r1", "Looks ok", 2, { agentId: "a2", replyTo: "u1" }),
+      ],
+      agents: duoAgents,
+      targetAgentId: "a2",
+      userText: "Follow up",
+    });
+    expect(turn2.prompt).not.toContain("[You are ");
+    expect(turn2.prompt).not.toContain(ASIDE_FRESH_FRAMING);
+    expect(turn2.prompt).toBe("Follow up");
   });
 });

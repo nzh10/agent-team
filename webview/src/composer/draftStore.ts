@@ -2,7 +2,6 @@ import type { RefObject } from "react";
 import { canRestoreQueuedDraft } from "../../../shared/queued-draft";
 import {
   clipAsidePreview,
-  extractAsideMentions,
   type AsideAdvisorSpec,
   type AsideContextMode,
   type AsideQuoteSource,
@@ -565,28 +564,31 @@ export class ComposerDraftStore {
     parentWorkspaceId: string;
     asideId: string;
     anchorMessageId: string;
+    anchorPreview?: string;
+    agentName?: string;
+    agentAvatar?: string;
+    agentColor?: string;
+    contextMode?: AsideContextMode;
     msg: Message;
   }): void => {
     if (this.asideInviting) return;
-    this.activeQuote = {
-      id: opts.msg.id,
-      wsId: opts.asideId,
-      agentId: opts.msg.agentId,
+    const source: AsideQuoteSource = {
+      workspaceId: opts.asideId,
+      messageId: opts.msg.id,
+      agentId: opts.msg.agentId ?? "",
+      agentName: opts.agentName ?? "Advisor",
+      ...(opts.agentAvatar !== undefined ? { agentAvatar: opts.agentAvatar } : {}),
+      ...(opts.agentColor !== undefined ? { agentColor: opts.agentColor } : {}),
       content: opts.msg.content,
-      from: opts.msg.from,
-      asideId: opts.asideId,
-      parentWorkspaceId: opts.parentWorkspaceId,
-      anchorMessageId: opts.anchorMessageId,
+      ...(opts.contextMode !== undefined ? { contextMode: opts.contextMode } : {}),
     };
-    if (this.asideScope) {
-      this.asideScope = null;
-    }
-    const mainDraft = this.captureDraft(opts.parentWorkspaceId);
-    if (this.context.workspaceId === opts.parentWorkspaceId && this.context.hasComposer) {
-      this.presentDraft(mainDraft, true);
-    }
-    this.storeDraft(opts.parentWorkspaceId, mainDraft, true);
-    this.publishSnapshot();
+    this.handleAsideBundleQuote({
+      parentWorkspaceId: opts.parentWorkspaceId,
+      asideId: opts.asideId,
+      anchorMessageId: opts.anchorMessageId,
+      anchorPreview: opts.anchorPreview ?? "",
+      sources: [source],
+    });
   };
 
   handleAsideBundleQuote = (opts: {
@@ -780,9 +782,7 @@ export class ComposerDraftStore {
         const key = draftAsideKey(scope.parentWorkspaceId, scope.anchorMessageId);
         const submitted = this.captureDraft(key);
         const text = submitted.text.trim();
-        // A draft with no picks may still send when its text @mentions an advisor
-        // the server resolves; otherwise the server returns a clean error.
-        if (!text || (scope.picks.length === 0 && extractAsideMentions(text).length === 0)) return;
+        if (!text || scope.picks.length === 0) return;
         if (!this.context.sendAside) {
           showError("Aside session unavailable.");
           return;

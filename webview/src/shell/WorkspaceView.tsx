@@ -600,10 +600,17 @@ export const WorkspaceView = memo(function WorkspaceView({
     (aside: Workspace, msg: Message) => {
       const ws = activeWsRef.current;
       if (!ws || !aside.aside) return;
+      const advisor = msg.agentId ? aside.agents.find((a) => a.id === msg.agentId) : undefined;
+      const contextMode = msg.agentId ? aside.aside.advisors[msg.agentId]?.contextMode : undefined;
       draftStore.handleAsideSingleQuote({
         parentWorkspaceId: ws.id,
         asideId: aside.id,
         anchorMessageId: aside.aside.anchorMessageId,
+        anchorPreview: aside.aside.anchor.content,
+        agentName: advisor?.name ?? "Advisor",
+        agentAvatar: advisor?.avatar,
+        agentColor: advisor?.color,
+        contextMode,
         msg,
       });
     },

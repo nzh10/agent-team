@@ -22,6 +22,7 @@ export interface ProjectHost {
   recoveryReady?(): boolean;
   workspaces(): Iterable<Workspace>;
   workspace(id: string): Workspace | undefined;
+  asidesOf?(parentWorkspaceId: string): Iterable<Workspace>;
   createWorkspace(name: string, cwd: string, link: ProjectLink): Workspace;
   addAgent(
     workspace: Workspace,

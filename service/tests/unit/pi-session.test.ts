@@ -1266,12 +1266,14 @@ describe("aside fork Pi session anchoring", { tags: ["fast"] }, () => {
     for (const turned of [interrupted, broken])
       expect(lastResult(turned).piForkAnchor).toBeUndefined();
   });
-  it("publishes forkableMessageId on idle when terminal session stats fail", async () => {
+  it("publishes forkableSessionId on idle when terminal session stats fail", async () => {
     const h = harness();
     const idleEvents: Array<Record<string, unknown>> = [];
+    const donePatches: Array<Record<string, unknown> | undefined> = [];
     const { ws, agent } = workspaceWithPi(h, {
       onAgentIdle: (w, a, f) =>
-        idleEvents.push({ workspaceId: w, agentId: a, forkableMessageId: f }),
+        idleEvents.push({ workspaceId: w, agentId: a, forkableSessionId: f }),
+      onMessageDone: (_w, _id, _s, _c, _e, patch) => donePatches.push(patch),
     });
     await h.session.ensureStarted();
     const rpc = h.clients[0].rpc;
@@ -1283,15 +1285,48 @@ describe("aside fork Pi session anchoring", { tags: ["fast"] }, () => {
     h.emit(assistantEnd([{ type: "text", text: "answer" }]));
     h.emit({ type: "agent_settled" });
     expect(stats).toHaveBeenCalled();
+    const sessionId = h.session.getState().sessionId!;
     const reply = ws.getMessages().at(-1)!;
     expect(reply).toMatchObject({ kind: "agent", status: "done" });
     expect(reply.piForkAnchor?.leafId).toBe("leaf-1");
+    expect(donePatches.at(-1)).toMatchObject({ forkableSessionId: sessionId });
     expect(idleEvents.at(-1)).toMatchObject({
       workspaceId: ws.id,
       agentId: agent.id,
-      forkableMessageId: reply.id,
+      forkableSessionId: sessionId,
     });
-    expect(ws.agentInfo(ws.agents.get(agent.id)!).forkableMessageId).toBe(reply.id);
+    expect(ws.agentInfo(ws.agents.get(agent.id)!).forkableSessionId).toBe(sessionId);
+  });
+  it("records piForkAnchor and exposes forkableSessionId on an unprompted Pi wakeup turn", async () => {
+    const h = harness({ state: confirmed });
+    const idleEvents: Array<Record<string, unknown>> = [];
+    const donePatches: Array<Record<string, unknown> | undefined> = [];
+    const { ws, agent } = workspaceWithPi(h, {
+      onAgentIdle: (w, a, f) =>
+        idleEvents.push({ workspaceId: w, agentId: a, forkableSessionId: f }),
+      onMessageDone: (_w, _id, _s, _c, _e, patch) => donePatches.push(patch),
+    });
+    await h.session.ensureStarted();
+    const parentId = repairHarnessEntry(h.clients[0].sessionFile);
+    h.emit(piFrame("agent_start"));
+    appendEntries(h, [sessionMessage("wake-leaf", parentId, A)]);
+    h.emit(assistantEnd([{ type: "text", text: "wakeup answer" }]));
+    h.emit({ type: "agent_settled" });
+    const sessionId = h.session.getState().sessionId!;
+    const reply = ws.getMessages().at(-1)!;
+    expect(reply).toMatchObject({ kind: "agent", status: "done" });
+    expect(reply.piForkAnchor).toEqual({
+      sessionId,
+      sessionFile: h.clients[0].sessionFile,
+      leafId: "wake-leaf",
+    });
+    expect(donePatches.at(-1)).toMatchObject({ forkableSessionId: sessionId });
+    expect(idleEvents.at(-1)).toMatchObject({
+      workspaceId: ws.id,
+      agentId: agent.id,
+      forkableSessionId: sessionId,
+    });
+    expect(ws.agentInfo(ws.agents.get(agent.id)!).forkableSessionId).toBe(sessionId);
   });
   async function awaitHeldFrame(h: SessionHarness, client: number, match: object, type: string) {
     await vi.waitFor(() =>
@@ -1311,20 +1346,86 @@ describe("aside fork Pi session anchoring", { tags: ["fast"] }, () => {
     expect(shutdown).toHaveBeenCalled();
     expect((h.session as unknown as { engine?: unknown }).engine).toBeUndefined();
   });
-  it("requireLatestLeaf rejects a leaf the session advanced past; unrequired branches it", () => {
+  it("createPiBranchedSession branches an earlier historical leaf after later turns", () => {
     const dir = temp();
     const file = path.join(dir, "advanced.jsonl");
-    writeSession(file, "advanced-session", dir, [U1, A1, sessionMessage("u2", "a1", U)]);
-    const call = (required: boolean) => () =>
-      createPiBranchedSession({
-        source: { file, id: "advanced-session" },
-        cwd: dir,
-        leafId: "a1",
-        targetDir: path.join(dir, "required-out"),
-        requireLatestLeaf: required,
-      });
-    expect(call(true)).toThrow("Pi session has advanced past fork leaf a1");
-    expect(readSessionLeafId(call(false)(), dir)).toBe("a1");
+    writeSession(file, "advanced-session", dir, [
+      U1,
+      A1,
+      sessionMessage("u2", "a1", U),
+      sessionMessage("a2", "u2", A),
+    ]);
+    const branched = createPiBranchedSession({
+      source: { file, id: "advanced-session" },
+      cwd: dir,
+      leafId: "a1",
+      targetDir: path.join(dir, "historical-out"),
+    });
+    expect(readSessionLeafId(branched, dir)).toBe("a1");
+  });
+  it("rejects manual dispatch and omits wakeup anchor when Pi session header mismatches", async () => {
+    const h = harness();
+    await h.session.ensureStarted();
+    const state = h.session.getState();
+    writeSession(state.sessionFile!, "wrong-session-id", h.dir, [U1, A1]);
+
+    const res = await h.session.send("should not write");
+    expect(res).toMatchObject({ disposition: "rejected" });
+    expect(h.clients[0].wire.find((f) => f.type === "prompt")).toBeUndefined();
+
+    // Autonomous wake against the same unreadable/mismatched file settles without piForkAnchor.
+    const client = h.clients[0];
+    client.event(piFrame("agent_start"));
+    finishRecordedAssistant(client.event);
+    expect(h.done).toHaveBeenCalledOnce();
+    expect(h.done.mock.calls[0][0].piForkAnchor).toBeUndefined();
+  });
+  it("readOnly Pi session filters panel tools to read-only (excluding ask_questions) without duplicating instructions", async () => {
+    const { READ_ONLY_ADVISOR_INSTRUCTIONS } = await import("../../../shared/aside");
+    const h = harness({ config: { readOnly: true } });
+    const dummyHandler = () => Promise.resolve("ok");
+    const toolset = {
+      instructions: "Project context",
+      tools: [
+        {
+          tier: "core" as const,
+          access: "read" as const,
+          name: "read_notes",
+          description: "read",
+          shape: {},
+          handler: dummyHandler,
+        },
+        {
+          tier: "core" as const,
+          access: "read" as const,
+          name: "ask_questions",
+          description: "ask",
+          shape: {},
+          handler: dummyHandler,
+        },
+        {
+          tier: "core" as const,
+          access: "write" as const,
+          name: "write_notes",
+          description: "write",
+          shape: {},
+          handler: dummyHandler,
+        },
+      ],
+    };
+    h.session.setPanelTools(toolset);
+    await h.session.ensureStarted();
+    const getToolset = h.register.mock.calls[0][0].getToolset;
+    const first = getToolset()!;
+    expect(first.tools.map((t) => t.name)).toEqual(["read_notes"]);
+    expect(first.instructions).toContain(READ_ONLY_ADVISOR_INSTRUCTIONS);
+    expect(first.instructions).toContain("Project context");
+    expect(first.instructions.split(READ_ONLY_ADVISOR_INSTRUCTIONS)).toHaveLength(2);
+    // Repeated setPanelTools must not duplicate READ_ONLY_ADVISOR_INSTRUCTIONS
+    h.session.setPanelTools(first);
+    const second = getToolset()!;
+    expect(second.tools.map((t) => t.name)).toEqual(["read_notes"]);
+    expect(second.instructions.split(READ_ONLY_ADVISOR_INSTRUCTIONS)).toHaveLength(2);
   });
   it("compaction firstKeptEntryId must be itself or an ancestor on the chain", () => {
     const dir = temp();

@@ -174,8 +174,16 @@ export function toWireMessage(m: Message): Message {
 }
 
 function wireFields(m: Message, opts?: WireMessageOptions): Message {
-  const { queuedEnvelope: _queued, dispatchAttempt: _attempt, piForkAnchor: _anchor, ...wire } = m;
-  return canPromoteQueued(m, opts) ? { ...wire, canPromote: true } : wire;
+  const { queuedEnvelope: _queued, dispatchAttempt: _attempt, piForkAnchor, ...wire } = m;
+  const forkableSessionId =
+    m.kind === "agent" && m.status === "done" && !m.localCommand && piForkAnchor?.sessionId
+      ? piForkAnchor.sessionId
+      : undefined;
+  return {
+    ...wire,
+    ...(forkableSessionId !== undefined && { forkableSessionId }),
+    ...(canPromoteQueued(m, opts) && { canPromote: true }),
+  };
 }
 
 export function summarizeMessage(m: Message): Message {

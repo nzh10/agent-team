@@ -25,9 +25,11 @@ function collectBundleSources(aside: Workspace): AsideQuoteSource[] {
     }
   }
   const lastReplies = Object.values(aside.aside?.lastReplyByAdvisor ?? {});
+  const contextModeFor = (agentId: string) => aside.aside?.advisors[agentId]?.contextMode;
   const sources: AsideQuoteSource[] = [];
   const seenAgentIds = new Set<string>();
   for (const agent of aside.agents) {
+    const contextMode = contextModeFor(agent.id);
     const msg = latestByAgent.get(agent.id);
     if (msg) {
       seenAgentIds.add(agent.id);
@@ -39,6 +41,7 @@ function collectBundleSources(aside: Workspace): AsideQuoteSource[] {
         agentAvatar: agent.avatar,
         agentColor: agent.color,
         content: msg.content,
+        ...(contextMode ? { contextMode } : {}),
       });
       continue;
     }
@@ -54,12 +57,14 @@ function collectBundleSources(aside: Workspace): AsideQuoteSource[] {
         agentAvatar: agent.avatar,
         agentColor: agent.color,
         content: reply.preview,
+        ...(contextMode ? { contextMode } : {}),
       });
     }
   }
   for (const reply of lastReplies) {
     if (!reply.preview || seenAgentIds.has(reply.agentId)) continue;
     seenAgentIds.add(reply.agentId);
+    const contextMode = contextModeFor(reply.agentId);
     sources.push({
       workspaceId: aside.id,
       messageId: reply.messageId,
@@ -68,6 +73,7 @@ function collectBundleSources(aside: Workspace): AsideQuoteSource[] {
       ...(reply.agentAvatar && { agentAvatar: reply.agentAvatar }),
       ...(reply.agentColor && { agentColor: reply.agentColor }),
       content: reply.preview,
+      ...(contextMode ? { contextMode } : {}),
     });
   }
   return sources;

@@ -107,6 +107,25 @@ export function projectQueries(deps: ProjectQueryDeps): QueryTools {
     );
   }
 
+  async function projectAllowedSession(projectId: string, sessionId: string): Promise<Workspace> {
+    const allowed = await scope(store.require(projectId));
+    const found = allowed.find((w) => w.id === sessionId);
+    if (!found) throw new Error(`Session ${sessionId} is outside project ${projectId}`);
+    return found;
+  }
+
+  function assertProjectScope(projectId: string, project?: string): Project {
+    const own = store.require(projectId);
+    if (
+      project !== undefined &&
+      project !== own.id &&
+      project.toLowerCase() !== own.name.toLowerCase()
+    ) {
+      throw new Error("Aside history tools are restricted to the current project");
+    }
+    return own;
+  }
+
   return {
     async projectStatus(projectId, dispatch) {
       const project = store.require(projectId);
@@ -181,14 +200,27 @@ export function projectQueries(deps: ProjectQueryDeps): QueryTools {
     },
 
     async searchHistory(projectId, args) {
-      const { project, session, folder, query, in: requestedKinds, ...search } = args;
-      const selected = target(projectId, project);
+      const {
+        project,
+        session,
+        folder,
+        query,
+        in: requestedKinds,
+        restrictToProject,
+        ...search
+      } = args;
+      const selected = restrictToProject
+        ? assertProjectScope(projectId, project)
+        : target(projectId, project);
       const base = selected ?? store.require(projectId);
       const within =
         folder && path.resolve(base.root ?? projectLead(host, base)?.cwd ?? baseDir, folder);
-      const sessions = (await scope(selected, session)).filter(
-        (w) => !within || containsFolder(within, w.cwd),
-      );
+      const rawSessions = restrictToProject
+        ? session
+          ? [await projectAllowedSession(projectId, session)]
+          : await scope(selected)
+        : await scope(selected, session);
+      const sessions = rawSessions.filter((w) => !within || containsFolder(within, w.cwd));
       const names = new Map(sessions.map((w) => [w.id, w.name]));
       const kinds: EntryKind[] =
         requestedKinds ??
@@ -230,14 +262,19 @@ export function projectQueries(deps: ProjectQueryDeps): QueryTools {
       return out.join("\n");
     },
 
-    async readEntry(_projectId, entry, from, count, fromChar) {
+    async readEntry(projectId, entry, from, count, fromChar, restrictToProject) {
       const e = await host.history.read(entry, from, count, fromChar);
       if (!e) throw new Error(`No entry #${entry}`);
-      return formatEntryPage(e, readable(e.session).name, fromChar);
+      const w = restrictToProject
+        ? await projectAllowedSession(projectId, e.session)
+        : readable(e.session);
+      return formatEntryPage(e, w.name, fromChar);
     },
 
-    async readSession(_, sessionId, count, around, tools, start) {
-      const w = readable(sessionId);
+    async readSession(projectId, sessionId, count, around, tools, start, restrictToProject) {
+      const w = restrictToProject
+        ? await projectAllowedSession(projectId, sessionId)
+        : readable(sessionId);
       if (!host.loadWorkspace(w)) throw new Error(`"${w.name}" cannot be loaded`);
       const agents = new Map([...w.agents.values()].map((a) => [a.info.id, a.info.name]));
       const messages = w.getMessages().filter((x) => x.kind !== "system");
@@ -294,8 +331,11 @@ export function projectQueries(deps: ProjectQueryDeps): QueryTools {
     },
 
     // One read-only SQL statement over the histories search_history reaches.
-    async queryHistory(projectId, query, project) {
-      const sessions: SessionRow[] = (await scope(target(projectId, project))).map((w) => ({
+    async queryHistory(projectId, query, project, restrictToProject) {
+      const selected = restrictToProject
+        ? assertProjectScope(projectId, project)
+        : target(projectId, project);
+      const sessions: SessionRow[] = (await scope(selected)).map((w) => ({
         id: w.id,
         name: w.name,
         cwd: w.cwd,

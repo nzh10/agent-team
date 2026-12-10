@@ -141,6 +141,7 @@ function statusDotClass(state: GroupStatus): string {
   if (state === "working") return "running";
   if (state === "waiting") return "waiting";
   if (state === "sleeping") return "waiting sleeping";
+  if (state === "aside") return "aside";
   return "idle";
 }
 
@@ -180,6 +181,7 @@ function ArchiveHeader({
 export interface SidebarProps {
   workspaces: Workspace[];
   projects?: Project[];
+  asideBusyIds?: ReadonlySet<string>;
   activeWsId: string | null;
   connected: boolean;
   // Mobile keeps the drawer mounted while it is translated off screen.
@@ -261,8 +263,8 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
     );
   };
   const groups = useMemo(
-    () => groupWorkspaces(p.workspaces, p.projects),
-    [p.workspaces, p.projects],
+    () => groupWorkspaces(p.workspaces, p.projects, p.asideBusyIds),
+    [p.workspaces, p.projects, p.asideBusyIds],
   );
   const expandedDefaults = useRef(new Map<string, boolean>());
   useLayoutEffect(() => {
@@ -304,7 +306,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
 
   const sessionRow = (ws: Workspace, folder?: string | null) => {
     const archived = folder !== undefined;
-    const state = archived ? "idle" : workspaceStatus(ws);
+    const state = archived ? "idle" : workspaceStatus(ws, p.asideBusyIds);
     const busy = state === "working" || state === "waiting";
     const owner = p.projects?.find((project) => project.id === ws.projectLink?.projectId);
     const canArchive =
@@ -314,6 +316,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
       ws.projectLink?.role !== "lead" &&
       owner?.status !== "sealed" &&
       !busy &&
+      !p.asideBusyIds?.has(ws.id) &&
       !ws.queued;
     const active = ws.id === p.activeWsId ? "active" : "";
     const time = formatRelative(ws.lastMessageAt ?? ws.createdAt, now);
@@ -424,7 +427,11 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
     const attention =
       !expanded && !shelf ? collapsedAttention(g.workspaces, p.activeWsId) : undefined;
     const liveLead = !shelf && lead?.archivedAt == null ? lead : undefined;
-    const status = expanded ? (liveLead ? workspaceStatus(liveLead) : "idle") : g.status;
+    const status = expanded
+      ? liveLead
+        ? workspaceStatus(liveLead, p.asideBusyIds)
+        : "idle"
+      : g.status;
     const hasContent = items.length > 0 || past.length > 0;
     // A project of archived sessions only (its lead archived too) has no live one.
     const git = (g.workspaces[0] ?? g.archived[0])?.git;

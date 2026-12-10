@@ -633,5 +633,39 @@ describe("composer draft isolation", () => {
       "composer",
     );
     expect(store.getSnapshot().quotedMsg).toBeNull();
+
+    // Single-message aside quote unifies into sources:[one] with preview-only contextMode.
+    store.enterAsideScope("workspace", "aside-1", "adv-1");
+    store.handleAsideSingleQuote({
+      parentWorkspaceId: "workspace",
+      asideId: "aside-1",
+      anchorMessageId: "anchor-1",
+      anchorPreview: "Original anchor",
+      agentName: "Perseus",
+      agentAvatar: "avatars/Perseus.jpg",
+      agentColor: "#C0C0C0",
+      contextMode: "fork",
+      msg: {
+        id: "m1",
+        kind: "agent",
+        agentId: "adv-1",
+        content: "Forked take",
+        timestamp: 10,
+        status: "done",
+      },
+    });
+    expect(store.getSnapshot().asideScope).toBeNull();
+    expect(store.getSnapshot().quotedMsg?.sources).toEqual([
+      {
+        workspaceId: "aside-1",
+        messageId: "m1",
+        agentId: "adv-1",
+        agentName: "Perseus",
+        agentAvatar: "avatars/Perseus.jpg",
+        agentColor: "#C0C0C0",
+        content: "Forked take",
+        contextMode: "fork",
+      },
+    ]);
   });
 });

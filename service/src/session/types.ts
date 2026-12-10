@@ -225,6 +225,8 @@ export interface SessionState {
   usage: UsageStats;
   sessionFile?: string | null;
   acpBound?: boolean;
+  // Codex dynamic panel tools are bound at thread/start and cannot be added on thread/resume.
+  panelToolsDeclared?: boolean;
   // Observed settled admission; Codex must independently confirm the latest failed turn.
   codexRecoveryProof?: CodexRecoveryProof;
   asyncTasks?: { runId: string; taskId: string; asyncDir: string }[];

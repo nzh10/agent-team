@@ -88,15 +88,21 @@ export interface AsideQuoteSource {
   messageId: string;
   agentId: string;
   agentName: string;
+  agentModel?: string;
   agentAvatar?: string;
   agentColor?: string;
   content: string;
+  contextMode?: AsideContextMode;
+  forkedFromAgentId?: string;
+  asked?: string;
+  unloaded?: boolean;
 }
 
 export interface AsideForwardRefSource {
   agentName: string;
   agentAvatar?: string;
   messageId: string;
+  contextMode?: AsideContextMode;
 }
 
 export interface AgentHandoffSeed {
@@ -171,14 +177,68 @@ export function isAsideGuestName(name: string): boolean {
   return ASIDE_GUEST_POOL.some((g) => g.name.toLowerCase() === key);
 }
 
-/** A guest advisor runs a model that is neither a parent agent's nor a preset's bound model. */
+function guestPoolState(opts: {
+  parentAgents?: readonly Pick<AsideParentAgent, "name">[];
+  presets: readonly Pick<AsidePersonaPreset, "name">[];
+  taken: ReadonlySet<string>;
+  usedGuestCount?: number;
+}) {
+  const reservedNames = new Set<string>();
+  for (const a of opts.parentAgents ?? []) {
+    const k = a.name.trim().toLowerCase();
+    if (k) reservedNames.add(k);
+  }
+  for (const p of opts.presets) {
+    const k = p.name.trim().toLowerCase();
+    if (k) reservedNames.add(k);
+  }
+  const pool = ASIDE_GUEST_POOL.filter((g) => !reservedNames.has(g.name.toLowerCase()));
+  const takenGuests = pool.filter((g) => opts.taken.has(g.name.toLowerCase())).length;
+  const activeGuests =
+    opts.usedGuestCount !== undefined ? Math.max(opts.usedGuestCount, takenGuests) : takenGuests;
+  const available = pool.filter((g) => !opts.taken.has(g.name.toLowerCase()));
+  return {
+    pool,
+    available,
+    exhausted: activeGuests >= ASIDE_GUEST_LIMIT || available.length === 0,
+  };
+}
+
+/**
+ * A guest advisor runs a model that is neither a parent agent's model nor an
+ * available preset's bound model (matching `resolveAsidePersona`, a preset whose
+ * name is already claimed by a parent agent on a different model cannot be reused
+ * and falls back to the guest pool).
+ */
 export function isAsideGuestModel(
   model: string,
-  parentAgents: readonly Pick<AsideParentAgent, "model">[],
-  presets: readonly Pick<AsidePersonaPreset, "model">[],
+  parentAgents: readonly (Pick<AsideParentAgent, "model"> & { name?: string })[],
+  presets: readonly (Pick<AsidePersonaPreset, "model"> & { name?: string })[],
 ): boolean {
   if (!model) return false;
-  return !parentAgents.some((a) => a.model === model) && !presets.some((p) => p.model === model);
+  if (parentAgents.some((a) => a.model === model)) return false;
+  const parentNamesOnOtherModels = new Set(
+    parentAgents
+      .filter((a) => a.model !== model)
+      .map((a) => a.name?.trim().toLowerCase() ?? "")
+      .filter(Boolean),
+  );
+  return !presets.some((p) => {
+    if (p.model !== model) return false;
+    const key = p.name?.trim().toLowerCase() ?? "";
+    return !key || !parentNamesOnOtherModels.has(key);
+  });
+}
+
+/** True when no further guest advisor can be allocated from the guest pool. */
+export function isAsideGuestPoolExhausted(opts: {
+  parentAgents?: readonly Pick<AsideParentAgent, "name">[];
+  presets: readonly Pick<AsidePersonaPreset, "name">[];
+  usedNames: ReadonlySet<string>;
+  usedGuestCount?: number;
+}): boolean {
+  const taken = new Set([...opts.usedNames].map((n) => n.trim().toLowerCase()).filter(Boolean));
+  return guestPoolState({ ...opts, taken }).exhausted;
 }
 
 /**
@@ -260,22 +320,13 @@ export function resolveAsidePersona(opts: {
     };
   }
 
-  const reservedNames = new Set<string>();
-  for (const a of parentAgents) {
-    const k = a.name.trim().toLowerCase();
-    if (k) reservedNames.add(k);
-  }
-  for (const p of presets) {
-    const k = p.name.trim().toLowerCase();
-    if (k) reservedNames.add(k);
-  }
-
-  const pool = ASIDE_GUEST_POOL.filter((g) => !reservedNames.has(g.name.toLowerCase()));
-  const takenGuests = pool.filter((g) => taken.has(g.name.toLowerCase())).length;
-  const activeGuests =
-    usedGuestCount !== undefined ? Math.max(usedGuestCount, takenGuests) : takenGuests;
-  const available = pool.filter((g) => !taken.has(g.name.toLowerCase()));
-  if (activeGuests >= ASIDE_GUEST_LIMIT || available.length === 0) {
+  const { pool, available, exhausted } = guestPoolState({
+    parentAgents,
+    presets,
+    taken,
+    usedGuestCount,
+  });
+  if (exhausted) {
     return { kind: "exhausted", limit: ASIDE_GUEST_LIMIT };
   }
 
@@ -335,14 +386,61 @@ export function clipAsidePreview(text: string, max = 140): string {
   return flat.slice(0, Math.max(1, max - 1)) + "…";
 }
 
-export function formatBundleQuotePrompt(
-  anchorPreview: string,
-  sources: readonly AsideQuoteSource[],
-  userText: string,
-): string {
-  const header = `[Aside review of "${clipAsidePreview(anchorPreview, 80)}"]`;
-  const sections = sources.map((s) => `— ${s.agentName}:\n${s.content.trim()}`);
-  const body = [header, ...sections].join("\n");
+export interface FormatAsideQuoteOptions {
+  anchorPreview: string;
+  anchorAuthor?: string;
+  anchorStale?: boolean;
+  sources: readonly AsideQuoteSource[];
+  recipient: { id: string; name: string; model?: string };
+  userText: string;
+}
+
+export function formatAsideQuotePrompt(opts: FormatAsideQuoteOptions): string {
+  const { anchorPreview, anchorAuthor, anchorStale, sources, recipient, userText } = opts;
+  const preview = clipAsidePreview(anchorPreview, 80);
+  const author = anchorAuthor?.trim();
+  const header = author
+    ? `[Read-only aside on ${author}'s message "${preview}"]`
+    : preview
+      ? `[Read-only aside on message "${preview}"]`
+      : "[Read-only aside]";
+
+  const lines: string[] = [header];
+  if (anchorStale) {
+    lines.push(
+      "(The main thread has continued since that message; reconcile with current context and repo state.)",
+    );
+  }
+
+  let prevAsked: string | undefined;
+  for (const s of sources) {
+    let sourceHeader: string;
+    if (s.unloaded) {
+      sourceHeader = "— aside advisor (read-only aside; excerpt):";
+    } else if (s.contextMode === "fork") {
+      if (s.forkedFromAgentId && s.forkedFromAgentId === recipient.id) {
+        sourceHeader = `— ${s.agentName} (a read-only branch of YOU, forked at that message; separate session):`;
+      } else {
+        sourceHeader = `— ${s.agentName} (read-only branch of ${s.agentName} forked at that message):`;
+      }
+    } else if (s.agentName === recipient.name) {
+      const sameModel = Boolean(
+        s.agentModel && recipient.model && s.agentModel === recipient.model,
+      );
+      sourceHeader = `— ${s.agentName} (separate fresh read-only advisor using your ${sameModel ? "name/model" : "name"}; no memory of this thread):`;
+    } else {
+      sourceHeader = `— ${s.agentName} (fresh read-only advisor; saw only the anchored message and this aside):`;
+    }
+    lines.push(sourceHeader);
+    const asked = s.unloaded ? undefined : s.asked?.trim();
+    if (asked && asked !== prevAsked) {
+      lines.push(`  Asked: "${asked}"`);
+    }
+    prevAsked = asked || undefined;
+    lines.push(s.content.trim());
+  }
+
+  const body = lines.join("\n");
   const trimmed = userText.trim();
   return trimmed ? `${body}\n\n${trimmed}` : body;
 }

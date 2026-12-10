@@ -693,7 +693,12 @@ describe("Aside composer, selectors, and protocol", () => {
         anchorMessageId: "m1",
         anchor: { messageId: "m1", author: "Lead", content: "Anchor" },
         advisors: {
-          adv1: { agentId: "adv1", presetName: "Perseus", readOnlyEnforcement: "advisory" },
+          adv1: {
+            agentId: "adv1",
+            presetName: "Perseus",
+            readOnlyEnforcement: "advisory",
+            contextMode: "fork",
+          },
           adv2: { agentId: "adv2", presetName: "Allen", readOnlyEnforcement: "hard" },
         },
         turnCount: 1,
@@ -788,17 +793,25 @@ describe("Aside composer, selectors, and protocol", () => {
     fireEvent.click(view.getByRole("button", { pressed: true }));
     expect(textarea.placeholder).toBe("Ask aside, or @mention an advisor...");
 
-    // @mention popup includes current advisors, parent agent, presets, and usable models (e.g. @carb -> gemini 4 carbon).
+    // @mention popup in aside scope lists ONLY seated participants, with muted (fork) modifier and clean insertion.
     fireEvent.change(textarea, { target: { value: "@", selectionStart: 1 } });
-    const mentionNames = [...view.container.querySelectorAll(".mention-name")].map(
-      (n) => n.textContent,
-    );
-    expect(mentionNames).toEqual(["Perseus", "Allen", "Lead", "Shorekeeper", "gemini 4 carbon"]);
+    const mentionItems = [...view.container.querySelectorAll(".mention-item")];
+    expect(mentionItems.map((n) => n.querySelector(".mention-name")?.textContent)).toEqual([
+      "Perseus",
+      "Allen",
+    ]);
+    expect(mentionItems[0].querySelector(".mention-context")?.textContent).toBe("(fork)");
+    expect(mentionItems[1].querySelector(".mention-context")).toBeNull();
+    expect(view.container.querySelector(".mention-popup .aside-model-empty-circle")).toBeNull();
 
+    // Unseated model/preset queries return no mention popup rows.
     fireEvent.change(textarea, { target: { value: "@carb", selectionStart: 5 } });
-    expect([...view.container.querySelectorAll(".mention-name")].map((n) => n.textContent)).toEqual(
-      ["gemini 4 carbon"],
-    );
+    expect(view.container.querySelectorAll(".mention-item")).toHaveLength(0);
+
+    // Selecting a forked participant inserts clean "@Perseus " (never "(fork)").
+    fireEvent.change(textarea, { target: { value: "@Per", selectionStart: 4 } });
+    fireEvent.click(view.container.querySelector(".mention-item")!);
+    expect(textarea.value).toBe("@Perseus ");
 
     // [+] opens AsideModelList in live mode; an unjoined model only stages
     // locally until the quiet confirm footer sends the invite.

@@ -34,6 +34,7 @@ export {
   isAcceptedAsideReply,
   isAsideGuestModel,
   isAsideGuestName,
+  isAsideGuestPoolExhausted,
   projectAsideDisplayItems,
   resolveAsidePersona,
 } from "../../../shared/aside";
@@ -144,6 +145,8 @@ export interface MessageQuote {
   asideId?: string;
   anchorMessageId?: string;
   anchorPreview?: string;
+  anchorAuthor?: string;
+  anchorStale?: boolean;
 }
 
 // A project's objectives (server: project/objectives.ts).
@@ -293,6 +296,7 @@ export interface Message {
   aside?: AsideMessageMeta;
   asideDivider?: AsideDividerMeta;
   localCommand?: boolean;
+  forkableSessionId?: string;
 }
 
 export interface AgentInfo {
@@ -326,9 +330,9 @@ export interface AgentInfo {
   context?: ContextUsage | null;
   // The scheduled wake-up it sleeps until.
   wake?: { at: number; reason: string } | null;
-  // The reply an aside fork may branch from right now; null when the agent
-  // is busy, not Pi, or its session already advanced past its last reply.
-  forkableMessageId?: string | null;
+  // Active Pi session id eligible for aside forking; null when busy, not Pi,
+  // or its session cannot be forked right now.
+  forkableSessionId?: string | null;
   handoff?: AgentHandoffSeed;
 }
 

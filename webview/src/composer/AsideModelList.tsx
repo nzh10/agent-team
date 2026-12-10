@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEven
 import {
   ASIDE_GUEST_LIMIT,
   isAsideGuestModel,
+  isAsideGuestPoolExhausted,
   resolveAsidePersona,
   type AgentInfo,
   type AgentPreset,
@@ -305,7 +306,12 @@ export function AsideModelList({
     return { usedNames: set, usedGuestCount: guests };
   }, [scope, activeAside, parentWorkspace.agents, presets, stagedLivePicks]);
 
-  const guestsExhausted = usedGuestCount >= ASIDE_GUEST_LIMIT;
+  const guestsExhausted = isAsideGuestPoolExhausted({
+    parentAgents: parentWorkspace.agents,
+    presets,
+    usedNames,
+    usedGuestCount,
+  });
 
   // Persona + default effort resolution shared by draft picks and invites.
   const buildPick = (entry: ModelRowEntry): DraftAsidePick | undefined => {
@@ -434,9 +440,12 @@ export function AsideModelList({
     const isDisabled = Boolean(joinedAgent) || inviting || isGuestCapped;
     const canFork = Boolean(
       anchorAgentId &&
-      anchorMessageId &&
       entry.parentAgent?.id === anchorAgentId &&
-      entry.parentAgent.forkableMessageId === anchorMessageId,
+      entry.parentAgent.forkableSessionId &&
+      resolvedAnchorMessage?.kind === "agent" &&
+      resolvedAnchorMessage.status === "done" &&
+      resolvedAnchorMessage.forkableSessionId === entry.parentAgent.forkableSessionId &&
+      (!resolvedAnchorMessage.model || resolvedAnchorMessage.model === entry.parentAgent.model),
     );
     const isFork = activePick?.contextMode === "fork";
     // A fork picked while it was available must stay visible (never silently
@@ -476,6 +485,7 @@ export function AsideModelList({
         <div className="aside-model-row-top">
           <div
             className="aside-model-main"
+            title={isGuestCapped ? `Guest limit reached (${ASIDE_GUEST_LIMIT} max)` : undefined}
             onClick={() => {
               if (!isDisabled) handleRowClick(entry);
             }}
@@ -500,44 +510,39 @@ export function AsideModelList({
               <span className="clip aside-model-name">{modelShort}</span>
               {personaName && <span className="clip aside-model-persona">{personaName}</span>}
               {!isSelected && isParentModel && (
-                <span className="aside-model-fresh-tag">· fresh</span>
+                <span className="aside-model-fresh-tag">(fresh)</span>
               )}
               {joinedFork && (
-                <span className="aside-model-fresh-tag aside-model-fork-tag">· fork</span>
+                <span className="aside-model-fresh-tag aside-model-fork-tag">(fork)</span>
               )}
             </button>
             {Boolean(activePick) && !joinedAgent && (canFork || isFork) && (
-              <>
-                <span className="aside-model-dot" aria-hidden="true">
-                  ·
+              <button
+                type="button"
+                className={`aside-model-ctx-toggle${isFork ? " is-fork" : ""}${isForkStale ? " is-fork-stale" : ""}`}
+                disabled={inviting}
+                aria-pressed={isFork}
+                aria-label={
+                  isForkStale
+                    ? "Fork is no longer available for this message — click to switch to fresh"
+                    : isFork
+                      ? "Fork context active. Switch to fresh context"
+                      : "Fresh context. Switch to fork context"
+                }
+                title={
+                  isForkStale
+                    ? "Fork is no longer available for this message — click to switch to fresh"
+                    : isFork
+                      ? "Forked from the anchored reply — switch to fresh context"
+                      : "Fresh context — switch to fork from the anchored reply"
+                }
+                onClick={toggleContextMode}
+              >
+                <span className="aside-model-ctx-label">{isFork ? "fork" : "fresh"}</span>
+                <span className="aside-model-ctx-caret" aria-hidden="true">
+                  ▾
                 </span>
-                <button
-                  type="button"
-                  className={`aside-model-ctx-toggle${isFork ? " is-fork" : ""}${isForkStale ? " is-fork-stale" : ""}`}
-                  disabled={inviting}
-                  aria-pressed={isFork}
-                  aria-label={
-                    isForkStale
-                      ? "Fork is no longer available because this thread moved on — click to switch to fresh"
-                      : isFork
-                        ? "Fork context active. Switch to fresh context"
-                        : "Fresh context. Switch to fork context"
-                  }
-                  title={
-                    isForkStale
-                      ? "Fork is no longer available because this thread moved on — click to switch to fresh"
-                      : isFork
-                        ? "Forked from the anchored reply — switch to fresh context"
-                        : "Fresh context — switch to fork from the anchored reply"
-                  }
-                  onClick={toggleContextMode}
-                >
-                  <span className="aside-model-ctx-label">{isFork ? "fork" : "fresh"}</span>
-                  <span className="aside-model-ctx-caret" aria-hidden="true">
-                    ▾
-                  </span>
-                </button>
-              </>
+              </button>
             )}
           </div>
           {isSelected && (

@@ -21,9 +21,9 @@ export interface WorkspaceGroup {
   status: GroupStatus;
 }
 
-function groupStatus(workspaces: Workspace[]): GroupStatus {
-  const states = workspaces.map(workspaceStatus);
-  for (const s of ["working", "waiting", "sleeping"] as const) {
+function groupStatus(workspaces: Workspace[], asideBusyIds?: ReadonlySet<string>): GroupStatus {
+  const states = workspaces.map((w) => workspaceStatus(w, asideBusyIds));
+  for (const s of ["working", "waiting", "sleeping", "aside"] as const) {
     if (states.includes(s)) return s;
   }
   return "idle";
@@ -51,6 +51,7 @@ export function archivedWorkspaces(workspaces: Workspace[], projects: Project[] 
 export function groupWorkspaces(
   workspaces: Workspace[],
   projects: Project[] = [],
+  asideBusyIds?: ReadonlySet<string>,
 ): WorkspaceGroup[] {
   const byId = new Map(projects.map((p) => [p.id, p]));
   const byKey = new Map<string, { live: Workspace[]; archived: Workspace[] }>();
@@ -80,8 +81,10 @@ export function groupWorkspaces(
       archived,
       lastActive: Math.max(...[...live, ...archived].map(lastActive)),
       createdAt: project?.createdAt ?? Math.min(...live.map((w) => w.createdAt)),
-      running: live.some((w) => w.agents.some((a) => a.busy || isAgentActive(a))),
-      status: groupStatus(live),
+      running: live.some(
+        (w) => Boolean(asideBusyIds?.has(w.id)) || w.agents.some((a) => a.busy || isAgentActive(a)),
+      ),
+      status: groupStatus(live, asideBusyIds),
     });
   }
   groups.sort(

@@ -106,9 +106,12 @@ export function ForwardReference({
   const jump = canJumpAside || canJumpStandard;
   const ForwardRef = jump ? "button" : "div";
 
-  const agentLabel = sources
-    ? `Aside · ${sources.map((s) => s.agentName).join(" · ")}`
-    : forward.fromAgent;
+  const sourcesLabel = sources
+    ? sources
+        .map((s) => (s.contextMode === "fork" ? `${s.agentName} (fork)` : s.agentName))
+        .join(", ")
+    : "";
+  const ariaAuthor = sources ? `Aside: ${sourcesLabel}` : forward.fromAgent;
   const singleSourcePrefix =
     sources?.length === 1 && sources[0].agentName ? `${sources[0].agentName}: ` : "";
   const previewText =
@@ -144,37 +147,56 @@ export function ForwardReference({
         type: "button" as const,
         title: asideId ? "Jump to quoted aside reply" : "Jump to quoted message",
         ...telemetryTarget("chat.quote_jump"),
-        "aria-label": `Jump to quoted message from ${agentLabel}: ${previewText}`,
+        "aria-label": `Jump to quoted message from ${ariaAuthor}: ${previewText}`,
         onClick: handleClick,
       })}
     >
       <span className="forward-ref-icon">↩</span>
+      {sources && <span className="forward-ref-kind">Aside</span>}
       <span className="forward-ref-agent">
         {sources ? (
-          <span className="forward-ref-avatars">
-            {sources.slice(0, 4).map((s) => (
-              <Avatar
-                key={s.messageId}
-                avatar={s.agentAvatar ?? s.agentName.slice(0, 1)}
-                color={agents.find((a) => a.name === s.agentName)?.color ?? "transparent"}
-                name={s.agentName}
-                size={16}
-                inline
-              />
-            ))}
-          </span>
+          <>
+            <span className="forward-ref-avatars">
+              {sources.slice(0, 4).map((s) => (
+                <Avatar
+                  key={s.messageId}
+                  avatar={s.agentAvatar ?? s.agentName.slice(0, 1)}
+                  color={agents.find((a) => a.name === s.agentName)?.color ?? "transparent"}
+                  name={s.agentName}
+                  size={16}
+                  inline
+                />
+              ))}
+            </span>
+            <span className="forward-ref-names">
+              {sources.map((s, i) => (
+                <span key={s.messageId} className="forward-ref-source">
+                  {i > 0 && ", "}
+                  {s.agentName}
+                  {s.contextMode === "fork" && (
+                    <>
+                      {" "}
+                      <span className="forward-ref-mod">(fork)</span>
+                    </>
+                  )}
+                </span>
+              ))}
+            </span>
+          </>
         ) : (
-          <Avatar
-            avatar={forward.fromAvatar}
-            color={
-              (!crossSession && agents.find((a) => a.name === forward.fromAgent)?.color) ||
-              "transparent"
-            }
-            name={forward.fromAgent}
-            size={16}
-          />
+          <>
+            <Avatar
+              avatar={forward.fromAvatar}
+              color={
+                (!crossSession && agents.find((a) => a.name === forward.fromAgent)?.color) ||
+                "transparent"
+              }
+              name={forward.fromAgent}
+              size={16}
+            />
+            {forward.fromAgent}
+          </>
         )}
-        {agentLabel}
       </span>
       <span className="clip forward-ref-preview">{previewText}</span>
     </ForwardRef>

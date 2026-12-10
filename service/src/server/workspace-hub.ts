@@ -1,4 +1,11 @@
 import * as path from "path";
+import {
+  clipAsidePreview,
+  projectAsideDisplayItems,
+  type AsideContextMode,
+  type AsideQuoteSource,
+} from "../../../shared/aside";
+import { shortModel } from "../../../shared/models";
 import type { AppConfig } from "../config/config";
 import {
   MODEL_OPTIONS,
@@ -11,7 +18,7 @@ import type { ProjectHost, ProjectManager } from "../project/manager";
 import type { PushCues } from "../push/cues";
 import type { GitScanner } from "../repo/scanner";
 import type { HostRegistry } from "../session/host";
-import type { CommandInfo } from "../session/types";
+import type { CommandInfo, MessageStatus } from "../session/types";
 import type { HistoryResidency } from "../workspace/history-residency";
 import type { ScheduleStore } from "../workspace/schedule-store";
 import type {
@@ -21,8 +28,8 @@ import type {
   QuoteSource,
   AgentInfo,
 } from "../workspace/types";
-import { Workspace, type WorkspaceCallbacks } from "../workspace/workspace";
-import type { AsideHub } from "./aside-hub";
+import { originLabel, Workspace, type WorkspaceCallbacks } from "../workspace/workspace";
+import { matchParticipantModelMention, type AsideHub } from "./aside-hub";
 import { mergeLocalCommands } from "./commands";
 import { DEPLOY_RETRY } from "./deploy-control";
 import { piSessionConfig, type ModelCatalog, type ModelDiscoverySnapshot } from "./model-discovery";
@@ -267,34 +274,210 @@ export class WorkspaceHub {
     const workspace = this.deps.registry.root(workspaceId);
     if (!workspace) throw new Error("Workspace not found");
     if (!this.unarchiveWorkspace(workspace)) throw new Error("Workspace could not be loaded");
-    const resolvedQuote = quote ? this.hydrateAsideQuote(quote) : undefined;
+    const resolvedQuote = quote ? this.hydrateAsideQuote(quote, workspace) : undefined;
     const quoteSource =
-      resolvedQuote?.workspaceId && resolvedQuote.workspaceId !== workspaceId
+      !resolvedQuote?.sources?.length &&
+      resolvedQuote?.workspaceId &&
+      resolvedQuote.workspaceId !== workspaceId
         ? this.quoteSource(resolvedQuote)
         : undefined;
     await workspace.sendMessage(content, target, images, resolvedQuote, onAccepted, quoteSource);
     this.deps.residency.schedule(workspaceId);
   }
 
-  private hydrateAsideQuote(quote: MessageQuote): MessageQuote {
-    if (!quote.sources?.length) return quote;
-    let changed = false;
-    const sources = quote.sources.map((source) => {
-      const asideId = source.workspaceId || quote.asideId;
-      const aside = asideId ? this.deps.registry.aside(asideId) : undefined;
-      if (!aside || !this.deps.residency.load(aside)) return source;
-      const fullContent = aside.findMessage(source.messageId)?.content;
-      if (fullContent && fullContent !== source.content) {
-        changed = true;
-        return { ...source, content: fullContent };
+  private hydrateAsideQuote(quote: MessageQuote, targetWorkspace: Workspace): MessageQuote {
+    const fallbackAsideId =
+      quote.asideId ||
+      (quote.workspaceId && this.deps.registry.aside(quote.workspaceId)
+        ? quote.workspaceId
+        : undefined);
+    const rawSources: AsideQuoteSource[] | undefined = quote.sources?.length
+      ? quote.sources
+      : fallbackAsideId
+        ? [
+            {
+              workspaceId: fallbackAsideId,
+              messageId: quote.messageId,
+              agentId: quote.agentId ?? "",
+              agentName: "",
+              content: quote.content,
+            },
+          ]
+        : undefined;
+    if (!rawSources?.length) return quote;
+
+    const displayOrderByAside = new Map<string, Map<string, number>>();
+    const participantMatcherByAside = new Map<string, { names: string[]; models: string[] }>();
+    const getAsideOrder = (aside: Workspace): Map<string, number> => {
+      let map = displayOrderByAside.get(aside.id);
+      if (!map) {
+        map = new Map<string, number>();
+        let idx = 0;
+        for (const item of projectAsideDisplayItems(aside.messages)) {
+          if (item.kind === "agent") {
+            map.set(item.message.id, idx++);
+          }
+        }
+        displayOrderByAside.set(aside.id, map);
       }
-      return source;
-    });
-    if (!changed) return quote;
+      return map;
+    };
+    const getAsideParticipants = (aside: Workspace): { names: string[]; models: string[] } => {
+      let info = participantMatcherByAside.get(aside.id);
+      if (!info) {
+        const names: string[] = [];
+        const models: string[] = [];
+        for (const entry of aside.agents.values()) {
+          names.push(entry.info.name);
+          const model = entry.info.model.trim();
+          if (model) models.push(model);
+          const presetName = aside.aside?.advisors[entry.info.id]?.presetName;
+          if (presetName) names.push(presetName);
+        }
+        const uniqueModels = [...new Set(models)];
+        for (const model of uniqueModels) {
+          const short = shortModel(model);
+          if (matchParticipantModelMention(short, uniqueModels)) names.push(short);
+        }
+        info = { names, models: uniqueModels };
+        participantMatcherByAside.set(aside.id, info);
+      }
+      return info;
+    };
+
+    let primaryAside: Workspace | undefined;
+    let bundleAsideId: string | undefined = quote.asideId || undefined;
+    const hydrated: Array<{ order: number; origIndex: number; source: AsideQuoteSource }> = [];
+    for (const [origIndex, source] of rawSources.entries()) {
+      const asideId = source.workspaceId || quote.asideId || fallbackAsideId;
+      if (asideId) {
+        if (bundleAsideId && asideId !== bundleAsideId) {
+          throw new Error("Quoted aside bundle must belong to a single aside");
+        }
+        bundleAsideId = asideId;
+      }
+      const aside = asideId ? this.deps.registry.aside(asideId) : undefined;
+      const loaded = Boolean(aside?.aside && this.deps.residency.load(aside));
+      if (!loaded || !aside?.aside) {
+        hydrated.push({
+          order: Number.MAX_SAFE_INTEGER,
+          origIndex,
+          source: {
+            workspaceId: asideId ?? source.workspaceId,
+            messageId: source.messageId,
+            agentId: "",
+            agentName: "aside advisor",
+            content: source.content,
+            unloaded: true as const,
+          } satisfies AsideQuoteSource,
+        });
+        continue;
+      }
+      const msg = aside.findMessage(source.messageId);
+      // When the aside transcript is loaded, require a verified advisor reply;
+      // never lend authoritative aside provenance to missing or non-advisor rows.
+      if (!msg || msg.kind !== "agent" || !msg.agentId) {
+        continue;
+      }
+      if (!primaryAside) primaryAside = aside;
+      const agentId = msg.agentId;
+      const agent = aside.agents.get(agentId)?.info;
+      const advisorMeta = aside.aside.advisors[agentId];
+      const contextMode: AsideContextMode = advisorMeta?.contextMode === "fork" ? "fork" : "fresh";
+      const forkedFromAgentId =
+        contextMode === "fork" && aside.aside.parentWorkspaceId === targetWorkspace.id
+          ? advisorMeta?.forkedFrom?.agentId
+          : undefined;
+      const replyToMsg = msg.replyTo ? aside.findMessage(msg.replyTo) : undefined;
+      const participants = getAsideParticipants(aside);
+      const asked =
+        replyToMsg?.kind === "user"
+          ? stripLeadingAsideMentions(replyToMsg.content, participants.names, participants.models)
+          : undefined;
+      const order = getAsideOrder(aside).get(msg.id) ?? Number.MAX_SAFE_INTEGER;
+      hydrated.push({
+        order,
+        origIndex,
+        source: {
+          workspaceId: aside.id,
+          messageId: msg.id,
+          agentId,
+          agentName: agent?.name ?? "aside advisor",
+          ...(agent?.model ? { agentModel: agent.model } : {}),
+          ...(agent?.avatar !== undefined && { agentAvatar: agent.avatar }),
+          ...(agent?.color !== undefined && { agentColor: agent.color }),
+          content: msg.content,
+          contextMode,
+          ...(forkedFromAgentId ? { forkedFromAgentId } : {}),
+          ...(asked ? { asked } : {}),
+        } satisfies AsideQuoteSource,
+      });
+    }
+
+    if (!hydrated.length) {
+      throw new Error("Quoted aside reply not found");
+    }
+
+    hydrated.sort((a, b) => a.order - b.order || a.origIndex - b.origIndex);
+    const sources = hydrated.map((h) => h.source);
+
+    let anchorMessageId = quote.anchorMessageId;
+    let anchorPreview = quote.anchorPreview;
+    let anchorAuthor: string | undefined;
+    let anchorStale: boolean | undefined;
+
+    if (primaryAside?.aside) {
+      const asideState = primaryAside.aside;
+      anchorMessageId = asideState.anchorMessageId;
+      anchorPreview = asideState.anchor.content;
+      const parent = this.deps.registry.root(asideState.parentWorkspaceId);
+      const parentLoaded = Boolean(parent && this.deps.residency.load(parent));
+      if (parentLoaded && parent) {
+        const anchorIdx = parent.messages.findIndex((m) => m.id === asideState.anchorMessageId);
+        const anchorMsg = anchorIdx >= 0 ? parent.messages[anchorIdx] : undefined;
+        if (anchorMsg) {
+          if (anchorMsg.kind === "agent") {
+            anchorAuthor =
+              (anchorMsg.agentId && parent.agents.get(anchorMsg.agentId)?.info.name) ||
+              asideState.anchor.author;
+          } else if (anchorMsg.kind === "user") {
+            anchorAuthor = anchorMsg.from ? originLabel(anchorMsg.from) : "User";
+          } else {
+            anchorAuthor = asideState.anchor.author;
+          }
+          let stale = false;
+          for (let i = anchorIdx + 1; i < parent.messages.length; i++) {
+            const m = parent.messages[i];
+            if (m.kind === "system" || m.localCommand) continue;
+            if (m.kind === "user" && parent.messages[i + 1]?.localCommand) continue;
+            if (ACCEPTED_AFTER_ANCHOR.has(m.status)) {
+              stale = true;
+              break;
+            }
+          }
+          anchorStale = stale;
+        } else {
+          anchorAuthor = asideState.anchor.author === "You" ? "User" : asideState.anchor.author;
+        }
+      } else {
+        anchorAuthor = asideState.anchor.author === "You" ? "User" : asideState.anchor.author;
+      }
+    }
+
     return {
-      ...quote,
-      sources,
+      messageId: sources[0]?.messageId ?? quote.messageId,
+      agentId: sources[0]?.agentId || null,
       content: sources[0]?.content ?? quote.content,
+      workspaceId: primaryAside?.id ?? fallbackAsideId ?? quote.workspaceId,
+      ...(quote.from ? { from: quote.from } : {}),
+      sources,
+      ...(primaryAside?.id || fallbackAsideId
+        ? { asideId: primaryAside?.id ?? fallbackAsideId }
+        : {}),
+      ...(anchorMessageId !== undefined ? { anchorMessageId } : {}),
+      ...(anchorPreview !== undefined ? { anchorPreview } : {}),
+      ...(anchorAuthor !== undefined ? { anchorAuthor } : {}),
+      ...(anchorStale !== undefined ? { anchorStale } : {}),
     };
   }
 
@@ -381,7 +564,6 @@ export class WorkspaceHub {
   }
 
   applyPanelTools(workspace: Workspace): void {
-    if (workspace.aside) return;
     const tools = this.deps.projects().toolsFor(workspace);
     for (const agent of workspace.agents.values()) agent.session.setPanelTools?.(tools);
   }
@@ -466,6 +648,8 @@ export class WorkspaceHub {
       quotaState: () => this.deps.quotaService.state(),
       workspaces: () => this.deps.registry.roots(),
       workspace: (id) => this.deps.registry.root(id),
+      asidesOf: (id) =>
+        [...this.deps.registry.asides()].filter((w) => w.aside?.parentWorkspaceId === id),
       createWorkspace: (name, cwd, link) => this.makeWorkspace(name, cwd, undefined, link),
       addAgent: (w, name, model, avatar, color, effort) =>
         this.addAgentTo(w, name, model, avatar, color, undefined, effort),
@@ -534,7 +718,7 @@ export class WorkspaceHub {
           workspaceId: wsId,
           agentId,
           streamAt,
-          forkableMessageId: null,
+          forkableSessionId: null,
         });
         const ws = this.deps.registry.root(wsId);
         if (ws) this.deps.projects().showAwaiting(ws);
@@ -543,21 +727,21 @@ export class WorkspaceHub {
           if (aside) this.touchAsideParent(aside);
         }
       },
-      onAgentIdle: (wsId, agentId, forkableMessageId) => {
+      onAgentIdle: (wsId, agentId, forkableSessionId) => {
         const ws = this.deps.registry.any(wsId);
         // The idle frame itself carries forkability so a connected browser
         // matches a fresh snapshot even if no agent_updated ever follows.
         const idleForkable =
-          forkableMessageId !== undefined
-            ? forkableMessageId
+          forkableSessionId !== undefined
+            ? forkableSessionId
             : ws?.agents.get(agentId)
-              ? (ws.agentInfo(ws.agents.get(agentId)!).forkableMessageId ?? null)
+              ? (ws.agentInfo(ws.agents.get(agentId)!).forkableSessionId ?? null)
               : null;
         this.deps.wsHub.broadcastUI({
           type: "agent_idle",
           workspaceId: wsId,
           agentId,
-          forkableMessageId: idleForkable,
+          forkableSessionId: idleForkable,
         });
         if (!ws) return;
         if (!ws.aside) {
@@ -658,10 +842,57 @@ export class WorkspaceHub {
       modelOptions: () => this.deps.catalog.models,
       piConfig: () => this.piConfig(),
       onSessionReplaced: (workspace, session) => {
-        if (!workspace.aside) session.setPanelTools?.(this.deps.projects().toolsFor(workspace));
+        session.setPanelTools?.(this.deps.projects().toolsFor(workspace));
       },
     };
   }
+}
+
+const ACCEPTED_AFTER_ANCHOR = new Set<MessageStatus>(["done", "streaming"]);
+const ASKED_MENTION_BOUNDARY = /^$|[\s.,，。：:;；!?！？]/;
+
+function stripLeadingAsideMentions(
+  raw: string,
+  knownNames: readonly string[],
+  participantModels: readonly string[],
+): string | undefined {
+  const sortedNames = [...new Set(knownNames.map((t) => t.trim()).filter(Boolean))].sort(
+    (a, b) => b.length - a.length,
+  );
+  let rest = raw.trimStart();
+  while (rest.startsWith("@")) {
+    const afterAt = rest.slice(1);
+    const afterAtLower = afterAt.toLowerCase();
+    const matchedName = sortedNames.find((token) => {
+      const lower = token.toLowerCase();
+      return (
+        afterAtLower.startsWith(lower) &&
+        ASKED_MENTION_BOUNDARY.test(afterAt.slice(token.length, token.length + 1))
+      );
+    });
+    if (matchedName) {
+      rest = afterAt
+        .slice(matchedName.length)
+        .replace(/^[.,，。：:;；!?！？]+/, "")
+        .trimStart();
+      continue;
+    }
+    const tokenMatch = rest.match(/^@([^\s]+)/);
+    if (tokenMatch) {
+      const rawToken = tokenMatch[1];
+      const stripped = rawToken.replace(/[.,，。：:;；!?！？]+$/, "");
+      if (
+        matchParticipantModelMention(rawToken, participantModels) ||
+        (stripped && matchParticipantModelMention(stripped, participantModels))
+      ) {
+        rest = rest.slice(tokenMatch[0].length).trimStart();
+        continue;
+      }
+    }
+    break;
+  }
+  const clipped = clipAsidePreview(rest, 200);
+  return clipped || undefined;
 }
 
 function genId(prefix: string): string {

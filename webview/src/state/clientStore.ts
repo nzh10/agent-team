@@ -781,14 +781,14 @@ export class ClientStore {
           lastStreamAt: agent.lastStreamAt,
           compacting: agent.compacting,
           retryLabel: agent.retryLabel,
-          // agent_info always carries forkableMessageId (null included); frames
-          // omitting it keep ours, except a model change invalidates the anchor.
-          forkableMessageId:
-            "forkableMessageId" in agent
-              ? (agent.forkableMessageId ?? null)
+          // agent_info always carries forkableSessionId (null included); frames
+          // omitting it keep ours, except a model change invalidates the session.
+          forkableSessionId:
+            "forkableSessionId" in agent
+              ? (agent.forkableSessionId ?? null)
               : agent.model !== a.model
                 ? null
-                : a.forkableMessageId,
+                : a.forkableSessionId,
         }));
         break;
       }
@@ -813,12 +813,12 @@ export class ClientStore {
             queued: queued ?? w.queued,
             ...(forkTarget &&
               !localCommand &&
-              w.agents.some((a) => a.id === forkTarget && a.forkableMessageId) && {
+              w.agents.some((a) => a.id === forkTarget && a.forkableSessionId) && {
                 agents: keepList(
                   w.agents,
                   w.agents.map((a) =>
-                    a.id === forkTarget && a.forkableMessageId
-                      ? keepRecord(a, { ...a, forkableMessageId: null })
+                    a.id === forkTarget && a.forkableSessionId
+                      ? keepRecord(a, { ...a, forkableSessionId: null })
                       : a,
                   ),
                 ),
@@ -853,7 +853,7 @@ export class ClientStore {
           canSwitchBackend: false,
           lastStreamAt: streamAt,
           retryLabel: undefined,
-          forkableMessageId: null,
+          forkableSessionId: null,
         }));
         break;
       }
@@ -866,12 +866,12 @@ export class ClientStore {
           compacting: undefined,
           lastStreamAt: undefined,
           retryLabel: undefined,
-          // The idle frame carries the server forkable id, so we match a fresh
-          // snapshot even when no agent_updated follows.
-          forkableMessageId:
-            "forkableMessageId" in msg
-              ? ((msg.forkableMessageId as string | null | undefined) ?? null)
-              : a.forkableMessageId,
+          // The idle frame carries the server forkable session id, so we match
+          // a fresh snapshot even when no agent_updated follows.
+          forkableSessionId:
+            "forkableSessionId" in msg
+              ? ((msg.forkableSessionId as string | null | undefined) ?? null)
+              : a.forkableSessionId,
         }));
         break;
 
@@ -890,7 +890,7 @@ export class ClientStore {
           agents: keepList(
             w.agents,
             w.agents.map((a) =>
-              keepRecord(a, { ...a, context: undefined, forkableMessageId: null }),
+              keepRecord(a, { ...a, context: undefined, forkableSessionId: null }),
             ),
           ),
           messages: keepList(w.messages, []),
@@ -934,7 +934,7 @@ export class ClientStore {
         this.updateAgent(workspaceId, agentId, (a) => ({
           ...a,
           state,
-          ...(state !== "idle" && { forkableMessageId: null }),
+          ...(state !== "idle" && { forkableSessionId: null }),
         }));
         break;
       }
@@ -1237,12 +1237,12 @@ export class ClientStore {
         ...w,
         queued: (msg.queued as boolean | undefined) ?? w.queued,
         ...(queueClearsForkable &&
-          w.agents.some((a) => a.id === queuedFor && a.forkableMessageId) && {
+          w.agents.some((a) => a.id === queuedFor && a.forkableSessionId) && {
             agents: keepList(
               w.agents,
               w.agents.map((a) =>
-                a.id === queuedFor && a.forkableMessageId
-                  ? keepRecord(a, { ...a, forkableMessageId: null })
+                a.id === queuedFor && a.forkableSessionId
+                  ? keepRecord(a, { ...a, forkableSessionId: null })
                   : a,
               ),
             ),
@@ -1265,6 +1265,10 @@ export class ClientStore {
                     quote: (msg.quote as MessageQuote | null) ?? undefined,
                   }),
                   ...("aside" in msg && { aside: msg.aside as Message["aside"] }),
+                  ...("forkableSessionId" in msg && {
+                    forkableSessionId:
+                      (msg.forkableSessionId as string | null | undefined) ?? undefined,
+                  }),
                   ...(m.kind === "user" && { pendingDelivery }),
                   ...(events && { events }),
                   ...(context !== undefined && { context }),

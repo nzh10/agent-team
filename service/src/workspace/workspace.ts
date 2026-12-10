@@ -30,7 +30,7 @@ import * as path from "node:path";
 import {
   clipAsidePreview,
   computeAsideSummary,
-  formatBundleQuotePrompt,
+  formatAsideQuotePrompt,
   type AsideSummaryAgent,
 } from "../../../shared/aside";
 import { isOutstandingSubagentStatus } from "../../../shared/subagent-status";
@@ -147,7 +147,7 @@ export interface WorkspaceCallbacks extends DispatchCallbacks {
     status: MessageStatus,
     content: string,
     events?: StreamEvent[],
-    patch?: Partial<Pick<Message, "context" | "effort" | "thinking">> & {
+    patch?: Partial<Pick<Message, "context" | "effort" | "thinking" | "forkableSessionId">> & {
       queuedFor?: string | null;
       quote?: MessageQuote | null;
       steering?: boolean;
@@ -165,7 +165,7 @@ export interface WorkspaceCallbacks extends DispatchCallbacks {
   ) => void;
   onLeadStop?: (workspace: Workspace, agentId?: string) => void;
   onAgentBusy?: (wsId: string, agentId: string, streamAt: number) => void;
-  onAgentIdle?: (wsId: string, agentId: string, forkableMessageId?: string | null) => void;
+  onAgentIdle?: (wsId: string, agentId: string, forkableSessionId?: string | null) => void;
   prepareManualInput?: (
     workspace: Workspace,
     agentId: string,
@@ -601,7 +601,7 @@ export class Workspace {
     this.cb?.onAgentIdle?.(
       this.id,
       entry.info.id,
-      this.forkableMessageId(entry, entry.session.getState()),
+      this.forkableSessionId(entry, entry.session.getState()),
     );
   }
 
@@ -616,7 +616,7 @@ export class Workspace {
     status = message.status,
     content = message.content,
     events?: StreamEvent[],
-    patch?: Partial<Pick<Message, "context" | "effort" | "thinking">> & {
+    patch?: Partial<Pick<Message, "context" | "effort" | "thinking" | "forkableSessionId">> & {
       quote?: MessageQuote | null;
     },
   ): void {
@@ -643,7 +643,7 @@ export class Workspace {
   private finishMessage(
     msg: Message,
     status: MessageStatus,
-    patch?: Partial<Pick<Message, "context" | "effort" | "thinking">>,
+    patch?: Partial<Pick<Message, "context" | "effort" | "thinking" | "forkableSessionId">>,
   ): void {
     this.finished(msg, status, msg.content, msg.events, patch);
   }
@@ -997,6 +997,10 @@ export class Workspace {
               context: currentMsg.context,
               effort: event.effort || undefined,
               thinking: event.thinking || undefined,
+              forkableSessionId:
+                terminalStatus === "done" && !currentMsg.localCommand
+                  ? currentMsg.piForkAnchor?.sessionId
+                  : undefined,
             }),
           );
           this.cb?.onLeadTerminal?.(this, entry.info.id, currentMsg, !!event.interrupted, true);
@@ -1736,7 +1740,14 @@ export class Workspace {
     let prompt = cleanContent;
     let forwardRef: ForwardRef | undefined;
     if (quote?.sources?.length) {
-      prompt = formatBundleQuotePrompt(quote.anchorPreview ?? "", quote.sources, cleanContent);
+      prompt = formatAsideQuotePrompt({
+        anchorPreview: quote.anchorPreview ?? "",
+        anchorAuthor: quote.anchorAuthor,
+        anchorStale: quote.anchorStale,
+        sources: quote.sources,
+        recipient: { id: agent.info.id, name: agent.info.name, model: agent.info.model },
+        userText: cleanContent,
+      });
       forwardRef = {
         messageId: quote.messageId || quote.sources[0].messageId,
         ...(quote.workspaceId && { workspaceId: quote.workspaceId }),
@@ -1746,6 +1757,7 @@ export class Workspace {
           agentName: s.agentName,
           ...(s.agentAvatar !== undefined && { agentAvatar: s.agentAvatar }),
           messageId: s.messageId,
+          ...(s.contextMode !== undefined && { contextMode: s.contextMode }),
         })),
         fromAgent: quote.sources.length === 1 ? quote.sources[0].agentName : "Aside",
         fromAvatar: quote.sources[0]?.agentAvatar ?? "",
@@ -1754,7 +1766,7 @@ export class Workspace {
             ? clipAsidePreview(quote.sources[0].content, 80)
             : quote.sources
                 .map((s) => `${s.agentName}: ${clipAsidePreview(s.content, 60)}`)
-                .join(" · "),
+                .join(" | "),
       };
     } else if (quote) {
       const sourceId = quote.workspaceId;
@@ -2276,7 +2288,7 @@ export class Workspace {
         effortLevels: this.effortLevels(a, a.info.model) ?? [],
         fast: Boolean(state.config.fast),
         backgroundTasks: a.session.backgroundTaskList ?? [],
-        forkableMessageId: this.forkableMessageId(a, state),
+        forkableSessionId: this.forkableSessionId(a, state),
         context,
         wake: a.session.wake ?? null,
       }),
@@ -2285,13 +2297,13 @@ export class Workspace {
 
   // Admission probe sharing agentInfo logic; allowArchived for sendAside's
   // load-before-unarchive, while the projection keeps archived null.
-  forkableMessageIdFor(a: AgentEntry, opts?: { allowArchived?: boolean }): string | null {
-    return this.forkableMessageId(a, a.session.getState(), opts);
+  forkableSessionIdFor(a: AgentEntry, opts?: { allowArchived?: boolean }): string | null {
+    return this.forkableSessionId(a, a.session.getState(), opts);
   }
 
-  // Forkable only if the last clean done Pi reply is still the current
-  // leaf, the agent is idle, and nothing of its is queued after it.
-  private forkableMessageId(
+  // Forkable when the agent is an idle Pi session on a valid on-disk JSONL
+  // file and nothing of its is queued or in flight.
+  private forkableSessionId(
     a: AgentEntry,
     state: SessionState,
     opts?: { allowArchived?: boolean },
@@ -2306,26 +2318,6 @@ export class Workspace {
     if (isRetryPending(a.dispatch.hold)) return null;
     if (a.turns.input?.stopped) return null;
     if (!state.sessionId || !state.sessionFile) return null;
-    let candidate: Message | undefined;
-    let candidateIndex = -1;
-    for (let i = this.messages.length - 1; i >= 0; i--) {
-      const m = this.messages[i];
-      if (m.kind !== "agent" || m.agentId !== a.info.id || m.localCommand) continue;
-      candidate = m;
-      candidateIndex = i;
-      break;
-    }
-    if (!candidate || candidate.status !== "done" || !candidate.piForkAnchor) return null;
-    if (candidate.model !== undefined && candidate.model !== a.info.model) return null;
-    const anchor = candidate.piForkAnchor;
-    if (anchor.sessionId !== state.sessionId || anchor.sessionFile !== state.sessionFile)
-      return null;
-    for (let i = candidateIndex + 1; i < this.messages.length; i++) {
-      const m = this.messages[i];
-      if (m.localCommand) continue;
-      if (m.agentId === a.info.id) return null;
-      if (m.queuedFor === a.info.id) return null;
-    }
     if (
       this.messages.some(
         (m) =>
@@ -2334,14 +2326,10 @@ export class Workspace {
       )
     )
       return null;
-    // On-disk leaf must still match the anchor; cached for projection,
-    // strict (uncached) for admission.
     const nativeSession = { id: state.sessionId, file: state.sessionFile };
-    const leafId = probeSessionLeafId(nativeSession, this.cwd, {
-      cached: !opts?.allowArchived,
-    });
-    if (leafId !== anchor.leafId) return null;
-    return candidate.id;
+    if (probeSessionLeafId(nativeSession, this.cwd, { cached: !opts?.allowArchived }) === null)
+      return null;
+    return state.sessionId;
   }
 
   // Undefined hides occupancy for fresh, cleared, and archived histories.

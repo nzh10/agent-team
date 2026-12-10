@@ -26,13 +26,13 @@ import {
 import { prepareSessionAttachments, type AttachedImage } from "../session/handle";
 import {
   createPiBranchedSession,
-  readSessionLeafId,
+  entriesStrict,
+  validatePiLeafChain,
   type NativeSession,
 } from "../session/pi-storage";
 import { resolveInstanceDir, yaatLayout } from "../storage/layout";
 import type { HostRegistry } from "../session/host";
 import type { PromptEnvelope } from "../session/types";
-import { selectDefaultModel } from "../session/model-selection";
 import type { SessionConfig } from "../session/types";
 import {
   buildAsidePrompt,
@@ -143,6 +143,43 @@ function uniquePresets(presets: readonly AgentPreset[]): AgentPreset[] {
   return out;
 }
 
+export function matchParticipantModelMention(
+  candidate: string,
+  participantModels: readonly string[],
+): string | undefined {
+  const needle = candidate.trim().toLowerCase();
+  if (!needle || !participantModels.length) return undefined;
+
+  const exact = participantModels.find((id) => id.toLowerCase() === needle);
+  if (exact) return exact;
+
+  if (sharedGeminiSlug(needle)) {
+    const matched = catalogMatch(participantModels, needle);
+    if (matched) return matched;
+  }
+  // A short @mention still identifies one model when Pi advertises both pool aliases.
+  const unique = (matches: string[]) =>
+    new Set(matches.map((id) => sharedGeminiSlug(id) ?? id)).size === 1 ? matches[0] : undefined;
+  const shortMatches = participantModels.filter((id) => shortModel(id).toLowerCase() === needle);
+  const short = unique(shortMatches);
+  if (short) return short;
+
+  const hyphenMatches = participantModels.filter(
+    (id) => shortModel(id).toLowerCase().replace(/\s+/g, "-") === needle,
+  );
+  const hyphen = unique(hyphenMatches);
+  if (hyphen) return hyphen;
+
+  const segmentSuffixMatches = participantModels.filter((id) => {
+    const lower = id.toLowerCase();
+    const hyphen = shortModel(id).toLowerCase().replace(/\s+/g, "-");
+    return (
+      lower.endsWith(`/${needle}`) || lower.endsWith(`-${needle}`) || hyphen.endsWith(`-${needle}`)
+    );
+  });
+  return unique(segmentSuffixMatches);
+}
+
 export class AsideHub {
   constructor(private readonly deps: AsideHubDeps) {}
 
@@ -168,7 +205,8 @@ export class AsideHub {
       throw new Error(`Invalid aside contextMode: ${String(m)}`);
   }
 
-  // Fail-closed: anchor author must be an idle Pi agent on the requested model, parked at the recorded leaf.
+  // Fail-closed: anchor author must be an idle Pi agent on the requested model
+  // with a valid on-disk leaf chain for the anchored reply.
   private validateForkRequest(
     parent: Workspace,
     anchorMsg: Message,
@@ -216,19 +254,17 @@ export class AsideHub {
       anchor.sessionFile !== state.sessionFile
     )
       fail("Fork aside anchor session no longer matches the author's current Pi session");
+    // allowArchived: parent unarchives only after fork succeeds.
+    if (parent.forkableSessionIdFor(entry, { allowArchived: true }) !== state.sessionId)
+      fail("Fork aside author's Pi session is not forkable right now");
     const native = { id: state.sessionId, file: state.sessionFile };
-    const leafId = readSessionLeafId(native, parent.cwd);
-    if (leafId !== anchor.leafId)
-      fail("Fork aside parent Pi session has advanced past the anchored reply");
-    // Must still be author's latest eligible reply; allowArchived: parent unarchives only after fork succeeds.
-    if (parent.forkableMessageIdFor(entry, { allowArchived: true }) !== anchorMsg.id)
-      fail("Fork aside anchor reply is no longer the author's latest eligible reply");
+    try {
+      validatePiLeafChain(entriesStrict(native, parent.cwd), anchor.leafId);
+    } catch {
+      fail("Fork aside anchor leaf is no longer valid in the author's Pi session");
+    }
     const origin = { workspaceId: parent.id, agentId: entry.info.id, messageId: anchorMsg.id };
-    return { entry, native, leafId, origin };
-  }
-
-  private modelIds(): string[] {
-    return this.deps.models().map((m) => m.id);
+    return { entry, native, leafId: anchor.leafId, origin };
   }
 
   private findLatestPriorReply(
@@ -278,69 +314,11 @@ export class AsideHub {
     );
   }
 
-  private resolveDefaultModelAndEffort(parent: Workspace): { model: string; effort?: string } {
-    const parentAgent = parent.resolveAgent();
-    if (parentAgent) return { model: parentAgent.info.model };
-    const cfg = this.deps.config();
-    const options = this.deps.models();
-    const selected = selectDefaultModel(
-      options.map((m) => m.id),
-      cfg.projects?.model,
-    );
-    const model = selected ?? MODEL_OPTIONS[0]?.id ?? "openai-codex/gpt-5.4";
-    const configuredEffort = cfg.projects?.effort;
-    const levels = effortLevelsForModel(model, options);
-    const effort =
-      selected !== undefined &&
-      model === cfg.projects?.model &&
-      configuredEffort &&
-      levels?.includes(configuredEffort) !== false
-        ? configuredEffort
-        : undefined;
-    return { model, effort };
-  }
-
-  private resolveDefaultModel(parent: Workspace): string {
-    return this.resolveDefaultModelAndEffort(parent).model;
-  }
-
-  private resolveModelMention(candidate: string): string | undefined {
-    const needle = candidate.trim().toLowerCase();
-    if (!needle) return undefined;
-    const models = this.modelIds();
-    if (!models.length) return undefined;
-
-    const exact = models.find((id) => id.toLowerCase() === needle);
-    if (exact) return exact;
-
-    if (sharedGeminiSlug(needle) && catalogMatch(models, needle)) return needle;
-    // A short @mention still identifies one model when Pi advertises both pool aliases.
-    const unique = (matches: string[]) =>
-      new Set(matches.map((id) => sharedGeminiSlug(id) ?? id)).size === 1 ? matches[0] : undefined;
-    const shortMatches = models.filter((id) => shortModel(id).toLowerCase() === needle);
-    const short = unique(shortMatches);
-    if (short) return short;
-
-    const hyphenMatches = models.filter(
-      (id) => shortModel(id).toLowerCase().replace(/\s+/g, "-") === needle,
-    );
-    const hyphen = unique(hyphenMatches);
-    if (hyphen) return hyphen;
-
-    const segmentSuffixMatches = models.filter((id) => {
-      const lower = id.toLowerCase();
-      const hyphen = shortModel(id).toLowerCase().replace(/\s+/g, "-");
-      return (
-        lower.endsWith(`/${needle}`) ||
-        lower.endsWith(`-${needle}`) ||
-        hyphen.endsWith(`-${needle}`)
-      );
-    });
-    const suffix = unique(segmentSuffixMatches);
-    if (suffix) return suffix;
-
-    const rawSuffixMatches = models.filter((id) => id.toLowerCase().endsWith(needle));
-    return unique(rawSuffixMatches);
+  private matchParticipantModelMention(
+    candidate: string,
+    participantModels: readonly string[],
+  ): string | undefined {
+    return matchParticipantModelMention(candidate, participantModels);
   }
 
   private priorPersonaForModel(
@@ -454,60 +432,13 @@ export class AsideHub {
     };
   }
 
-  // @mention classifier: existing advisor > parent > preset > model.
-  private classifyMention(
-    parent: Workspace,
-    rawMention: string,
-    aside?: Workspace,
-  ):
-    | { kind: "existing"; entry: AgentEntry }
-    | { kind: "parent"; entry: AgentEntry }
-    | { kind: "preset"; preset: AgentPreset }
-    | { kind: "model"; modelId: string }
-    | undefined {
-    const candidates = [rawMention, rawMention.replace(/[.,，。：:;；!?！？]+$/, "")].filter(
-      Boolean,
-    );
-    const presets: AgentPreset[] = uniquePresets([...this.deps.config().presets, ...AGENT_PRESETS]);
-    // Existing advisor wins across spellings (`@Perseus!` over parent `Perseus!`).
-    if (aside) {
-      for (const candidate of candidates) {
-        const existing = findAdvisorByName(aside, candidate);
-        if (existing) return { kind: "existing", entry: existing };
-      }
-    }
-    for (const candidate of candidates) {
-      const needle = candidate.toLowerCase();
-      for (const entry of parent.agents.values()) {
-        if (entry.info.name.trim().toLowerCase() === needle) return { kind: "parent", entry };
-      }
-      const preset = presets.find((p) => p.name.trim().toLowerCase() === needle);
-      if (preset) return { kind: "preset", preset };
-      const modelId = this.resolveModelMention(candidate);
-      if (modelId) return { kind: "model", modelId };
-    }
-    return undefined;
-  }
-
   // Reserve prior guest persona per model (one owner per name); sendAside deletes on resolve.
   private priorGuestReservations(
     parent: Workspace,
     aside: Workspace | undefined,
-    mentions: readonly string[],
     extraModels: readonly string[],
   ): Map<string, string> {
     const models = new Set<string>(extraModels.filter(Boolean));
-    for (const rawMention of mentions) {
-      const classified = this.classifyMention(parent, rawMention, aside);
-      if (!classified) continue;
-      const model =
-        classified.kind === "preset"
-          ? (classified.preset.model ?? this.resolveDefaultModel(parent))
-          : classified.kind === "model"
-            ? classified.modelId
-            : classified.entry.info.model;
-      if (model) models.add(model);
-    }
     const presets = uniquePresets([...this.deps.config().presets, ...AGENT_PRESETS]);
     const parentAgents = [...parent.agents.values()].map((e) => e.info);
     const reservations = new Map<string, string>();
@@ -534,71 +465,6 @@ export class AsideHub {
       if (model !== excludeModel) names.add(name);
     }
     return names;
-  }
-
-  private resolveMention(
-    parent: Workspace,
-    rawMention: string,
-    aside?: Workspace,
-    extraUsedNames?: ReadonlySet<string>,
-    extraSpecs: readonly AsideAdvisorSpec[] = [],
-    reservations?: ReadonlyMap<string, string>,
-  ): { spec: AsideAdvisorSpec } | undefined {
-    const classified = this.classifyMention(parent, rawMention, aside);
-    if (!classified) return undefined;
-    if (classified.kind === "existing" || classified.kind === "parent") {
-      const { entry } = classified;
-      const spec: AsideAdvisorSpec = {
-        name: entry.info.name,
-        model: entry.info.model,
-        avatar: entry.info.avatar,
-        color: entry.info.color,
-        ...(classified.kind === "parent"
-          ? { effort: entry.session.getState().config.effort, account: entry.info.account }
-          : {}),
-      };
-      return { spec };
-    }
-    if (classified.kind === "preset") {
-      const { preset } = classified;
-      const fallback = preset.model ? undefined : this.resolveDefaultModelAndEffort(parent);
-      return {
-        spec: {
-          name: preset.name,
-          model: preset.model ?? fallback!.model,
-          avatar: preset.avatar,
-          color: preset.color,
-          effort: preset.effort ?? fallback?.effort,
-        },
-      };
-    }
-    const { modelId } = classified;
-    const existingModel = aside && findAdvisorByModel(aside, modelId);
-    if (existingModel) {
-      return {
-        spec: {
-          name: existingModel.info.name,
-          model: existingModel.info.model,
-          avatar: existingModel.info.avatar,
-          color: existingModel.info.color,
-        },
-      };
-    }
-    const alreadyPicked = extraSpecs.find((s) => s.model === modelId);
-    if (alreadyPicked) return { spec: alreadyPicked };
-    const usedNames = reservations
-      ? new Set([...(extraUsedNames ?? []), ...this.reservedGuestNames(reservations, modelId)])
-      : extraUsedNames;
-    return {
-      spec: this.specForModel(
-        parent,
-        modelId,
-        [...this.deps.config().presets, ...AGENT_PRESETS],
-        aside,
-        usedNames,
-        extraSpecs,
-      ),
-    };
   }
 
   private addReadOnlyAdvisor(
@@ -635,7 +501,6 @@ export class AsideHub {
         leafId: fork.leafId,
         targetDir: layout.piSessionDir(aside.id),
         instanceRoot: layout.root,
-        requireLatestLeaf: true,
       });
     }
     const prior = forked
@@ -685,6 +550,8 @@ export class AsideHub {
         carriedTimestamp: prior.timestamp,
       }),
     };
+    if (this.deps.toolsFor)
+      aside.agents.get(info.id)?.session.setPanelTools?.(this.deps.toolsFor(aside));
     return info;
   }
 
@@ -904,23 +771,10 @@ export class AsideHub {
     const newSpecs: AsideAdvisorSpec[] = [];
     const seenNewNames = new Set<string>();
     const seenNewModels = new Set<string>();
-    const mentionedExistingAgentIds: string[] = [];
-    const mentionedNewModels = new Set<string>();
     const presets: AgentPreset[] = uniquePresets([...this.deps.config().presets, ...AGENT_PRESETS]);
-    const knownMentionNames = [
-      ...[...(aside?.agents.values() ?? [])].map((e) => e.info.name),
-      ...[...parent.agents.values()].map((e) => e.info.name),
-      ...this.deps.config().presets.map((p) => p.name),
-      ...AGENT_PRESETS.map((p) => p.name),
-    ];
-    // retryTargetsOnly skips @mention parsing; targets resolve strictly to validatedTargetIds.
-    const mentions = params.retryTargetsOnly
-      ? []
-      : extractAsideMentions(content, knownMentionNames);
     const guestReservations = this.priorGuestReservations(
       parent,
       aside,
-      mentions,
       (params.advisors ?? []).map((s) => s.model.trim()),
     );
 
@@ -951,60 +805,6 @@ export class AsideHub {
       seenNewNames.add(spec.name.trim().toLowerCase());
       newSpecs.push(spec);
     }
-    for (const rawMention of mentions) {
-      // Same classifier as reservations/routing, so punctuation-normalized names agree.
-      const classified = this.classifyMention(parent, rawMention, aside);
-      if (classified?.kind === "existing") {
-        if (!mentionedExistingAgentIds.includes(classified.entry.info.id)) {
-          mentionedExistingAgentIds.push(classified.entry.info.id);
-        }
-        continue;
-      }
-      const resolved = this.resolveMention(
-        parent,
-        rawMention,
-        aside,
-        seenNewNames,
-        newSpecs,
-        guestReservations,
-      );
-      if (resolved) {
-        guestReservations.delete(resolved.spec.model);
-        const existingModelMatch = aside && findAdvisorByModel(aside, resolved.spec.model);
-        if (existingModelMatch) {
-          if (!mentionedExistingAgentIds.includes(existingModelMatch.info.id)) {
-            mentionedExistingAgentIds.push(existingModelMatch.info.id);
-          }
-          continue;
-        }
-        if (seenNewModels.has(resolved.spec.model)) {
-          mentionedNewModels.add(resolved.spec.model);
-          continue;
-        }
-        let spec = resolved.spec;
-        const usedNow = this.collectUsedNames(aside, seenNewNames);
-        if (usedNow.has(spec.name.trim().toLowerCase())) {
-          const fallback = this.specForModel(
-            parent,
-            spec.model,
-            presets,
-            aside,
-            new Set([...seenNewNames, ...this.reservedGuestNames(guestReservations, spec.model)]),
-            newSpecs,
-          );
-          spec = { ...fallback, ...(spec.effort !== undefined ? { effort: spec.effort } : {}) };
-        }
-        this.assertValidSpecEffort(spec);
-        seenNewModels.add(spec.model);
-        seenNewNames.add(spec.name.trim().toLowerCase());
-        mentionedNewModels.add(spec.model);
-        newSpecs.push(spec);
-      }
-    }
-
-    if (!aside && !newSpecs.length && mentions.length > 0) {
-      throw new Error("No advisor matches the @mention in this message");
-    }
 
     if (!aside && !newSpecs.length) {
       const fallback = parent.resolveAgent();
@@ -1020,11 +820,78 @@ export class AsideHub {
       });
     }
 
+    // Aside @mentions route strictly to current participants (seated advisors and
+    // resolved draft picks); unmatched @tokens stay plain text.
+    const knownMentionNames = [
+      ...[...(aside?.agents.values() ?? [])].flatMap((e) => {
+        const presetName = aside?.aside?.advisors[e.info.id]?.presetName;
+        return presetName ? [e.info.name, presetName] : [e.info.name];
+      }),
+      ...newSpecs.map((s) => s.name),
+    ];
+    // retryTargetsOnly skips @mention parsing; targets resolve strictly to validatedTargetIds.
+    const mentions = params.retryTargetsOnly
+      ? []
+      : extractAsideMentions(content, knownMentionNames);
+    const mentionedExistingAgentIds: string[] = [];
+    const mentionedNewSpecIndices = new Set<number>();
+    const participantModels = [
+      ...new Set([
+        ...[...(aside?.agents.values() ?? [])].map((e) => e.info.model.trim()).filter(Boolean),
+        ...newSpecs.map((s) => s.model.trim()).filter(Boolean),
+      ]),
+    ];
+    for (const rawMention of mentions) {
+      const candidates = [rawMention, rawMention.replace(/[.,，。：:;；!?！？]+$/, "")].filter(
+        Boolean,
+      );
+      let matched = false;
+      if (aside) {
+        for (const candidate of candidates) {
+          const existing = findAdvisorByName(aside, candidate);
+          if (existing) {
+            if (!mentionedExistingAgentIds.includes(existing.info.id)) {
+              mentionedExistingAgentIds.push(existing.info.id);
+            }
+            matched = true;
+            break;
+          }
+        }
+      }
+      if (matched) continue;
+      for (const candidate of candidates) {
+        const needle = candidate.trim().toLowerCase();
+        const idx = newSpecs.findIndex((s) => s.name.trim().toLowerCase() === needle);
+        if (idx >= 0) {
+          mentionedNewSpecIndices.add(idx);
+          matched = true;
+          break;
+        }
+      }
+      if (matched) continue;
+      for (const candidate of candidates) {
+        const modelId = this.matchParticipantModelMention(candidate, participantModels);
+        if (!modelId) continue;
+        const existingByModel = aside && findAdvisorByModel(aside, modelId);
+        if (existingByModel) {
+          if (!mentionedExistingAgentIds.includes(existingByModel.info.id)) {
+            mentionedExistingAgentIds.push(existingByModel.info.id);
+          }
+          break;
+        }
+        const idx = newSpecs.findIndex((s) => s.model.trim() === modelId);
+        if (idx >= 0) {
+          mentionedNewSpecIndices.add(idx);
+          break;
+        }
+      }
+    }
+
     // Validate fallback targets before mutation; a resolved @mention ignores stale ids.
     let validatedTargetIds: string[] | undefined;
     if (
       !mentionedExistingAgentIds.length &&
-      !mentionedNewModels.size &&
+      !mentionedNewSpecIndices.size &&
       params.targetAgentIds?.length
     ) {
       validatedTargetIds = [];
@@ -1073,7 +940,7 @@ export class AsideHub {
     }
 
     const mentionedAddedIds = addedAgents
-      .filter((_, i) => mentionedNewModels.has(newSpecs[i].model))
+      .filter((_, i) => mentionedNewSpecIndices.has(i))
       .map((a) => a.id);
     const resolvedMentionIds = [
       ...new Set([...mentionedExistingAgentIds, ...mentionedAddedIds]),

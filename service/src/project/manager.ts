@@ -18,6 +18,7 @@ import { scheduleMessageTool, type ScheduleAction, type ScheduleActionArgs } fro
 import { projectLead, projectMembers } from "./session-view";
 import { ProjectStore, type Project } from "./store";
 import {
+  asideToolset,
   leadToolset,
   standaloneToolset,
   withProjectLocalInstructions,
@@ -390,6 +391,36 @@ export class ProjectManager {
   }
 
   toolsFor(workspace: Workspace): PanelToolset {
+    if (workspace.aside) {
+      const language = this.host.userLanguage?.();
+      const parentId = workspace.aside.parentWorkspaceId;
+      const parent = this.host.workspace(parentId);
+      const link = parent?.projectLink;
+      if (link && !link.isolated) {
+        const project = this.store.get(link.projectId);
+        if (project?.status === "active") {
+          const checkAccess = () => {
+            const currentLink = this.host.workspace(parentId)?.projectLink;
+            if (
+              !currentLink ||
+              currentLink.isolated ||
+              currentLink.projectId !== project.id ||
+              this.store.get(project.id)?.status !== "active"
+            ) {
+              throw new Error("Project read access is no longer available for this aside");
+            }
+          };
+          return asideToolset(
+            this.api,
+            project,
+            this.store.notesDir(project.id),
+            language,
+            checkAccess,
+          );
+        }
+      }
+      return asideToolset(this.api, undefined, undefined, language);
+    }
     const set = this.roleToolset(workspace);
     if (this.host.scheduleAction && this.host.agentScheduleEnabled?.()) {
       set.tools.push(
@@ -446,6 +477,9 @@ export class ProjectManager {
   private refreshPanelTools(w: Workspace): void {
     const tools = this.toolsFor(w);
     for (const a of w.agents.values()) a.session.setPanelTools?.(tools);
+    if (!w.aside && this.host.asidesOf) {
+      for (const aside of this.host.asidesOf(w.id)) this.refreshPanelTools(aside);
+    }
   }
 
   workerIdle(w: Workspace): void {

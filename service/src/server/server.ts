@@ -601,6 +601,7 @@ export class Server {
       );
     }
     if (orphans.length) this.residency.saveIndex();
+    for (const aside of this.registry.asides()) this.workspaceHub.applyPanelTools(aside);
     this.workspaceStateLoaded = true;
     for (const w of this.registry.roots()) if (w.isArchived) this.schedules.invalidate(w.id);
     this.residency.settleOnRestore((workspace) => {
@@ -621,6 +622,7 @@ export class Server {
     } catch (e) {
       console.error("[projects] workspaces from before projects stay on their own", e);
     }
+    for (const aside of this.registry.asides()) this.workspaceHub.applyPanelTools(aside);
     for (const project of this.projects.list()) {
       await this.projects.drainInbox(project.id, false);
       if (project.status === "sealed") {

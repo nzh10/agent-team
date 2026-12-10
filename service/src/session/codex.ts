@@ -164,6 +164,7 @@ export class CodexSession extends HostSessionBase {
   // restarting it (the thread resumes) before the next turn.
   private launched: string | null = null;
   private panelTools: PanelToolset | null = null;
+  private panelToolsDeclared = false;
 
   private turn: CodexActiveTurn | null = null;
   private idleTimer?: NodeJS.Timeout;
@@ -369,13 +370,27 @@ export class CodexSession extends HostSessionBase {
     return client;
   }
 
-  private threadParams(): Record<string, unknown> {
+  private allowedPanelTools() {
+    const tools = this.panelTools?.tools ?? [];
+    return this.config.readOnly
+      ? tools.filter((t) => t.access === "read" && t.name !== questionTool.name)
+      : tools;
+  }
+
+  private threadParams(resuming = false): Record<string, unknown> {
     const model = this.config.model;
     const window = model ? codexContextWindow(model) : null;
     const readOnly = !!this.config.readOnly;
+    // Codex retains tool declarations from thread/start; a pre-upgrade read-only
+    // thread resumed without panelToolsDeclared cannot call newly granted tools,
+    // so do not advertise them in developerInstructions.
+    const advertisePanel = !readOnly || !resuming || this.panelToolsDeclared;
+    const panelInstructions = advertisePanel ? this.panelTools?.instructions : undefined;
     const instructions = readOnly
-      ? [READ_ONLY_ADVISOR_INSTRUCTIONS, this.panelTools?.instructions].filter(Boolean).join("\n\n")
-      : this.panelTools?.instructions;
+      ? panelInstructions?.includes(READ_ONLY_ADVISOR_INSTRUCTIONS)
+        ? panelInstructions
+        : [READ_ONLY_ADVISOR_INSTRUCTIONS, panelInstructions].filter(Boolean).join("\n\n")
+      : panelInstructions;
     const hasQuestion =
       !readOnly && !!this.panelTools?.tools.some((t) => t.name === questionTool.name);
     return {
@@ -407,7 +422,7 @@ export class CodexSession extends HostSessionBase {
       try {
         const res = await client.request<OpenThreadResponse>("thread/resume", {
           threadId,
-          ...this.threadParams(),
+          ...this.threadParams(true),
           excludeTurns: true,
         });
         if (requireExistingThread && res?.thread?.id !== threadId)
@@ -427,22 +442,23 @@ export class CodexSession extends HostSessionBase {
       }
     }
     if (requireExistingThread) throw new Error("Missing Codex thread for recovery");
+    const tools = this.allowedPanelTools();
     const res = await client.request<OpenThreadResponse>("thread/start", {
-      ...this.threadParams(),
-      ...(this.panelTools?.tools.length &&
-        !this.config.readOnly && {
-          dynamicTools: [this.panelNamespace(this.panelTools)],
-        }),
+      ...this.threadParams(false),
+      ...(tools.length && {
+        dynamicTools: [this.panelNamespace(tools)],
+      }),
     });
+    this.panelToolsDeclared = tools.length > 0;
     return { threadId: res.thread.id, model: res.model, modelProvider: res.modelProvider };
   }
 
-  private panelNamespace(tools: PanelToolset): Record<string, unknown> {
+  private panelNamespace(tools: PanelToolset["tools"]): Record<string, unknown> {
     return {
       type: "namespace",
       name: PANEL_NAMESPACE,
       description: "The agent-team panel: its projects, sessions and board.",
-      tools: tools.tools.map((t) => {
+      tools: tools.map((t) => {
         const { $schema: _, ...schema } = z.toJSONSchema(z.object(t.shape));
         return {
           type: "function",
@@ -930,7 +946,7 @@ export class CodexSession extends HostSessionBase {
     });
     const tool =
       call.namespace === PANEL_NAMESPACE && call.threadId === this.sessionId
-        ? this.panelTools?.tools.find((t) => t.name === call.tool)
+        ? this.allowedPanelTools().find((t) => t.name === call.tool)
         : undefined;
     if (!tool) return reply(`${call.tool} is not available to this session.`, false);
     const args = parsePanelToolArgs(tool, call.arguments);
@@ -1168,6 +1184,7 @@ export class CodexSession extends HostSessionBase {
       sessionId: this.sessionId,
       config: { ...this.config },
       usage: { ...this.usage },
+      ...(this.panelToolsDeclared && { panelToolsDeclared: true }),
       ...(proof && { codexRecoveryProof: proof }),
     };
   }
@@ -1175,6 +1192,7 @@ export class CodexSession extends HostSessionBase {
   static fromState(state: SessionState, usageRecorder?: UsageRecorder): CodexSession {
     const session = new CodexSession(state.config, usageRecorder);
     session.sessionId = state.sessionId;
+    session.panelToolsDeclared = state.panelToolsDeclared === true;
     session.usage = { ...state.usage };
     session.recovery.restore(state.codexRecoveryProof, state.sessionId);
     return session;

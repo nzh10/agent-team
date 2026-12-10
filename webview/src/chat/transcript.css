@@ -493,6 +493,15 @@
   line-height: 16px;
   color: var(--text-muted);
 }
+.forward-ref-kind {
+  flex-shrink: 0;
+  font-size: var(--fs-tag);
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--text-muted);
+  padding-right: 6px;
+  border-right: 1px solid var(--border-strong);
+}
 .forward-ref-avatars {
   flex-shrink: 0;
   display: inline-flex;
@@ -506,7 +515,8 @@
   }
 }
 .forward-ref-agent {
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -514,8 +524,24 @@
   line-height: 16px;
   color: var(--text-primary);
 }
+.forward-ref-names {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.forward-ref-mod {
+  font-size: var(--fs-tag);
+  font-weight: 400;
+  color: var(--text-muted);
+}
 .forward-ref-preview {
+  flex: 1 1 0;
+  min-width: 0;
   line-height: 16px;
+  &:not(:empty) {
+    min-width: 64px;
+  }
 }
 .queued-badge {
   display: inline-flex;

@@ -1,4 +1,5 @@
 import type { PanelTool, PanelToolset } from "../session/panel-tools";
+import { READ_ONLY_ADVISOR_INSTRUCTIONS } from "../../../shared/aside";
 import { questionTool, workerQuestionTool } from "../session/questions";
 import { z } from "zod";
 import { definedFields as defined } from "../session/types";
@@ -75,6 +76,7 @@ export interface HistorySearch {
   depth?: "main" | "subagents";
   caseSensitive?: boolean;
   project?: string;
+  restrictToProject?: boolean;
   limit: number;
   offset: number;
   lines?: number;
@@ -95,6 +97,7 @@ export interface PanelApi {
     around?: string,
     tools?: boolean,
     start?: boolean,
+    restrictToProject?: boolean,
   ): Promise<string>;
   searchHistory(projectId: string, search: HistorySearch): Promise<string>;
   readEntry(
@@ -103,8 +106,14 @@ export interface PanelApi {
     from: number,
     count: number,
     fromChar: number,
+    restrictToProject?: boolean,
   ): Promise<string>;
-  queryHistory(projectId: string, query: string, project?: string): Promise<string>;
+  queryHistory(
+    projectId: string,
+    query: string,
+    project?: string,
+    restrictToProject?: boolean,
+  ): Promise<string>;
   messageSession(projectId: string, sessionId: string, text: string): string;
   stopSession(projectId: string, sessionId: string): string;
   archiveSession(projectId: string, sessionId: string): string;
@@ -251,6 +260,7 @@ const workerDeferred = new Set([
   "write_note",
 ]);
 const unreportedDeferred = new Set(historyDeferred);
+const asideDeferred = new Set(["read_session", ...historyDeferred]);
 
 function tierTools(tools: PanelTool[], deferred: ReadonlySet<string>): PanelTool[] {
   return tools.map((tool) => (deferred.has(tool.name) ? { ...tool, tier: "deferred" } : tool));
@@ -293,6 +303,44 @@ function panelInstructions(language?: string): string[] {
 
 export function standaloneToolset(language?: string): PanelToolset {
   return { instructions: panelInstructions(language).join("\n\n"), tools: [questionTool] };
+}
+
+export function asideToolset(
+  api: PanelApi,
+  project?: Project,
+  notesDir?: string,
+  language?: string,
+  checkAccess?: () => void,
+): PanelToolset {
+  if (!project || !notesDir) {
+    return {
+      instructions: [READ_ONLY_ADVISOR_INSTRUCTIONS, ...languageInstructions(language)].join(
+        "\n\n",
+      ),
+      tools: [],
+    };
+  }
+  const readTools = sharedProjectTools(api, project.id, true, undefined, true)
+    .filter((t) => t.access === "read")
+    .map((t) =>
+      checkAccess
+        ? {
+            ...t,
+            handler: (a: Record<string, unknown>, signal?: AbortSignal, callId?: string) => {
+              checkAccess();
+              return t.handler(a, signal, callId);
+            },
+          }
+        : t,
+    );
+  return {
+    instructions: [
+      READ_ONLY_ADVISOR_INSTRUCTIONS,
+      ...languageInstructions(language),
+      `You may read project "${project.name}" notes (read_note under ${notesDir}), issues (list_issues, read_issue), board (read_board), sessions (project_status, read_session), and history (search_history, read_entry, query_history). Never modify files, notes, issues, or the board.`,
+    ].join("\n\n"),
+    tools: tierTools(readTools, asideDeferred),
+  };
 }
 
 export function withProjectLocalInstructions(
@@ -509,11 +557,13 @@ const HISTORY_DEPTHS = ["main", "subagents"] as const;
 
 // Reading the project's sessions and history, the lead's and its workers'
 // alike: nothing here acts on another session.
-function historyTools(api: PanelApi, id: string): ProjectTool[] {
+function historyTools(api: PanelApi, id: string, restrictToProject = false): ProjectTool[] {
   return [
     readTool(
       "read_session",
-      "A session's messages, any project's, live or archived: the last ones, the first (start) or those around a message id; with tools, their tool calls by entry.",
+      restrictToProject
+        ? "A session's messages in this project, live or archived: the last ones, the first (start) or those around a message id; with tools, their tool calls by entry."
+        : "A session's messages, any project's, live or archived: the last ones, the first (start) or those around a message id; with tools, their tool calls by entry.",
       {
         session_id: z.string(),
         limit: integer(1, 50, "How many (6)"),
@@ -524,7 +574,15 @@ function historyTools(api: PanelApi, id: string): ProjectTool[] {
         tools: boolField(),
       },
       ({ session_id, limit, around, tools, start }) =>
-        api.readSession(id, session_id, limit ?? 6, around, tools === true, start === true),
+        api.readSession(
+          id,
+          session_id,
+          limit ?? 6,
+          around,
+          tools === true,
+          start === true,
+          restrictToProject,
+        ),
     ),
     readTool(
       "search_history",
@@ -547,7 +605,7 @@ function historyTools(api: PanelApi, id: string): ProjectTool[] {
         lines: integer(1, 50, "Per hit (3)"),
         context: integer(0, 20, "Around each line (0)"),
         case_sensitive: boolField(),
-        project: PROJECT_SCOPE,
+        ...(restrictToProject ? {} : { project: PROJECT_SCOPE }),
         limit: integer(1, 100, "(20)"),
         offset: integer(0),
       },
@@ -559,6 +617,7 @@ function historyTools(api: PanelApi, id: string): ProjectTool[] {
         session_id: session,
         message_id: message,
         case_sensitive,
+        project,
         limit,
         offset,
         ...search
@@ -567,6 +626,7 @@ function historyTools(api: PanelApi, id: string): ProjectTool[] {
           id,
           defined({
             ...search,
+            project: typeof project === "string" ? project : undefined,
             in: kinds?.length ? kinds : undefined,
             since: time("since", since),
             until: time("until", until),
@@ -574,6 +634,7 @@ function historyTools(api: PanelApi, id: string): ProjectTool[] {
             session,
             message,
             caseSensitive: case_sensitive === true,
+            restrictToProject: restrictToProject || undefined,
             limit: limit ?? 20,
             offset: offset ?? 0,
           }),
@@ -589,7 +650,7 @@ function historyTools(api: PanelApi, id: string): ProjectTool[] {
         from_char: integer(0),
       },
       ({ entry, offset, limit, from_char }) =>
-        api.readEntry(id, entry, offset ?? 1, limit ?? 200, from_char ?? 0),
+        api.readEntry(id, entry, offset ?? 1, limit ?? 200, from_char ?? 0, restrictToProject),
     ),
     readTool(
       "query_history",
@@ -598,8 +659,14 @@ function historyTools(api: PanelApi, id: string): ProjectTool[] {
         "Tables: sessions(id, name, cwd, project, role, created_at, last_active, archived_at); entries(id, session, message, ts, kind, role, tool, depth, lines, call, duration_ms, text), call being a tool_output's tool_call id; messages(session, id, seq, ts, kind, status, hash, body JSON).",
         "entries_fts: trigram index of entries.text, rowid = entries.id, for words of 3+ characters (shorter: instr). regexp(pattern, text) and iregexp take JavaScript patterns. Times: ms since the epoch.",
       ].join(" "),
-      { sql: z.string(), project: PROJECT_SCOPE },
-      ({ sql, project }) => api.queryHistory(id, sql, project),
+      { sql: z.string(), ...(restrictToProject ? {} : { project: PROJECT_SCOPE }) },
+      ({ sql, project }) =>
+        api.queryHistory(
+          id,
+          sql,
+          typeof project === "string" ? project : undefined,
+          restrictToProject,
+        ),
     ),
   ];
 }
@@ -848,13 +915,14 @@ function sharedProjectTools(
   projectId: string,
   showNotes: boolean,
   sessionId?: string,
+  restrictHistoryToProject = false,
 ): ProjectTool[] {
   return [
     ...boardTools(api, projectId, sessionId),
     ...issueTools(api, projectId, sessionId),
     ...(showNotes ? notesTools(api, projectId) : []),
     projectStatusTool(api, projectId),
-    ...historyTools(api, projectId),
+    ...historyTools(api, projectId, restrictHistoryToProject),
   ];
 }
 

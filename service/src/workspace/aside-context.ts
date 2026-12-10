@@ -96,12 +96,31 @@ function advisorLabel(agents: ReadonlyMap<string, AgentInfo>, agentId: string | 
   return agents.get(agentId)?.name ?? "Advisor";
 }
 
+function formatAsideIdentityLine(
+  agents: ReadonlyMap<string, AgentInfo>,
+  targetAgentId: string,
+  forked: boolean,
+): string {
+  const selfName = advisorLabel(agents, targetAgentId);
+  const mode = forked ? "forked" : "fresh";
+  const others = [...agents.values()].filter((a) => a.id !== targetAgentId).map((a) => a.name);
+  return others.length > 0
+    ? `[You are ${selfName}, a ${mode} read-only advisor in this aside; other participants: ${others.join(", ")}.]`
+    : `[You are ${selfName}, a ${mode} read-only advisor in this aside.]`;
+}
+
 // A forked advisor already carries the anchored conversation in its branched
 // Pi history, so its first prompt frames the branch instead of replaying the
-// anchor: read-only, current files on disk, nothing written back.
+// anchor: read-only, live files/project records, nothing written back.
 export const ASIDE_FORK_FRAMING =
   "[Read-only aside fork]: This aside is a read-only branch forked from your reply in the main session. " +
-  "You inherit that conversation history here, but not file-editing permissions and not a historical snapshot of workspace files — files on disk are current. " +
+  "You inherit that conversation history up to that reply, but not file-editing permissions and not a historical snapshot — " +
+  "the main session may have continued past the anchored message, and files on disk and project records reflect current live state. " +
+  "Your replies stay in this aside and are not written back to the main session.";
+
+export const ASIDE_FRESH_FRAMING =
+  "[Read-only aside]: You see only the anchored message and this aside, not the rest of the main session. " +
+  "The main session may have continued past the anchored message, and files on disk and project records reflect current live state. " +
   "Your replies stay in this aside and are not written back to the main session.";
 
 export function buildAsidePrompt(opts: {
@@ -165,12 +184,14 @@ export function buildAsidePrompt(opts: {
   const sections: string[] = [];
   const forked = aside.advisors[targetAgentId]?.contextMode === "fork";
   if (firstPrompt) {
+    sections.push(formatAsideIdentityLine(agents, targetAgentId, forked));
     if (forked) {
       sections.push(ASIDE_FORK_FRAMING);
       if (turnBlocks.length) {
         sections.push(`[New aside turns since your last reply]:\n${turnBlocks.join("\n\n")}`);
       }
     } else {
+      sections.push(ASIDE_FRESH_FRAMING);
       if (carryForwardReply?.content.trim()) {
         sections.push(
           `[Prior aside conclusion (your own previous reply)]:\n${carryForwardReply.content}`,

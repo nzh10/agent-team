@@ -445,6 +445,12 @@
   font-size: 13px;
   font-weight: 600;
 }
+.mention-context {
+  flex-shrink: 0;
+  font-size: var(--fs-tag);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
 .mention-model {
   font-size: var(--fs-meta);
   color: var(--text-muted);
@@ -963,7 +969,6 @@
 }
 .aside-model-persona,
 .aside-model-fresh-tag,
-.aside-model-dot,
 .aside-model-ctx-label {
   font-size: var(--fs-meta);
   line-height: 1.4;
@@ -971,9 +976,6 @@
   white-space: nowrap;
 }
 .aside-model-fresh-tag {
-  flex-shrink: 0;
-}
-.aside-model-dot {
   flex-shrink: 0;
 }
 .aside-model-ctx-toggle {
@@ -1220,6 +1222,12 @@
   max-width: 110px;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quote-bundle-chip-context {
+  flex-shrink: 0;
+  font-size: var(--fs-tag);
+  color: var(--text-muted);
   white-space: nowrap;
 }
 .quote-bundle-chip-jump {

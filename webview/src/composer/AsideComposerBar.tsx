@@ -116,7 +116,7 @@ export function AsideComposerBar({
                 <Avatar avatar={pick.avatar} color={pick.color} name={pick.name} size={18} inline />
                 <span className="aside-scope-chip-name">{shortModel(pick.model)}</span>
                 {pick.contextMode === "fork" && (
-                  <span className="aside-scope-chip-context">· fork</span>
+                  <span className="aside-scope-chip-context">(fork)</span>
                 )}
               </button>
             ))
@@ -135,7 +135,7 @@ export function AsideComposerBar({
                   <AgentAvatar agent={a} size={18} inline />
                   <span className="aside-scope-chip-name">{shortModel(a.model)}</span>
                   {resolvedAside?.aside?.advisors[a.id]?.contextMode === "fork" && (
-                    <span className="aside-scope-chip-context">· fork</span>
+                    <span className="aside-scope-chip-context">(fork)</span>
                   )}
                   {isStreaming && <span className="aside-scope-dot" aria-hidden="true" />}
                 </button>

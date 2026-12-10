@@ -539,9 +539,9 @@ describe("Message-Anchored Aside v11", () => {
       "gemini 4 hydrogen",
     ]);
 
-    // Parent agent preset row shows "· fresh"; unmapped unselected row shows empty circle and no fresh tag.
+    // Parent agent preset row shows "(fresh)"; unmapped unselected row shows empty circle and no fresh tag.
     const rows = [...popup.querySelectorAll(".aside-model-row")];
-    expect(rows[3].textContent).toContain("· fresh");
+    expect(rows[3].textContent).toContain("(fresh)");
     expect(rows[4].querySelector(".aside-model-empty-circle")).not.toBeNull();
     expect(rows[4].textContent).not.toContain("fresh");
 
@@ -980,7 +980,12 @@ describe("Message-Anchored Aside v11", () => {
 
     expect(app.container.querySelector(".aside-collapsed")).not.toBeNull();
     const forwardBtn = app.container.querySelector<HTMLButtonElement>("#msg-m2 .forward-ref")!;
-    expect(forwardBtn.textContent).toContain("Aside · Perseus · Ayanami");
+    expect(forwardBtn.querySelector(".forward-ref-kind")?.textContent).toBe("Aside");
+    expect(forwardBtn.querySelector(".forward-ref-names")?.textContent).toBe("Perseus, Ayanami");
+    expect(forwardBtn.textContent).not.toContain("·");
+    expect(forwardBtn.getAttribute("aria-label")).toContain(
+      "Jump to quoted message from Aside: Perseus, Ayanami:",
+    );
     expect(forwardBtn.getAttribute("title")).toBe("Jump to quoted aside reply");
     fireEvent.click(forwardBtn);
 
@@ -1275,7 +1280,7 @@ describe("Message-Anchored Aside v11", () => {
     const rows = [...popup.querySelectorAll(".aside-model-row")];
     const carbonRow = rows.find((r) => r.textContent?.includes("gemini 4 carbon"))!;
     expect(carbonRow.textContent).toContain("Allen");
-    expect(carbonRow.textContent).toContain("· fresh");
+    expect(carbonRow.textContent).toContain("(fresh)");
     expect(rows.filter((r) => r.textContent?.includes("Allen"))).toHaveLength(1);
 
     clickButton(app, /gemini 4 hydrogen/i);
@@ -1289,33 +1294,57 @@ describe("Message-Anchored Aside v11", () => {
     expect(opusBtn.disabled).toBe(false);
   });
 
-  it("sends a draft aside with only an @mention and no picked models", () => {
+  it("keeps draft aside Send disabled with zero picks even when typing @mention, and shows participant-only @ popup with (fork) modifier", () => {
     const { app } = bootAnchoredAside({
-      history: [rMsg("m1", "a1", "Anchor", 50)],
+      parentAgents: [allenForkable()],
+      history: [rMsg("m1", "a1", "Anchor", 50, { forkableSessionId: "s1" })],
       noAside: true,
+      bootFields: { config: asideTestConfig() },
     });
 
     fireEvent.click(app.container.querySelector<HTMLButtonElement>("#msg-m1 .btn-aside")!);
     expect(app.container.querySelector(".aside-scope-strip")).not.toBeNull();
     const textarea = app.container.querySelector<HTMLTextAreaElement>("textarea.chat-input")!;
 
-    // No picks and no mention: Send stays disabled.
-    fireEvent.change(textarea, { target: { value: "hello there" } });
-    expect((app.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
-
-    // A mention alone enables Send; no advisors are picked client-side.
-    fireEvent.change(textarea, { target: { value: "@Perseus review this" } });
+    // Zero picks: empty-draft copy does not advertise @mention, typing @ shows no popup, and Send stays disabled.
+    expect(textarea.placeholder).toBe("Pick a model, then ask...");
     const sendBtn = app.getByRole("button", { name: "Send" }) as HTMLButtonElement;
-    expect(sendBtn.disabled).toBe(false);
-    fireEvent.click(sendBtn);
+    expect(sendBtn.title).toBe("Pick a model first");
+    fireEvent.change(textarea, { target: { value: "@", selectionStart: 1 } });
+    expect(app.container.querySelector(".mention-popup:not(.aside-model-popup)")).toBeNull();
+    fireEvent.change(textarea, { target: { value: "@Perseus review this", selectionStart: 20 } });
+    expect(sendBtn.disabled).toBe(true);
 
-    const frame = app.sock.frames("aside_send").at(-1)!;
-    expect(frame).toMatchObject({
-      parentWorkspaceId: "w1",
-      anchorMessageId: "m1",
-      content: "@Perseus review this",
-    });
-    expect(frame.advisors).toBeUndefined();
+    // Pick Allen (forked) and a guest model (gemini 4 carbon -> guest persona):
+    // @ popup lists ONLY those two participants, with (fork) on Allen and zero empty-circle/unseated rows.
+    clickButton(app, "Add or remove models");
+    clickButton(app, /gpt 5\.4/i);
+    fireEvent.click(ctxToggle(app, "gpt 5.4")!);
+    clickButton(app, /gemini 4 carbon/i);
+    const carbonGuestName = personaOf(app, "gemini 4 carbon");
+    expect(isAsideGuestName(carbonGuestName)).toBe(true);
+
+    // Draft scope chip renders "(fork)" with no middot.
+    expect(scopeChip(app, "gpt 5.4")?.querySelector(".aside-scope-chip-context")?.textContent).toBe(
+      "(fork)",
+    );
+
+    fireEvent.change(textarea, { target: { value: "@", selectionStart: 1 } });
+    const mentionPopup = app.container.querySelector(".mention-popup:not(.aside-model-popup)")!;
+    expect(mentionPopup).not.toBeNull();
+    const items = [...mentionPopup.querySelectorAll(".mention-item")];
+    expect(items.map((el) => el.querySelector(".mention-name")?.textContent)).toEqual([
+      "Allen",
+      carbonGuestName,
+    ]);
+    expect(items[0].querySelector(".mention-context")?.textContent).toBe("(fork)");
+    expect(items[1].querySelector(".mention-context")).toBeNull();
+    expect(mentionPopup.querySelector(".aside-model-empty-circle")).toBeNull();
+    expect(mentionPopup.textContent).not.toContain("·");
+
+    // Selecting the forked participant inserts clean "@Allen " (never "(fork)").
+    fireEvent.click(items[0]);
+    expect(textarea.value).toBe("@Allen ");
   });
 
   it("joined picker rows edit effort via set_effort, invite selects the new chip, and turn headers show model effort", async () => {
@@ -1429,11 +1458,12 @@ describe("Message-Anchored Aside v11", () => {
     ...extra,
   });
   const allenForkable = () =>
-    presetAgent("a1", "Allen", "openai-codex/gpt-5.4", { forkableMessageId: "m1" });
+    presetAgent("a1", "Allen", "openai-codex/gpt-5.4", { forkableSessionId: "s1" });
   const LIVE_ANCHOR = { messageId: "m1", agentId: "a1", author: "Allen", content: "Anchor" };
   const bootLivePicker = (opts: AsideBootOpts = {}) => {
     const booted = bootAnchoredAside({
       parentAgents: [allenForkable()],
+      history: [rMsg("m1", "a1", "Anchor", 50, { forkableSessionId: "s1" })],
       agents: [presetAgent("adv-c", "Denia", "gemini-4-carbon", { effort: "medium" })],
       messages: [uMsg("u1", "Review?", 100), rMsg("r1", "adv-c", "Take", 110, { replyTo: "u1" })],
       asideOverrides: {
@@ -1449,7 +1479,7 @@ describe("Message-Anchored Aside v11", () => {
   };
   const bootDraftPicker = (opts: AsideBootOpts = {}) => {
     const { app } = bootAnchoredAside({
-      history: [rMsg("m1", "a1", "Anchor", 100)],
+      history: [rMsg("m1", "a1", "Anchor", 100, { forkableSessionId: "s1" })],
       bootFields: { config: asideTestConfig(models, true) },
       ...opts,
       noAside: opts.noAside ?? (opts.asideId === undefined && !opts.extraAsides),
@@ -1464,7 +1494,7 @@ describe("Message-Anchored Aside v11", () => {
     const app = bootDraftPicker({
       parentAgents: [
         allenForkable(),
-        presetAgent("a2", "Perseus", "claude-opus-5-5", { forkableMessageId: null }),
+        presetAgent("a2", "Perseus", "claude-opus-5-5", { forkableSessionId: null }),
       ],
       asideId: "aside-prior",
       anchorId: "m0",
@@ -1472,9 +1502,10 @@ describe("Message-Anchored Aside v11", () => {
       messages: [rMsg("pr1", "a1", "Prior take", t)],
       asideOverrides: { turnCount: 1, lastReplyByModel: { "openai-codex/gpt-5.4": prior } },
     });
-    expect(modelRow(app, "gpt 5.4")?.textContent).toContain("· fresh");
+    expect(modelRow(app, "gpt 5.4")?.textContent).toContain("(fresh)");
     expect(ctxToggle(app, "gpt 5.4")).toBeNull();
     clickButton(app, /gpt 5\.4/i);
+    expect(modelRow(app, "gpt 5.4")?.querySelector(".aside-model-dot")).toBeNull();
     expect(ctxLabel(app, "gpt 5.4")).toBe("fresh");
     expect(
       modelRow(app, "gpt 5.4")?.querySelector(".aside-model-continues")?.textContent,
@@ -1494,8 +1525,8 @@ describe("Message-Anchored Aside v11", () => {
     reboot();
     const app2 = bootDraftPicker({
       parentAgents: [
-        presetAgent("a2", "Laffey", "gemini-4-carbon", { forkableMessageId: null }),
-        presetAgent("a1", "Allen", "gemini-4-carbon", { forkableMessageId: "m1" }),
+        presetAgent("a2", "Laffey", "gemini-4-carbon", { forkableSessionId: null }),
+        presetAgent("a1", "Allen", "gemini-4-carbon", { forkableSessionId: "s1" }),
       ],
     });
     expect(personaOf(app2, "gemini 4 carbon")).toBe("Allen");
@@ -1523,7 +1554,7 @@ describe("Message-Anchored Aside v11", () => {
             ? {
                 type: "agent_updated",
                 workspaceId: "w1",
-                agent: { ...allen, forkableMessageId: null },
+                agent: { ...allen, forkableSessionId: null },
               }
             : {
                 type: "models_update",
@@ -1607,7 +1638,7 @@ describe("Message-Anchored Aside v11", () => {
         }),
       },
     });
-    expect(modelRow(app, "gpt 5.4")?.textContent).toContain("· fork");
+    expect(modelRow(app, "gpt 5.4")?.textContent).toContain("(fork)");
     expect(ctxToggle(app, "gpt 5.4")).toBeNull();
     await settleInvite(app, secondInvite, { ok: false, error: "Carbon rejected" });
     expect(modelRow(app, "gemini 4 carbon")?.classList.contains("selected")).toBe(true);
@@ -1640,7 +1671,7 @@ describe("Message-Anchored Aside v11", () => {
       },
       bootFields: { config: asideTestConfig(extraGuestModels, true) },
       history: [
-        rMsg("m1", "a1", "Anchor", 50),
+        rMsg("m1", "a1", "Anchor", 50, { forkableSessionId: "s1" }),
         rMsg("m2", "a1", "Second", 60),
         rMsg("m3", "a1", "Draft", 70),
       ],
@@ -1697,20 +1728,129 @@ describe("Message-Anchored Aside v11", () => {
     expect([store.getSnapshot().asideScope, store.isAsideInviting]).toEqual([null, false]);
   });
 
-  it("forkableMessageId syncs live from agent_idle, survives /context localCommand, and clears on a normal reply", () => {
+  it("forkableSessionId syncs live from message_done + agent_idle, survives /context localCommand, and clears on a normal reply", () => {
     const app = bootDraftPicker({
       parentAgents: [
-        presetAgent("a1", "Allen", "openai-codex/gpt-5.4", { forkableMessageId: null }),
+        presetAgent("a1", "Allen", "openai-codex/gpt-5.4", { forkableSessionId: null }),
       ],
+      history: [rMsg("m1", "a1", "Anchor", 100)],
     });
     clickButton(app, /gpt 5\.4/i);
-    app.recv({ type: "agent_idle", workspaceId: "w1", agentId: "a1", forkableMessageId: "m1" });
+    expect(ctxToggle(app, "gpt 5.4")).toBeNull();
+    app.recv({
+      type: "message_done",
+      workspaceId: "w1",
+      messageId: "m1",
+      status: "done",
+      content: "Anchor",
+      forkableSessionId: "s1",
+    });
+    expect(ctxToggle(app, "gpt 5.4")).toBeNull();
+    app.recv({ type: "agent_idle", workspaceId: "w1", agentId: "a1", forkableSessionId: "s1" });
     expect(ctxToggle(app, "gpt 5.4")).not.toBeNull();
     const ctxMsg = { ...rMsg("c1", "a1", "Ctx", 200), localCommand: true };
     app.recv({ type: "new_message", workspaceId: "w1", message: ctxMsg });
     expect(ctxToggle(app, "gpt 5.4")).not.toBeNull();
     app.recv({ type: "new_message", workspaceId: "w1", message: rMsg("r2", "a1", "Reply", 300) });
     expect(ctxToggle(app, "gpt 5.4")).toBeNull();
+  });
+
+  it("historical message fork enables toggle on an earlier clean reply and marks staged fork stale on session or model change", () => {
+    const allen = allenForkable();
+    const history = [
+      rMsg("m1", "a1", "Earlier clean reply", 100, {
+        forkableSessionId: "s1",
+        model: "openai-codex/gpt-5.4",
+      }),
+      uMsg("m2", "Follow-up", 200),
+      rMsg("m3", "a1", "Later reply", 300, {
+        forkableSessionId: "s1",
+        model: "openai-codex/gpt-5.4",
+      }),
+    ];
+    for (const updated of [
+      { ...allen, forkableSessionId: "s2" },
+      { ...allen, forkableSessionId: null },
+      { ...allen, model: "claude-opus-5-5" },
+    ]) {
+      reboot();
+      const app = bootDraftPicker({ parentAgents: [allen], history });
+      clickButton(app, /gpt 5\.4/i);
+      expect(ctxLabel(app, "gpt 5.4")).toBe("fresh");
+      fireEvent.click(ctxToggle(app, "gpt 5.4")!);
+      expect(ctxLabel(app, "gpt 5.4")).toBe("fork");
+      app.recv({ type: "agent_updated", workspaceId: "w1", agent: updated });
+      const stale = ctxToggle(app, "gpt 5.4")!;
+      expect(stale.classList.contains("is-fork-stale")).toBe(true);
+      expect(stale.getAttribute("aria-label")).toBe(
+        "Fork is no longer available for this message — click to switch to fresh",
+      );
+      expect(stale.title).toBe(
+        "Fork is no longer available for this message — click to switch to fresh",
+      );
+    }
+  });
+
+  it("name-claimed preset counts against guest cap, disables remaining guests with tooltip, and renders limit footer above confirm footer", () => {
+    const customPresets: AgentPreset[] = [
+      preset("Perseus", "#C0C0C0", "claude-opus-5-5"),
+      preset("Laffey", "#D8A0D8", "claude-sonnet-5-5"),
+      preset("Allen", "#8AB4F8", "openai-codex/gpt-5.4"),
+      preset("Ayanami", "#A5B4FC", "k3.1-pro-highspeed"),
+    ];
+    const customModels: ModelOption[] = [
+      modelOpt("claude-opus-5-5", "opus 5.5"),
+      modelOpt("claude-sonnet-5-5", "sonnet 5.5"),
+      modelOpt("openai-codex/gpt-5.4", "gpt 5.4", "codex"),
+      modelOpt("gemini-4-neon", "gemini 4 neon"),
+      modelOpt("k3.1-pro-highspeed", "k3.1 pro highspeed"),
+      modelOpt("gemini-4-carbon", "gemini 4 carbon"),
+      modelOpt("gemini-4-hydrogen", "gemini 4 hydrogen"),
+      modelOpt("gemini-4-oxygen", "gemini 4 oxygen"),
+    ];
+    const { app } = bootLivePicker({
+      parentAgents: [presetAgent("a1", "Ayanami", "gemini-4-neon")],
+      agents: [
+        adv("adv-sig", "Sigrika", { avatar: "avatars/Sigrika.jpg", model: "k3.1-pro-highspeed" }),
+      ],
+      messages: [uMsg("u1", "Review?", 100), rMsg("r1", "adv-sig", "Take", 110, { replyTo: "u1" })],
+      asideOverrides: {
+        anchor: { messageId: "m1", agentId: "a1", author: "Ayanami", content: "Anchor" },
+        advisors: { "adv-sig": { agentId: "adv-sig", readOnlyEnforcement: "hard" } },
+      },
+      bootFields: {
+        config: { ...asideTestConfig(customModels, true), presets: customPresets },
+      },
+    });
+    clickButton(app, /gemini 4 carbon/i);
+    clickButton(app, /gemini 4 hydrogen/i);
+    expect([personaOf(app, "gemini 4 carbon"), personaOf(app, "gemini 4 hydrogen")].sort()).toEqual(
+      ["Denia", "Indomitable"],
+    );
+
+    const cappedRow = modelRow(app, "gemini 4 oxygen")!;
+    expect(cappedRow.classList.contains("guest-capped")).toBe(true);
+    const cappedMain = cappedRow.querySelector<HTMLElement>(".aside-model-main")!;
+    const cappedBtn = cappedRow.querySelector<HTMLButtonElement>(".aside-model-btn")!;
+    expect(cappedBtn.disabled).toBe(true);
+    expect(cappedMain.title).toBe("Guest limit reached (3 max)");
+
+    const limitFooter = q(app, ".aside-model-limit")!;
+    const confirmFooter = q(app, ".aside-model-confirm")!;
+    expect(limitFooter).not.toBeNull();
+    expect(confirmFooter).not.toBeNull();
+    expect(
+      limitFooter.compareDocumentPosition(confirmFooter) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    for (const label of ["gemini 4 neon", "gpt 5.4", "opus 5.5"]) {
+      const row = modelRow(app, label)!;
+      expect(row.classList.contains("guest-capped")).toBe(false);
+      const main = row.querySelector<HTMLElement>(".aside-model-main")!;
+      const btn = row.querySelector<HTMLButtonElement>(".aside-model-btn")!;
+      expect(btn.disabled).toBe(false);
+      expect(main.title).toBe("");
+    }
   });
 
   it("joined effort select takes aside-model-effort styling and disables when archived or disconnected", () => {
@@ -1962,7 +2102,8 @@ describe("Message-Anchored Aside v11", () => {
     fireEvent.click(
       app.container.querySelector<HTMLButtonElement>('[id="aside-msg:r1"] .btn-quote')!,
     );
-    expect(app.container.querySelector(".quote-bar-content")?.tagName).toBe("BUTTON");
+    expect(app.container.querySelector(".quote-bar-bundle")).not.toBeNull();
+    expect(app.container.querySelector(".quote-bundle-chip-jump")?.tagName).toBe("BUTTON");
 
     const awayRow = [...app.container.querySelectorAll(".task-item")].find(
       (el) => el.querySelector(".task-name-text")?.firstChild?.textContent === "away-room",
@@ -1971,7 +2112,7 @@ describe("Message-Anchored Aside v11", () => {
     expect(app.container.querySelector("#msg-mw2")).not.toBeNull();
     expect(app.container.querySelector("#msg-m1")).toBeNull();
     // The carried quote is still jumpable from the wrong room...
-    const carried = app.container.querySelector<HTMLButtonElement>(".quote-bar-content")!;
+    const carried = app.container.querySelector<HTMLButtonElement>(".quote-bundle-chip-jump")!;
     expect(carried.tagName).toBe("BUTTON");
     fireEvent.click(carried);
     await act(async () => {});
@@ -2591,11 +2732,131 @@ describe("Message-Anchored Aside v11", () => {
     const previews = [...app.container.querySelectorAll(".forward-ref-preview")].map(
       (el) => el.textContent,
     );
-    const labels = [...app.container.querySelectorAll(".forward-ref-agent")].map((el) =>
+    const kinds = [...app.container.querySelectorAll(".forward-ref-kind")].map(
+      (el) => el.textContent,
+    );
+    const names = [...app.container.querySelectorAll(".forward-ref-names")].map((el) =>
       el.textContent?.trim(),
     );
-    expect(labels).toEqual(["Aside · Allen", "Aside · Allen"]);
+    expect(kinds).toEqual(["Aside", "Aside"]);
+    expect(names).toEqual(["Allen", "Allen"]);
     expect(previews).toEqual(["**一句话总结**", "**一句话总结**"]);
+  });
+
+  it("unifies single-message aside quote into sources:[one] with (fork) modifier in composer, turn row, scope chip, and zero-dot forward-ref", () => {
+    const allen = adv("a1", "Allen", { model: "openai-codex/gpt-5.4" });
+    const perseus = adv("adv1", "Perseus", { model: "openai-codex/gpt-5.4", effort: "high" });
+    const sigrika = adv("adv2", "Sigrika", { model: "gemini-4-carbon" });
+    const { app } = bootAnchoredAside({
+      parentAgents: [allen],
+      agents: [perseus, sigrika],
+      messages: [
+        uMsg("u1", "Review?", 100),
+        rMsg("r1", "adv1", "Forked advice", 110, { replyTo: "u1" }),
+        rMsg("r2", "adv2", "Fresh advice", 120, { replyTo: "u1" }),
+      ],
+      asideOverrides: {
+        turnCount: 3,
+        latestPreview: "Fresh advice",
+        advisors: {
+          adv1: { agentId: "adv1", readOnlyEnforcement: "hard", contextMode: "fork" },
+          adv2: { agentId: "adv2", readOnlyEnforcement: "hard", contextMode: "fresh" },
+        },
+      },
+      history: [
+        rMsg("m1", "a1", "Anchor", 50),
+        uMsg("m2", "Apply both", 200, {
+          forwardRef: {
+            messageId: "r1",
+            workspaceId: "aside-1",
+            asideId: "aside-1",
+            anchorMessageId: "m1",
+            sources: [
+              {
+                agentName: "Perseus",
+                agentAvatar: "avatars/Perseus.jpg",
+                messageId: "r1",
+                contextMode: "fork",
+              },
+              {
+                agentName: "Sigrika",
+                agentAvatar: "avatars/Sigrika.jpg",
+                messageId: "r2",
+                contextMode: "fresh",
+              },
+            ],
+            fromAgent: "Aside",
+            fromAvatar: "avatars/Perseus.jpg",
+            preview: "Perseus: Forked advice · Sigrika: Fresh advice",
+          },
+        }),
+        uMsg("m3", "Normal quote", 210, {
+          forwardRef: {
+            messageId: "m1",
+            fromAgent: "Allen",
+            fromAvatar: "avatars/Allen.jpg",
+            preview: "Anchor",
+          },
+        }),
+      ],
+    });
+
+    // AsideTurnRow: keeps "· high" for effort, renders "(fork)" without middot for fork context.
+    const forkTurn = asideReplyEl(app, "r1")!;
+    expect(forkTurn.querySelector(".aside-turn-effort")?.textContent).toBe("· high");
+    expect(forkTurn.querySelector(".aside-turn-context")?.textContent).toBe("(fork)");
+
+    // Live scope chip renders "(fork)" without middot.
+    fireEvent.click(app.container.querySelector(".aside-card-body")!);
+    const liveForkCtx = app.container.querySelector(".aside-scope-chip-context");
+    expect(liveForkCtx?.textContent).toBe("(fork)");
+
+    // Zero-dot .forward-ref for aside quotes vs unchanged non-aside quote.
+    const asideForward = app.container.querySelector("#msg-m2 .forward-ref")!;
+    expect(asideForward.querySelector(".forward-ref-kind")?.textContent).toBe("Aside");
+    expect(asideForward.querySelector(".forward-ref-names")?.textContent).toBe(
+      "Perseus (fork), Sigrika",
+    );
+    expect(asideForward.querySelector(".forward-ref-mod")?.textContent).toBe("(fork)");
+    expect(asideForward.getAttribute("aria-label")).toContain(
+      "Jump to quoted message from Aside: Perseus (fork), Sigrika:",
+    );
+
+    const normalForward = app.container.querySelector("#msg-m3 .forward-ref")!;
+    expect(normalForward.querySelector(".forward-ref-kind")).toBeNull();
+    expect(normalForward.querySelector(".forward-ref-agent")?.textContent?.trim()).toBe("Allen");
+
+    // Clicking single-message Quote on forked Perseus reply populates .quote-bar-bundle with sources:[one] and (fork).
+    fireEvent.click(forkTurn.querySelector<HTMLButtonElement>(".btn-quote")!);
+    expect(app.container.querySelector(".quote-bar")).toBeNull();
+    expect(app.container.querySelector(".quote-bar-bundle")).not.toBeNull();
+    const chip = app.container.querySelector(".quote-bundle-chip")!;
+    expect(chip.querySelector(".quote-bundle-chip-name")?.textContent).toBe("Perseus");
+    expect(chip.querySelector(".quote-bundle-chip-context")?.textContent).toBe("(fork)");
+    expect(chip.textContent).not.toContain("·");
+
+    const textarea = app.container.querySelector<HTMLTextAreaElement>("textarea.chat-input")!;
+    fireEvent.change(textarea, { target: { value: "Use Perseus fork" } });
+    clickButton(app, "Send");
+    const sentFrame = app.sock.frames("send_message").at(-1)!;
+    expect(sentFrame).toMatchObject({
+      workspaceId: "w1",
+      content: "Use Perseus fork",
+      quote: {
+        asideId: "aside-1",
+        anchorMessageId: "m1",
+        sources: [
+          expect.objectContaining({
+            workspaceId: "aside-1",
+            messageId: "r1",
+            agentId: "adv1",
+            agentName: "Perseus",
+            content: "Forked advice",
+            contextMode: "fork",
+          }),
+        ],
+      },
+    });
   });
 
   // --- Missed-advisor retry: retryByAside never mutates asideScope.targetAgentId ---
@@ -2679,7 +2940,8 @@ describe("Message-Anchored Aside v11", () => {
     const prompt = "@Laffey Check all?";
     const { app, textarea, sent, createdAside, recv, lastSend } = bootDraftRetry({
       prompt,
-      parentAgents: [presetAgent("al", "Laffey", "claude-sonnet-5-5", { forkableMessageId: "m1" })],
+      parentAgents: [presetAgent("al", "Laffey", "claude-sonnet-5-5", { forkableSessionId: "s1" })],
+      history: [rMsg("m1", "al", "Anchor", 50, { forkableSessionId: "s1" })],
       picks: [/sonnet 5\.5/i, /opus 5\.5/i, /gemini 4 carbon/i],
       forkModel: "sonnet 5.5",
       createdAgents: [

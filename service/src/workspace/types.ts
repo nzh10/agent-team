@@ -96,6 +96,8 @@ export interface MessageQuote {
   asideId?: string;
   anchorMessageId?: string;
   anchorPreview?: string;
+  anchorAuthor?: string;
+  anchorStale?: boolean;
 }
 
 export interface QuoteSource {
@@ -142,9 +144,11 @@ export interface Message {
   effort?: string;
   fast?: boolean;
   // Pi replies: the exact session leaf the clean turn finished at. Persisted
-  // server-side so an aside fork can prove the session never advanced past
-  // this reply; stripped from every wire form of the message.
+  // server-side so an aside fork can branch from this reply; stripped from
+  // every wire form of the message and projected as `forkableSessionId`.
   piForkAnchor?: PiForkAnchor;
+  // Wire only: the Pi session ID that owns this reply's fork anchor.
+  forkableSessionId?: string;
   // Agent replies: the model the turn ran on (an agent's model can change).
   model?: string;
   context?: ContextUsage | null;
@@ -171,10 +175,10 @@ export interface AgentInfo {
   // Named account from config [accounts.*]; undefined = local login.
   account?: string;
   handoff?: AgentHandoffSeed;
-  // Runtime projection (never persisted on the agent): the reply an aside
-  // fork may branch from right now, or null when the session has advanced
-  // past every finished reply, is busy, or is not Pi.
-  forkableMessageId?: string | null;
+  // Runtime projection (never persisted on the agent): the active Pi session
+  // ID when this agent is idle and forkable, or null when busy, stopped,
+  // queued, unloaded, archived, or not Pi.
+  forkableSessionId?: string | null;
 }
 
 // Wire form of an agent: info plus transient runtime state.

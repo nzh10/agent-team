@@ -114,9 +114,15 @@ export default function piExtension(pi: ExtensionAPI) {
   const env = process.env;
   const readOnly = env.YAAT_READ_ONLY === "1";
   const readOnlyTools = new Set<string>(READ_ONLY_PI_TOOLS);
+  const readOnlyPanelTools = new Set<string>();
+  let searchEnabled = false;
   if (readOnly) {
     pi.on("tool_call", (event) => {
-      if (!readOnlyTools.has(event.toolName)) {
+      if (
+        !readOnlyTools.has(event.toolName) &&
+        !readOnlyPanelTools.has(event.toolName) &&
+        !(searchEnabled && event.toolName === "tool_search")
+      ) {
         return {
           block: true,
           reason: "Read-only aside session: only read, grep, find, ls tools are allowed.",
@@ -164,13 +170,12 @@ export default function piExtension(pi: ExtensionAPI) {
   // A role or model can select a tool eagerly. Only search activations survive a demotion.
   const eagerOnly = new Set<string>();
   const canSearch = (model: ExtensionContext["model"]) =>
-    !readOnly &&
     supportsToolActivation(model) &&
     pi.getAllTools().some((t) => t.name === "tool_search" && t.reachesTools);
-  let searchEnabled = false;
   function select(active: string[], search: boolean) {
-    if (readOnly) return [...new Set(active.filter((name) => readOnlyTools.has(name)))];
-    const selected = new Set(active.filter((name) => !owned.has(name)));
+    const selected = new Set(
+      active.filter((name) => (readOnly ? readOnlyTools.has(name) : !owned.has(name))),
+    );
     if (!connected) return [...selected];
     for (const tool of toolset?.tools ?? []) {
       if (!owned.has(tool.name)) continue;
@@ -207,8 +212,10 @@ export default function piExtension(pi: ExtensionAPI) {
 
   function apply(next: Wire.PanelToolsetFrame, restore: string[]) {
     if (readOnly) {
-      toolset = { ...next, tools: [] };
-      return;
+      next = {
+        ...next,
+        tools: next.tools.filter((tool) => tool.access === "read" && tool.name !== "ask_questions"),
+      };
     }
     if (signal.aborted || (toolset && next.version <= toolset.version && connected)) return;
     if (toolset && next.version <= toolset.version) next = toolset;
@@ -260,6 +267,12 @@ export default function piExtension(pi: ExtensionAPI) {
       owned.set(name, { signature, definition });
     }
     toolset = next;
+    if (readOnly) {
+      readOnlyPanelTools.clear();
+      for (const tool of next.tools) {
+        if (owned.has(tool.name)) readOnlyPanelTools.add(tool.name);
+      }
+    }
   }
 
   async function subagents<T = unknown>(method: string, params?: unknown, ms = 3000) {
@@ -390,6 +403,7 @@ export default function piExtension(pi: ExtensionAPI) {
       if (connected)
         restore = pi.getActiveTools().filter((name) => owned.has(name) && !eagerOnly.has(name));
       connected = false;
+      if (readOnly) readOnlyPanelTools.clear();
       for (const name of owned.keys()) hide(name);
       syncSelection(pi.getActiveTools(), false);
       await delay(250, undefined, { signal }).catch(() => undefined);

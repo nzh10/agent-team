@@ -829,3 +829,49 @@ it("keeps Quiet and the archive action reachable on a selected row by hover and 
   await nextPaint();
   expectDrawerFits();
 });
+
+it("keeps the aside status dot visually distinct from idle on both inactive and selected rows under reduced motion", async () => {
+  await themedViewport(1280, 800, "dark");
+  await emulateMotion("reduce");
+  const busyParent = workspace("aside-busy-ws", {
+    name: "Aside active",
+    cwd: "/repo/a",
+    agents: [agent("a1")],
+  });
+  const idlePeer = workspace("idle-ws", {
+    name: "Idle peer",
+    cwd: "/repo/a",
+    agents: [agent("a2")],
+  });
+  const busyAside = workspace("ws-aside-1", {
+    cwd: "/repo/a",
+    agents: [agent("adv1", { busy: true })],
+    aside: {
+      parentWorkspaceId: busyParent.id,
+      anchorMessageId: "m1",
+      anchor: { messageId: "m1", author: "a1", content: "Anchor" },
+      advisors: {},
+      turnCount: 1,
+      latestPreview: "",
+      advisoryReadOnly: false,
+      lastReplyByAdvisor: {},
+      lastReplyByModel: {},
+    },
+  });
+  mountSocketApp(idlePeer.id, initFrame([busyParent, idlePeer], { asides: [busyAside] }));
+  await nextPaint();
+
+  // Inactive aside-busy row vs active idle row, then flip selection to check active aside-busy vs inactive idle.
+  const asideDotInactive = get(".task-status.aside", row("Aside active"));
+  const idleDotActive = get(".task-status.idle", row("Idle peer"));
+  expect(getComputedStyle(asideDotInactive).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+  expect(getComputedStyle(idleDotActive).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+
+  await page.elementLocator(row("Aside active")!).click();
+  await nextPaint();
+  const asideDotActive = get(".task-status.aside", row("Aside active"));
+  expect(row("Aside active")!.classList.contains("active")).toBe(true);
+  expect(getComputedStyle(asideDotActive).backgroundColor).not.toBe(
+    getComputedStyle(idleDotActive).backgroundColor,
+  );
+});

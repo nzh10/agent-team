@@ -94,8 +94,23 @@ export const SidebarPane = memo(function SidebarPane({
   const searchResults = useServerSelector((s) => s.searchResults);
   const quota = useServerSelector((s) => s.quota);
   const systemStatus = useServerSelector((s) => s.systemStatus);
+  const asideBusyKey = useServerSelector((s) => {
+    const parents = new Set<string>();
+    for (const a of s.asides) {
+      if (a.archivedAt != null || !a.aside?.parentWorkspaceId) continue;
+      if (a.queued || a.agents.some((agent) => agent.busy)) parents.add(a.aside.parentWorkspaceId);
+    }
+    return parents.size ? [...parents].sort().join(",") : "";
+  });
+  const asideBusyIds: ReadonlySet<string> = useMemo(
+    () => (asideBusyKey ? new Set(asideBusyKey.split(",")) : new Set()),
+    [asideBusyKey],
+  );
 
-  const wsGroups = useMemo(() => groupWorkspaces(workspaces, projects), [workspaces, projects]);
+  const wsGroups = useMemo(
+    () => groupWorkspaces(workspaces, projects, asideBusyIds),
+    [workspaces, projects, asideBusyIds],
+  );
   const [groupOverrides, setGroupOverrides] = useState<Record<string, boolean>>(() => {
     try {
       return JSON.parse(localStorage.getItem("wsGroupOverrides") ?? "{}") as Record<
@@ -151,6 +166,7 @@ export const SidebarPane = memo(function SidebarPane({
       <Sidebar
         workspaces={workspaces}
         projects={projects}
+        asideBusyIds={asideBusyIds}
         activeWsId={activeWsId}
         connected={connected}
         sidebarOpen={sidebarOpen}
