@@ -204,9 +204,9 @@ it("pre-authorizes reporting workers for pi-subagents and guides lead slice fram
   const unreported = worker(api, false, true);
   const lead = leadToolset(api, project, "notes", []);
   for (const set of [reportingWorker, isolatedWorker]) {
-    expect(set.instructions).toContain("pre-authorized to delegate via pi-subagents");
-    expect(set.instructions).toContain("disjoint file ownership or worktree: true");
+    expect(set.instructions).toContain("Pre-authorized for pi-subagents");
+    expect(set.instructions).toContain("disjoint files or worktree: true");
   }
-  expect(unreported.instructions).not.toContain("pre-authorized to delegate via pi-subagents");
-  expect(lead.instructions).toContain("independent file groups/surfaces as clear slices");
+  expect(unreported.instructions).not.toContain("Pre-authorized for pi-subagents");
+  expect(lead.instructions).toContain("split multi-module work into disjoint slices");
 });

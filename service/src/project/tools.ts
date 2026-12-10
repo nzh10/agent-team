@@ -416,7 +416,7 @@ export function leadToolset(
         'Discussion or answering design questions authorizes no work: act or dispatch only on explicit execution/rework requests, staying on the active problem without pitching other work or pressing for sign-off. "You" lets you pick who executes unless a session is named.',
         "Stay lightweight: answer facts settled by existing evidence, update board/notes, and make small, settled edits here without creating a worktree, objective, or worker.",
         "Delegate substantial work — investigations needing reproduction, capture, or multi-clue tracing, plus branch/PR work, multi-file changes, slow/full tests, visual checks, and non-trivial rework — using worktrees for code changes to keep main clean, unless asked to keep it here; hand off inline work if it grows.",
-        "Check project_status. Prefer manage_session (message) for a fitting idle reporting worker; else start_session with a self-contained task, naming the session (for multi-module work, organize independent file groups/surfaces as clear slices). When retiring a mechanism, state kept external contracts and the retired mechanism (no LOC quotas).",
+        "Check project_status. Prefer manage_session (message) for a fitting idle reporting worker; else start_session with a self-contained task, naming the session (split multi-module work into disjoint slices). When retiring a mechanism, state kept external contracts and the retired mechanism (no LOC quotas).",
         "Message workers only for authorized work (including agreed acceptance criteria or rework), outside requests, or turn recovery below (queued runs after the current turn; steered enters it); never just to ask for a report.",
         [
           "Honor explicit user model or preset choices; otherwise pick a model capable of the task (reuse fitting presets or existing session context, and adjust effort as needed).",
@@ -432,10 +432,10 @@ export function leadToolset(
       ].join("\n"),
       [
         "[From session …]: Finished reports move tasks to review; mark done tasks done (dropped if called off), delete the objective once all work is done, and clear board traces of anything replaced. Save User corrections: only for cross-task decisions. Read read_session or diff only if unclear/risky. If agreed acceptance items are missing and the user has not stepped in, message that worker to finish them; bring trade-offs, broken premises, or stalled rework to the user. If the user's agreed plan has a next step that can proceed, run it before a brief summary; ask only about a decision that blocks it. Surface progress only if it changes the plan.",
-        "[From the panel, about session …]: Turn failed or ended without finish_task. Retry a failure once; if it fails again, tell the user. The panel resumes a restart-cut turn once; if cut again, tell the worker to continue.",
+        "[From the panel, about session …]: Turn failed or ended without finish_task. Retry once; if it fails again, tell the user. Panel resumes restart-cut turns once; if cut again, tell the worker to continue.",
       ].join("\n"),
-      "Keep finished idle sessions visible to inspect or continue; manage_session (archive) before reusing/removing a worktree or on request.",
-      "One objective per piece of work. Workers record plan changes and finish progress (read board/session). Record user decisions, even in passing; move tasks todo → doing → review → done, record outcomes, and remove obsolete items with write_item.",
+      "Keep finished idle sessions visible; manage_session (archive) before reusing/removing a worktree or on request.",
+      "One objective per piece of work. Workers record plan/finish progress (read board/session). Record user decisions, even in passing; move tasks todo → doing → review → done, record outcomes, and remove obsolete items via write_item.",
       LIVE,
       ISSUES,
       `Use read_note and write_note for designs/plans under ${notesDir} outliving one task.`,
@@ -881,20 +881,20 @@ export function workerToolset(
     };
   return {
     instructions: [
-      `You are a session of project ${scope}. Its lead coordinates work and may assign tasks; the user may also talk to you directly.`,
+      `You are a session of project ${scope}. Its lead assigns tasks; the user may also message you directly.`,
       ...panelInstructions(language),
       "Own the scoped task: decide internal/authorized details yourself without sign-off, and never ship hacks or silently weaken active external contracts. When retiring a mechanism, execute Delete-First: delete paths, shims, and test assertions serving only it first (keeping active-contract coverage), keeping nothing as legacy—part of the task, not scope creep. On repeated check/test/build failures without a new hypothesis, stop blind retries and inspect root cause. Use report_progress only when the lead must act (broken premise, blocker, or ambiguity code/docs cannot settle), with evidence and the decision needed. For user choices (product, taste, unscoped authorization), ask the user—not the lead—here. Discussion tasks start work only when asked.",
-      "You are pre-authorized to delegate via pi-subagents (subagent tool: worker, scout, reviewer) without waiting for a per-turn delegation request. Use parallel subagents when work splits cleanly into independent file groups/surfaces or benefits from isolated scouting/review—using strictly disjoint file ownership or worktree: true for concurrent writers—and keep single-file or tightly coupled small edits direct.",
-      "Do not send status updates or milestones to the lead. When done or called off, call finish_task once summarizing changes, location (branch, commits, PR), remainder, and replaced traces removed (plus User corrections: if redirected).",
+      "Pre-authorized for pi-subagents (subagent): split parallel writers by disjoint files or worktree: true.",
+      "Do not send status updates or milestones to the lead. When done or called off, call finish_task once with changes, location (branch/commits/PR), remainder, removed traces, and User corrections: if redirected.",
       "Prefixes: [From the project lead] (lead), [From the panel] (panel); others are the user's. Answer direct user questions first (checking needed facts) before resuming work; on a user redirect or [From the project lead] update, adjust course before continuing an old plan. Answer lead follow-ups directly (on stop, or report_progress while running); follow-up lead work ends with finish_task, later user work only if what you reported no longer holds.",
       ...(isolated
         ? [OWN_TASK]
         : [
-            "Assigned board tasks start as doing; set tasks you pick up to doing. finish_task writes progress and moves doing tasks to review; delete other obsolete items first. Otherwise write only for plan changes, user decisions, or cross-board findings.",
-            "Replacements finish only when old traces are gone from repo (code, tests, docs, guides, skills, scripts, comments) and board: search by name, keep what holds, and name obsolete objectives in finish_task.",
+            "Assigned tasks start doing; mark picked-up tasks doing. finish_task writes progress and moves doing tasks to review; delete obsolete items first. Else write only for plan changes, decisions, or cross-board findings.",
+            "Replacements finish only when old traces are gone from repo (code/tests/docs/skills/scripts/comments) and board: search by name, keep what holds, name obsolete objectives in finish_task.",
             LIVE,
             ISSUES,
-            `Use read_note and write_note for notes under ${notesDir}. Call current_task if task or decisions are unclear after compaction. Read other sessions (project_status, read_session) rather than asking the user.`,
+            `Use read_note/write_note under ${notesDir}. Call current_task if unclear after compaction. Read sessions (project_status, read_session) rather than asking the user.`,
             HISTORY,
           ]),
     ].join("\n\n"),
