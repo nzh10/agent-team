@@ -247,17 +247,15 @@ it("keeps a truncated fork cursor at zero until the inherited boundary is seen",
       .prepare("SELECT offset,partial FROM pi_cursor WHERE session=?")
       .get(fork.id) as unknown as { offset: number; partial: number } | undefined;
     const facts = db
-      .prepare("SELECT fact FROM observations WHERE session=?")
+      .prepare("SELECT input, output FROM observations WHERE session=?")
       .all(fork.id)
-      .map(
-        (row) => JSON.parse((row as unknown as { fact: string }).fact) as Record<string, unknown>,
-      );
+      .map((row) => ({ input: Number(row.input), output: Number(row.output) }));
     return {
       imported,
       offset: Number(cursor?.offset ?? -1),
       partial: Number(cursor?.partial ?? -1),
       fileSize: statSync(truncated).size,
-      observations: facts.map((fact) => ({ input: fact.input, output: fact.output })),
+      observations: facts,
     };
   });
   expect(recovered.imported).toBe(true);

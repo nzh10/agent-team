@@ -37,7 +37,8 @@ import { capRawBody, createByteBudget } from "../../src/usage/context-shared";
 import * as cpi from "../../src/usage/context-pi";
 import { readAcpContext, readAcpContextItem } from "../../src/usage/context-acp";
 import type { ContextQuery } from "../../src/usage/context-request";
-import { withLedger, withReadOnlyUsageSnapshot } from "../../src/usage/ledger";
+import type { UsageObservation } from "../../../shared/usage";
+import { insertObservation, withLedger, withReadOnlyUsageSnapshot } from "../../src/usage/ledger";
 import { sessionContextView, setContextWorkerTestConfig } from "../../src/usage/context-service";
 import {
   ContextNotFoundError,
@@ -360,28 +361,28 @@ function acpSession(
     fullFile: layout.acpFullTranscriptFile(ACP_SID),
   };
 }
-const acpFact = (
+const EMPTY_PRICES = { schedules: [], receipts: [] };
+const acpObs = (
   id: string,
   timestamp: number,
   input: number,
   cacheRead: number,
   output: number,
-  extra: Xtra = {},
-) =>
-  J({
-    source: "acp",
-    sessionId: ACP_SID,
-    unit: "inference",
-    id,
-    timestamp,
-    input,
-    cacheRead,
-    cacheWrite: 0,
-    output,
-    model: "acp-m1",
-    price: { kind: "unpriced", usd: null },
-    ...extra,
-  });
+  extra: Partial<UsageObservation> = {},
+): UsageObservation => ({
+  source: "acp",
+  sessionId: ACP_SID,
+  unit: "inference",
+  id,
+  timestamp,
+  input,
+  cacheRead,
+  cacheWrite: 0,
+  output,
+  model: "acp-m1",
+  price: { kind: "unpriced", usd: null },
+  ...extra,
+});
 function seedLedger(
   base: string,
   facts: [number, number, number][] = [
@@ -390,9 +391,8 @@ function seedLedger(
   ],
 ) {
   withLedger(base, (db) => {
-    const ins = db.prepare("INSERT INTO observations(source,session,id,fact) VALUES('acp',?,?,?)");
     facts.forEach(([i, cr, o], idx) =>
-      ins.run(ACP_SID, `o${idx + 1}`, acpFact(`o${idx + 1}`, idx + 1, i, cr, o)),
+      insertObservation(db, acpObs(`o${idx + 1}`, idx + 1, i, cr, o), EMPTY_PRICES),
     );
   });
 }
@@ -456,18 +456,16 @@ function seedLifecycle() {
   ].forEach((r, i) => writeFileSync(join(dir, `r${i}.json`), J(r)));
   return { p, dir };
 }
-function seedWal(base: string, rows: [string, string][] = [["o1", "{}"]]) {
+function seedWal(base: string, rows: [string, string?][] = [["o1"]]) {
   withLedger(base, (db) => {
     db.exec("PRAGMA wal_autocheckpoint=0");
-    const ins = db.prepare("INSERT INTO observations(source,session,id,fact) VALUES('acp',?,?,?)");
-    for (const [id, fact] of rows) ins.run(ACP_SID, id, fact);
+    for (const [id, pad] of rows)
+      insertObservation(db, acpObs(id, 1, 1, 0, 1, pad ? { model: pad } : {}), EMPTY_PRICES);
   });
   const usageFile = yaatLayout(base).usageFile;
   const writer = new DatabaseSync(usageFile);
   writer.exec("PRAGMA wal_autocheckpoint=0");
-  writer
-    .prepare("INSERT INTO observations(source,session,id,fact) VALUES('acp',?,?,?)")
-    .run(ACP_SID, "o-wal", "{}");
+  insertObservation(writer, acpObs("o-wal", 2, 1, 0, 1), EMPTY_PRICES);
   return { writer, usageFile, wal: `${usageFile}-wal` };
 }
 const countObs = (db: DatabaseSync): number => {
@@ -1300,21 +1298,76 @@ describe("Source classification, fail-closed ACP identity & request parsing", ()
   it("ledger-only ACP import (source=acp + fact.piSessionId, no registry/transcript/model marker) falls back", () => {
     const base = testDirectory("ctx-ledger-acp-");
     seedWs(base, "ws-ledger-acp", sess(PI_SID, null));
-    const fact = acpFact("o1", 1, 900, 100, 50, {
+    const obs = acpObs("o1", 1, 900, 100, 50, {
       piSessionId: PI_SID,
       channel: "antigravity-acp",
       model: "m1",
     });
-    withLedger(base, (db) =>
-      db
-        .prepare("INSERT INTO observations(source,session,id,fact) VALUES('acp',?,?,?)")
-        .run(ACP_SID, "o1", fact),
-    );
+    withLedger(base, (db) => insertObservation(db, obs, EMPTY_PRICES));
     expect(ctx(base, "ws-ledger-acp")).toMatchObject({
       status: "fallback",
       sourceKind: "acp-usage-fallback",
       browser: null,
     });
+  });
+  it("gates Pi and ledger-only ACP sessionContextView requests behind an in-progress v3->v4 migration", async () => {
+    const base = testDirectory("ctx-v3-mig-");
+    const piFile = writeSession(base, [hdr(base, SID), ...SMALL]);
+    seedWs(base, "ws-v3-pi", sess(SID, piFile));
+    seedWs(base, "ws-v3-acp", sess(PI_SID, null));
+    saveIndex(base, ["ws-v3-pi", "ws-v3-acp"]);
+    const usageFile = yaatLayout(base).usageFile;
+    mkdirSync(dirname(usageFile), { recursive: true });
+    {
+      using v3 = new DatabaseSync(usageFile);
+      v3.exec(`
+        PRAGMA journal_mode=WAL;
+        CREATE TABLE observations (source TEXT NOT NULL, session TEXT NOT NULL, id TEXT NOT NULL, fact TEXT NOT NULL, PRIMARY KEY (source,session,id));
+        ALTER TABLE observations ADD COLUMN timestamp REAL AS (json_extract(fact,'$.timestamp'));
+        ALTER TABLE observations ADD COLUMN unit TEXT AS (json_extract(fact,'$.unit'));
+        CREATE TABLE acp_cursor (session TEXT PRIMARY KEY, idx INTEGER NOT NULL, partial INTEGER NOT NULL);
+        CREATE TABLE acp_cursor_decoder (session TEXT PRIMARY KEY, idx INTEGER NOT NULL, generation INTEGER NOT NULL);
+        CREATE TABLE pi_cursor (session TEXT PRIMARY KEY, inode TEXT NOT NULL, offset INTEGER NOT NULL, partial INTEGER NOT NULL);
+        CREATE TABLE receipts (source TEXT NOT NULL, session TEXT NOT NULL, id TEXT NOT NULL, dated TEXT NOT NULL, usd REAL NOT NULL, PRIMARY KEY (source,session,id));
+        CREATE TABLE usage_workspace (source TEXT NOT NULL, session TEXT NOT NULL, workspace TEXT NOT NULL, PRIMARY KEY (source,session,workspace));
+        PRAGMA user_version=3;
+      `);
+      v3.prepare("INSERT INTO observations(source,session,id,fact) VALUES('acp',?,?,?)").run(
+        ACP_SID,
+        "o1",
+        J(acpObs("o1", 1, 900, 100, 50, { piSessionId: PI_SID, channel: "antigravity-acp" })),
+      );
+    }
+    const holder = new DatabaseSync(usageFile);
+    holder.exec("BEGIN IMMEDIATE");
+    setContextWorkerTestConfig({ allowInline: true });
+    try {
+      const piReq = sessionContextView(base, {
+        workspaceId: "ws-v3-pi",
+        limit: 60,
+        browserOnly: false,
+      });
+      const acpReq = sessionContextView(base, {
+        workspaceId: "ws-v3-acp",
+        limit: 60,
+        browserOnly: false,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      holder.exec("COMMIT");
+      holder.close();
+      const [piRes, acpRes] = await Promise.all([piReq, acpReq]);
+      expect(piRes).toMatchObject({ status: "ok", sourceKind: "pi", partial: false });
+      expect(acpRes).toMatchObject({
+        status: "fallback",
+        sourceKind: "acp-usage-fallback",
+        summary: { cumulativeInput: 900, cumulativeCacheRead: 100, cumulativeOutput: 50 },
+      });
+    } finally {
+      setContextWorkerTestConfig(null);
+      try {
+        holder.close();
+      } catch {}
+    }
   });
   it("agentId selects requested agent for context+item; unknown agentId throws ContextNotFoundError", () => {
     const base = testDirectory("ctx-agent-");
@@ -1540,11 +1593,7 @@ describe("Security boundaries, ByteBudget, read-only SQLite & worker isolation",
   });
   it("read-only SQLite: idle immutable no sidecars; active WAL copied to external scratch unseen in root; symlinked -wal rejected", () => {
     const base = testDirectory("ctx-sqlite-idle-");
-    withLedger(base, (db) =>
-      db
-        .prepare("INSERT INTO observations(source,session,id,fact) VALUES('acp',?,?,?)")
-        .run(ACP_SID, "o1", "{}"),
-    );
+    withLedger(base, (db) => insertObservation(db, acpObs("o1", 1, 1, 0, 1), EMPTY_PRICES));
     const usageFile = yaatLayout(base).usageFile;
     let during = true;
     const n = withReadOnlyUsageSnapshot(base, (db) => {
@@ -1557,9 +1606,7 @@ describe("Security boundaries, ByteBudget, read-only SQLite & worker isolation",
     const walBase = testDirectory("ctx-sqlite-wal-");
     const { writer, wal } = seedWal(walBase);
     try {
-      writer
-        .prepare("INSERT INTO observations(source,session,id,fact) VALUES('acp',?,?,?)")
-        .run(ACP_SID, "o2", "{}");
+      insertObservation(writer, acpObs("o2", 3, 1, 0, 1), EMPTY_PRICES);
       expect(existsSync(wal)).toBe(true);
       const before = readdirSync(dirname(yaatLayout(walBase).usageFile)).sort();
       expect(withReadOnlyUsageSnapshot(walBase, (db) => countObs(db))).toBe(3);
@@ -1576,11 +1623,13 @@ describe("Security boundaries, ByteBudget, read-only SQLite & worker isolation",
   it("maxSnapshotCopyBytes enforced before active WAL copy, zero leftover scratch", () => {
     const base = testDirectory("ctx-sqlite-limit-");
     const scratchRoot = testDirectory("ctx-sqlite-limit-scratch-");
-    const { writer, usageFile, wal } = seedWal(base, [["o1", J({ pad: "a".repeat(2048) })]]);
+    const { writer, usageFile, wal } = seedWal(base, [["o1", "a".repeat(2048)]]);
     try {
-      writer
-        .prepare("INSERT INTO observations(source,session,id,fact) VALUES('acp',?,?,?)")
-        .run(ACP_SID, "o2", J({ pad: "b".repeat(4096) }));
+      insertObservation(
+        writer,
+        acpObs("o2", 3, 1, 0, 1, { model: "b".repeat(4096) }),
+        EMPTY_PRICES,
+      );
       expect(existsSync(wal)).toBe(true);
       const combined = statSync(usageFile).size + statSync(wal).size;
       const preDir = join(scratchRoot, "job-pre");
@@ -1600,9 +1649,7 @@ describe("Security boundaries, ByteBudget, read-only SQLite & worker isolation",
     const base = testDirectory("ctx-sqlite-ckpt-");
     const { writer, usageFile } = seedWal(base);
     try {
-      writer
-        .prepare("INSERT INTO observations(source,session,id,fact) VALUES('acp',?,?,?)")
-        .run(ACP_SID, "o2", "{}");
+      insertObservation(writer, acpObs("o2", 3, 1, 0, 1), EMPTY_PRICES);
       const mainIno = statSync(usageFile).ino;
       let checkpointed = false;
       const impl = (orig: UnknownFn, ...a: unknown[]) => {

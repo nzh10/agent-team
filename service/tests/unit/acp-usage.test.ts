@@ -370,20 +370,17 @@ describe("ACP parser generation replay", () => {
       JSON.stringify({ type: "session", version: 3, id: piId }) + "\n",
     );
     withLedger(base, (db) => {
-      db.exec("DROP TABLE acp_cursor_decoder; PRAGMA user_version=2");
-      db.prepare("INSERT INTO acp_cursor VALUES (?,?,?)").run(acpId, idx, partial);
+      db.prepare("INSERT INTO acp_cursor(session, idx, partial, generation) VALUES (?,?,?,0)").run(
+        acpId,
+        idx,
+        partial,
+      );
     });
     return base;
   };
 
   const cursor = (base: string) =>
-    withLedger(base, (db) =>
-      db
-        .prepare(
-          "SELECT c.idx, c.partial, d.generation FROM acp_cursor c JOIN acp_cursor_decoder d USING(session, idx)",
-        )
-        .get(),
-    );
+    withLedger(base, (db) => db.prepare("SELECT idx, partial, generation FROM acp_cursor").get());
 
   it("backfills missing facts and repairs undated facts across pages while preserving complete facts", () => {
     const base = prepare(19, 1);
@@ -415,17 +412,14 @@ describe("ACP parser generation replay", () => {
     expect(queryUsage(base)).toEqual(rows);
   });
 
-  it("repairs a legacy write after rollback, filling each recovered field independently", () => {
-    const base = prepare(0);
+  it("repairs each recovered field independently during parser-generation replay", () => {
+    const base = prepare(1);
     const blob = agyMetadata("Gemini 4 Neon (High)");
-    const path = createDb(acpId, [[0, blob, 0]]);
+    const path = createDb(acpId, [
+      [0, blob, 0],
+      [1, agyMetadata(undefined, "invalid model"), 0],
+    ]);
     addSteps(path, nested(7, scalar(1, 30)));
-    expect(syncAcp(base)).toBe(0);
-
-    // The previous release still uses an implicit three-column cursor insert.
-    withLedger(base, (db) =>
-      db.prepare("INSERT OR REPLACE INTO acp_cursor VALUES (?,?,?)").run(acpId, 1, 0),
-    );
     const old = {
       ...usageObservation,
       source: "acp",
@@ -435,12 +429,6 @@ describe("ACP parser generation replay", () => {
       model,
     } as const;
     recordUsage(base, old);
-    {
-      using db = new DatabaseSync(path);
-      db.prepare("INSERT INTO gen_metadata VALUES (1,?,0)").run(
-        agyMetadata(undefined, "invalid model"),
-      );
-    }
     expect(syncAcp(base)).toBe(1);
     expect(cursor(base)).toEqual({ idx: 1, partial: 1, generation: 1 });
     expect(queryUsage(base).find(({ id }) => id === "1")).toMatchObject({
@@ -589,13 +577,7 @@ describe("late-step repair for split commits", () => {
   };
 
   const cursor = (base: string) =>
-    withLedger(base, (db) =>
-      db
-        .prepare(
-          "SELECT c.idx, c.partial, d.generation FROM acp_cursor c JOIN acp_cursor_decoder d USING(session, idx)",
-        )
-        .get(),
-    );
+    withLedger(base, (db) => db.prepare("SELECT idx, partial, generation FROM acp_cursor").get());
 
   const metaStep = (step: number) =>
     Buffer.concat([
@@ -705,7 +687,7 @@ describe("late-step repair for split commits", () => {
         )
         .all(acpId, ...Array.from({ length: 32 }, (_, i) => String(531 - i)));
       expect(String(plan[0].detail)).toContain(
-        "USING INDEX observations_session_time (session=? AND unit=? AND timestamp=? AND source=? AND id=?)",
+        "USING COVERING INDEX observations_session_time (session=? AND unit=? AND timestamp=? AND source=? AND id=?)",
       );
     });
 

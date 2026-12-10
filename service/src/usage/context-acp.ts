@@ -7,7 +7,12 @@ import * as regular from "../storage/regular";
 import { hostPaths } from "../storage/host-paths";
 import * as layout from "../storage/layout";
 import * as shared from "./context-shared";
-import { readOnlyUsageSnapshot } from "./ledger";
+import {
+  OBSERVATION_SELECT,
+  observationFromRow,
+  readOnlyUsageSnapshot,
+  type ObservationRow,
+} from "./ledger";
 import { piSessionHeaderId } from "./workspace-bindings";
 
 export interface AcpContextReadOptions {
@@ -568,43 +573,30 @@ function fallbackResult(
   piSessionId: string,
   partial: boolean,
 ): AcpContextResult {
-  type Row = { session: unknown; fact: unknown };
   const snapshot = readOnlyUsageSnapshot(opts.baseDir, (db) => {
-    const qBySession =
-      "SELECT session, fact FROM observations WHERE source = 'acp' AND session = ? AND unit = 'inference' ORDER BY timestamp, rowid";
-    const qImporter =
-      "SELECT session, fact FROM observations WHERE source = 'acp' AND unit = 'inference' AND instr(fact, ?) > 0 ORDER BY timestamp, rowid";
+    const qBySession = `SELECT ${OBSERVATION_SELECT} FROM observations WHERE source = 'acp' AND session = ? AND unit = 'inference' ORDER BY timestamp, rowid`;
+    const qImporter = `SELECT ${OBSERVATION_SELECT} FROM observations WHERE source = 'acp' AND unit = 'inference' AND pi_session_id = ? AND session != ? ORDER BY timestamp, rowid`;
     return [
-      ...(acpSessionId ? [{ rows: db.prepare(qBySession).all(acpSessionId) as Row[] }] : []),
-      { rows: db.prepare(qImporter).all(piSessionId) as Row[], importer: true },
-      { rows: db.prepare(qBySession).all(piSessionId) as Row[] },
+      ...(acpSessionId ? [db.prepare(qBySession).all(acpSessionId) as ObservationRow[]] : []),
+      db.prepare(qImporter).all(piSessionId, piSessionId) as ObservationRow[],
+      db.prepare(qBySession).all(piSessionId) as ObservationRow[],
     ];
   });
   if (snapshot.status === "missing") return unavailableResult(opts, NO_RECORDS_REASON, partial);
   if (snapshot.status === "failed") return unavailableResult(opts, NO_RECORDS_REASON, true);
   let observations: UsageObservation[] = [];
-  for (const { rows, importer } of snapshot.value) {
+  for (const rows of snapshot.value) {
     observations = [];
     for (const row of rows) {
-      let parsed: unknown;
+      let obs: UsageObservation;
       try {
-        parsed = JSON.parse(String(row.fact)) as unknown;
+        obs = observationFromRow(row);
       } catch {
         partial = true;
         continue;
       }
-      if (!isRecord(parsed)) {
-        if (!importer) partial = true;
-        continue;
-      }
-      if (importer && (parsed.piSessionId !== piSessionId || String(row.session) === piSessionId))
-        continue;
-      if (
-        [parsed.input, parsed.cacheRead, parsed.cacheWrite, parsed.output].every(
-          isSafeNonNegativeInt,
-        )
-      )
-        observations.push(parsed as unknown as UsageObservation);
+      if ([obs.input, obs.cacheRead, obs.cacheWrite, obs.output].every(isSafeNonNegativeInt))
+        observations.push(obs);
       else partial = true;
     }
     if (observations.length > 0) break;

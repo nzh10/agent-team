@@ -4,7 +4,13 @@ import { DatabaseSync } from "node:sqlite";
 import TOML from "@iarna/toml";
 import type { UsageObservation } from "../../shared/usage";
 import { yaatLayout } from "../src/storage/layout";
-import { maintainUsageLedger, observationFromRow, withUsageSnapshot } from "../src/usage/ledger";
+import {
+  OBSERVATION_SELECT,
+  maintainUsageLedger,
+  observationFromRow,
+  withUsageSnapshot,
+  type ObservationRow,
+} from "../src/usage/ledger";
 
 export const usageObservation: UsageObservation = {
   source: "pi",
@@ -47,11 +53,14 @@ export function queryUsage(baseDir: string): UsageObservation[] {
 
 export function readUsage(baseDir: string): UsageObservation[] {
   return withUsageSnapshot(baseDir, (db) =>
-    db
-      .prepare(
-        "SELECT fact, dated, usd FROM observations LEFT JOIN receipts USING(source,session,id) ORDER BY observations.rowid",
-      )
-      .all()
-      .map(({ fact, dated, usd }) => observationFromRow({ fact, dated, usd })),
+    (
+      db
+        .prepare(
+          `SELECT ${OBSERVATION_SELECT}, receipts.dated, receipts.usd
+           FROM observations LEFT JOIN receipts USING(source,session,id)
+           ORDER BY observations.rowid`,
+        )
+        .all() as ObservationRow[]
+    ).map((row) => observationFromRow(row)),
   );
 }

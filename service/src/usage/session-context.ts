@@ -17,8 +17,10 @@ import { readOnlyUsageSnapshot } from "./ledger";
 import { piSessionHeaderId } from "./workspace-bindings";
 export { ContextNotFoundError };
 const MAX_META = 2 * 1024 * 1024;
-const LEDGER_SQL =
-  "SELECT source, session, fact FROM observations WHERE session = ? OR (source = 'acp' AND instr(fact, ?) > 0)";
+const LEDGER_SESSION_SQL =
+  "SELECT 1 FROM observations WHERE session = ? AND (source = 'acp' OR channel = ?) LIMIT 1";
+const LEDGER_PI_SESSION_SQL =
+  "SELECT 1 FROM observations WHERE pi_session_id = ? AND source = 'acp' LIMIT 1";
 function readJsonRegular<T>(file: string, rootDir: string): T | null {
   try {
     const { bytes } = readBounded(file, MAX_META, "Oversized context metadata", rootDir);
@@ -276,20 +278,12 @@ function classifyAgent(base: string, agent: AgentState, budget: shared.ByteBudge
   if (mirrorStatus === "acp") return { kind: "acp", piSessionId: sid, probeFailed: headerFailed };
   let ledgerFailed = false;
   if (sid) {
-    const snapshot = readOnlyUsageSnapshot(base, (db) => {
-      const rows = db.prepare(LEDGER_SQL).all(sid, sid) as LedgerRow[];
-      return rows.some((row) => {
-        if (String(row.source) === "acp" && String(row.session) === sid) return true;
-        try {
-          const fact = JSON.parse(String(row.fact)) as unknown;
-          if (!isRecord(fact)) return false;
-          if (String(row.source) === "acp" && fact.piSessionId === sid) return true;
-          return String(row.session) === sid && (fact.provider === ACP || fact.channel === ACP);
-        } catch {
-          return false;
-        }
-      });
-    });
+    const snapshot = readOnlyUsageSnapshot(
+      base,
+      (db) =>
+        Boolean(db.prepare(LEDGER_SESSION_SQL).get(sid, ACP)) ||
+        Boolean(db.prepare(LEDGER_PI_SESSION_SQL).get(sid)),
+    );
     let ledgerFound = false;
     if (snapshot.status === "failed") ledgerFailed = true;
     else if (snapshot.status !== "missing") ledgerFound = snapshot.value;
@@ -300,7 +294,6 @@ function classifyAgent(base: string, agent: AgentState, budget: shared.ByteBudge
     return { kind: "mirror-failed", piSessionId: sid, probeFailed: true };
   return { kind: "pi", piSessionId: sid, probeFailed: headerFailed };
 }
-type LedgerRow = { source: unknown; session: unknown; fact: unknown };
 export type SessionContextReadOptions = { maxSessionBytes?: number } & {
   byteBudget?: shared.ByteBudget;
 };

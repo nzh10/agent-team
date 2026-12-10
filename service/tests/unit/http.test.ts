@@ -10,7 +10,7 @@ import * as zlib from "zlib";
 import { Auth } from "../../src/server/auth";
 import { HttpHandler } from "../../src/server/http";
 import { setContextWorkerTestConfig } from "../../src/usage/context-service";
-import { withLedger } from "../../src/usage/ledger";
+import { insertObservation, withLedger } from "../../src/usage/ledger";
 import { validatePiAttachments } from "../../src/session/pi-storage";
 import { saveIndex, saveWorkspace } from "../../src/workspace/state";
 import type { WorkspaceState } from "../../src/workspace/types";
@@ -343,10 +343,9 @@ it("serves read-only session context and lazy item bodies behind auth", async ()
 
     const acpPiSid = "00000000-0000-4000-9000-333333333333";
     withLedger(base, (db) => {
-      db.prepare("INSERT INTO observations(source,session,id,fact) VALUES('acp',?,?,?)").run(
-        acpPiSid,
-        "obs-acp-1",
-        JSON.stringify({
+      insertObservation(
+        db,
+        {
           source: "acp",
           sessionId: acpPiSid,
           unit: "inference",
@@ -358,7 +357,8 @@ it("serves read-only session context and lazy item bodies behind auth", async ()
           output: 3,
           model: "antigravity-acp/m1",
           price: { kind: "unpriced", usd: null },
-        }),
+        },
+        { schedules: [], receipts: [] },
       );
     });
     const wsWithAcp = JSON.parse(read(path.join(cacheDir, "ws-ctx.json"))) as WorkspaceState;

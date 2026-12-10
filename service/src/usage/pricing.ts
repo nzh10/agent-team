@@ -6,7 +6,10 @@ export function modelFamily(model: string): string {
 }
 
 export function channelEstimate(
-  obs: UsageObservation,
+  obs: Pick<
+    UsageObservation,
+    "channel" | "timestamp" | "model" | "price" | "input" | "cacheRead" | "cacheWrite" | "output"
+  >,
   prices: UsagePricingConfig | (() => UsagePricingConfig),
 ): UsagePrice | undefined {
   const { channel, timestamp, model } = obs;

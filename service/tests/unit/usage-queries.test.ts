@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { beforeEach, expect, it } from "vitest";
 import type { UsageFilters, UsageObservation, UsageOverview } from "../../../shared/usage";
 import { maintainUsageLedger, recordUsage, withLedger } from "../../src/usage/ledger";
-import { withCompetingWriter, writePricing } from "../usage-fixtures";
+import { readUsage, withCompetingWriter, writePricing } from "../usage-fixtures";
 import { overview } from "../../src/usage/queries";
 import { parseUsageRequest } from "../../src/usage/request";
 import { saveIndex, saveWorkspace } from "../../src/workspace/state";
@@ -229,40 +229,6 @@ it("reconciles ranked panel sessions with exact workspace totals, exact channels
   expect(() => overview(dir, { ...scope, channel: "" })).toThrow(RangeError);
 });
 
-it("availableChannels only emits JSON text channels and ignores numeric channels", () => {
-  const numDir = testDirectory("usage-num-chan-");
-  withLedger(numDir, (db) => {
-    db.prepare("INSERT INTO observations(source,session,id,fact) VALUES(?,?,?,?)").run(
-      "pi",
-      "s1",
-      "num-only",
-      JSON.stringify({ ...obs, id: "num-only", channel: 42 }),
-    );
-  });
-  expect(overview(numDir, q).availableChannels).toEqual([]);
-  withLedger(numDir, (db) => {
-    db.prepare("INSERT INTO observations(source,session,id,fact) VALUES(?,?,?,?)").run(
-      "pi",
-      "s1",
-      "str-42",
-      JSON.stringify({ ...obs, id: "str-42", channel: "42" }),
-    );
-  });
-  expect(overview(numDir, q).availableChannels).toEqual(["42"]);
-  expect(overview(numDir, { ...q, channel: "42" }).count).toBe(1);
-});
-
-it("exact channel filter requires JSON text and does not count array channels", () => {
-  const arrDir = testDirectory("usage-arr-chan-");
-  withLedger(arrDir, (db) => {
-    const ins = db.prepare("INSERT INTO observations(source,session,id,fact) VALUES(?,?,?,?)");
-    ins.run("pi", "s1", "arr", JSON.stringify({ ...obs, id: "arr", channel: ["x"] }));
-    ins.run("pi", "s1", "str", JSON.stringify({ ...obs, id: "str", channel: '["x"]' }));
-  });
-  expect(overview(arrDir, q).availableChannels).toEqual(['["x"]']);
-  expect(overview(arrDir, { ...q, channel: '["x"]' }).count).toBe(1);
-});
-
 it("reads only committed facts and prices until collector maintenance replays pending facts and receipts", () => {
   withLedger(dir, () => {});
   writePricing(dir, {
@@ -303,23 +269,176 @@ it("reads only committed facts and prices until collector maintenance replays pe
   expect(overview(dir, scope).costs.reported).toBe(0);
 });
 
-it("migrates v1 JSON facts, supporting dated indexes without changing stored data", () => {
-  const store = join(dir, "state");
-  mkdirSync(store);
-  const old = new DatabaseSync(join(store, "usage.sqlite"));
-  try {
-    old.exec(`CREATE TABLE observations (source TEXT, session TEXT, id TEXT, fact TEXT, PRIMARY KEY(source,session,id));
-      CREATE TABLE journey (source TEXT, session TEXT, id TEXT, fact TEXT, PRIMARY KEY(source,session,id));
-      CREATE TABLE receipts (source TEXT, session TEXT, id TEXT, dated TEXT, usd REAL, PRIMARY KEY(source,session,id));
-      PRAGMA user_version=1;`);
-    old
-      .prepare("INSERT INTO observations VALUES(?,?,?,?)")
-      .run(obs.source, obs.sessionId, obs.id, JSON.stringify(obs));
-  } finally {
-    old.close();
+it("migrates v0, v1, and v3 JSON ledgers to v4 native columns, spools live writes on v3, and indexes queries", () => {
+  for (const legacyVersion of [0, 1] as const) {
+    const legacyDir = testDirectory(`yaat-usage-v${legacyVersion}-`);
+    const legacyStore = join(legacyDir, "state");
+    mkdirSync(legacyStore);
+    const old = new DatabaseSync(join(legacyStore, "usage.sqlite"));
+    try {
+      old.exec(`CREATE TABLE observations (source TEXT, session TEXT, id TEXT, fact TEXT, PRIMARY KEY(source,session,id));
+        CREATE TABLE journey (source TEXT, session TEXT, id TEXT, fact TEXT, PRIMARY KEY(source,session,id));
+        CREATE TABLE receipts (source TEXT, session TEXT, id TEXT, dated TEXT, usd REAL, PRIMARY KEY(source,session,id));
+        PRAGMA user_version=${legacyVersion};`);
+      old
+        .prepare("INSERT INTO observations VALUES(?,?,?,?)")
+        .run(obs.source, obs.sessionId, obs.id, JSON.stringify(obs));
+    } finally {
+      old.close();
+    }
+    expect(overview(legacyDir, q)).toMatchObject({ count: 1, cacheRead: 96 });
+    expect(
+      withLedger(legacyDir, (db) => db.prepare("PRAGMA user_version").get()?.user_version),
+    ).toBe(4);
   }
-  expect(overview(dir, q)).toMatchObject({ count: 1, cacheRead: 96 });
-  expect(withLedger(dir, (db) => db.prepare("PRAGMA user_version").get()?.user_version)).toBe(3);
+
+  const v3Store = join(dir, "state");
+  mkdirSync(v3Store);
+  const v3 = new DatabaseSync(join(v3Store, "usage.sqlite"));
+  const minimalFact: UsageObservation = {
+    source: "pi",
+    sessionId: "s-min",
+    unit: "inference",
+    id: "min-1",
+    timestamp: since,
+    model: "example",
+    input: 10,
+    cacheRead: 20,
+    cacheWrite: 0,
+    output: 5,
+    price: { kind: "unpriced", usd: null },
+  };
+  const acpFact: UsageObservation = {
+    ...obs,
+    source: "acp",
+    sessionId: "acp-s1",
+    piSessionId: "pi-linked-1",
+    id: "acp-1",
+    channel: "antigravity-acp",
+    toolCalls: [{ id: "tc-1", name: "read" }],
+  };
+  try {
+    v3.exec(`
+      CREATE TABLE observations (source TEXT NOT NULL, session TEXT NOT NULL, id TEXT NOT NULL, fact TEXT NOT NULL, PRIMARY KEY (source,session,id));
+      ALTER TABLE observations ADD COLUMN timestamp REAL AS (json_extract(fact,'$.timestamp'));
+      ALTER TABLE observations ADD COLUMN unit TEXT AS (json_extract(fact,'$.unit'));
+      CREATE TABLE acp_cursor (session TEXT PRIMARY KEY, idx INTEGER NOT NULL, partial INTEGER NOT NULL);
+      CREATE TABLE acp_cursor_decoder (session TEXT PRIMARY KEY, idx INTEGER NOT NULL, generation INTEGER NOT NULL);
+      CREATE TABLE pi_cursor (session TEXT PRIMARY KEY, inode TEXT NOT NULL, offset INTEGER NOT NULL, partial INTEGER NOT NULL);
+      CREATE TABLE journey (source TEXT NOT NULL, session TEXT NOT NULL, id TEXT NOT NULL, fact TEXT NOT NULL, PRIMARY KEY (source,session,id));
+      CREATE TABLE receipts (source TEXT NOT NULL, session TEXT NOT NULL, id TEXT NOT NULL, dated TEXT NOT NULL, usd REAL NOT NULL, PRIMARY KEY (source,session,id));
+      CREATE TABLE usage_workspace (source TEXT NOT NULL, session TEXT NOT NULL, workspace TEXT NOT NULL, PRIMARY KEY (source,session,workspace));
+      PRAGMA user_version=3;
+    `);
+    const ins = v3.prepare("INSERT INTO observations(source,session,id,fact) VALUES(?,?,?,?)");
+    ins.run(minimalFact.source, minimalFact.sessionId, minimalFact.id, JSON.stringify(minimalFact));
+    ins.run(acpFact.source, acpFact.sessionId, acpFact.id, JSON.stringify(acpFact));
+    ins.run("pi", "s1", "num-chan", JSON.stringify({ ...obs, id: "num-chan", channel: 42 }));
+    ins.run("pi", "s1", "str-42", JSON.stringify({ ...obs, id: "str-42", channel: "42" }));
+    ins.run("pi", "s1", "arr-chan", JSON.stringify({ ...obs, id: "arr-chan", channel: ["x"] }));
+    ins.run("pi", "s1", "str-arr", JSON.stringify({ ...obs, id: "str-arr", channel: '["x"]' }));
+    v3.prepare("INSERT INTO receipts VALUES(?,?,?,?,?)").run(
+      "pi",
+      "s-min",
+      "min-1",
+      "2026-04-12",
+      0.5,
+    );
+    v3.prepare("INSERT INTO acp_cursor VALUES(?,?,?)").run("cur-match", 5, 0);
+    v3.prepare("INSERT INTO acp_cursor_decoder VALUES(?,?,?)").run("cur-match", 5, 1);
+    v3.prepare("INSERT INTO acp_cursor VALUES(?,?,?)").run("cur-mismatch", 7, 0);
+    v3.prepare("INSERT INTO acp_cursor_decoder VALUES(?,?,?)").run("cur-mismatch", 6, 1);
+  } finally {
+    v3.close();
+  }
+
+  // Live writes arriving before worker migration must spool to usage-pending/ without upgrading v3.
+  const liveFact: UsageObservation = { ...obs, id: "live-during-v3", channel: "live-ch" };
+  recordUsage(dir, liveFact);
+  {
+    using checkV3 = new DatabaseSync(join(v3Store, "usage.sqlite"), { readOnly: true });
+    expect(checkV3.prepare("PRAGMA user_version").get()?.user_version).toBe(3);
+  }
+
+  const migrated = overview(dir, q);
+  expect(migrated.availableChannels).toEqual(["42", '["x"]', "antigravity-acp"]);
+  expect(overview(dir, { ...q, channel: "42" }).count).toBe(1);
+  expect(overview(dir, { ...q, channel: '["x"]' }).count).toBe(1);
+  expect(migrated.costs.reported).toBe(0.5);
+  expect(readUsage(dir).some((r) => r.id === "live-during-v3")).toBe(false);
+
+  const rows = readUsage(dir);
+  const minRow = rows.find((r) => r.id === "min-1")!;
+  expect(minRow).toEqual({
+    ...minimalFact,
+    price: { kind: "reported", usd: 0.5, asOf: "2026-04-12" },
+  });
+  expect("channel" in minRow).toBe(false);
+  expect("workspaceId" in minRow).toBe(false);
+  expect("piSessionId" in minRow).toBe(false);
+  expect("piMessageKey" in minRow).toBe(false);
+  expect("turnId" in minRow).toBe(false);
+  expect("toolCalls" in minRow).toBe(false);
+
+  const acpRow = rows.find((r) => r.id === "acp-1")!;
+  expect(acpRow).toEqual(acpFact);
+  expect("asOf" in acpRow.price).toBe(false);
+
+  writePricing(dir, {
+    schedules: [
+      {
+        channel: "antigravity-acp",
+        effective: "2026-04-01",
+        input: 1,
+        cacheRead: 1,
+        cacheWrite: 1,
+        output: 1,
+      },
+    ],
+  });
+  maintainUsageLedger(dir);
+  maintainUsageLedger(dir);
+  expect(readUsage(dir).filter((r) => r.id === "live-during-v3")).toEqual([liveFact]);
+  expect(readUsage(dir).find((r) => r.id === "acp-1")?.price).toEqual({
+    kind: "channel-estimate",
+    usd: 0.00011,
+    asOf: "2026-04-01",
+  });
+
+  withLedger(dir, (db) => {
+    expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(4);
+    expect(
+      db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('journey','acp_cursor_decoder')",
+        )
+        .all(),
+    ).toEqual([]);
+    expect(
+      db.prepare("SELECT session, idx, generation FROM acp_cursor ORDER BY session").all(),
+    ).toEqual([
+      { session: "cur-match", idx: 5, generation: 1 },
+      { session: "cur-mismatch", idx: 7, generation: 0 },
+    ]);
+    const piPlan = db
+      .prepare(
+        "EXPLAIN QUERY PLAN SELECT id FROM observations WHERE pi_session_id = ? AND source = 'acp'",
+      )
+      .all("pi-linked-1");
+    expect(String(piPlan[0].detail)).toContain("USING INDEX observations_pi_session");
+    const chPlan = db
+      .prepare(
+        "EXPLAIN QUERY PLAN SELECT channel FROM observations WHERE unit = 'inference' AND channel IS NOT NULL AND channel != '' GROUP BY channel",
+      )
+      .all();
+    expect(String(chPlan[0].detail)).toContain("USING COVERING INDEX observations_unit_channel");
+    const unpricedPlan = db
+      .prepare(
+        "EXPLAIN QUERY PLAN SELECT rowid, timestamp, model, channel, input, cache_read, cache_write, output FROM observations WHERE price_kind = 'unpriced' AND timestamp IS NOT NULL AND channel IS NOT NULL",
+      )
+      .all();
+    expect(String(unpricedPlan[0].detail)).toContain("USING INDEX observations_unpriced");
+  });
 });
 
 it("floors epoch ms to UTC hours across midnight and merges effort variants before selecting the top six", () => {
@@ -380,6 +499,17 @@ it("floors epoch ms to UTC hours across midnight and merges effort variants befo
   expect(overview(dir, { since: -hour, until: 1, granularity: "hour" }).trend[0]?.day).toBe(
     "1969-12-31T23:00:00Z",
   );
+  // UTF-8 byte order (SQLite BINARY): U+FF21 ('Ａ', 0xEF) sorts before U+20000 ('𠀀', 0xF0).
+  const uniDir = testDirectory("yaat-usage-utf8-");
+  for (const [i, model] of ["a1", "a2", "a3", "a4", "a5"].entries()) {
+    recordUsage(uniDir, { ...inputOnly, id: `u${i}`, model, input: 100 });
+  }
+  recordUsage(uniDir, { ...inputOnly, id: "u-supp", model: "𠀀", input: 50 });
+  recordUsage(uniDir, { ...inputOnly, id: "u-bmp", model: "Ａ", input: 50 });
+  const uni = overview(uniDir, q);
+  expect(uni.ranking.map((r) => r.model)).toEqual(["a1", "a2", "a3", "a4", "a5", "Ａ"]);
+  expect(uni.trend[0]?.models.map((m) => m.model)).toEqual(["a1", "a2", "a3", "a4", "a5", "Ａ"]);
+  expect(uni.trend[0]?.other).toBe(50);
 });
 
 it("matches literal substrings in model, session and workspace without guessing workspaces", () => {

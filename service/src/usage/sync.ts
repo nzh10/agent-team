@@ -182,7 +182,7 @@ function repairLateAcpSteps(
       .prepare(
         `SELECT 1 FROM observations
          WHERE source='acp' AND session=?
-           AND (timestamp IS NULL OR json_extract(fact,'$.model') IS NULL)
+           AND (timestamp IS NULL OR model IS NULL)
          LIMIT 1`,
       )
       .get(session);
@@ -196,7 +196,7 @@ function repairLateAcpSteps(
       !hasUnrecordedAcpMetadata(source, Number(current.idx), (idx) =>
         Boolean(hasObs.get(session, String(idx))),
       );
-    if (clear) writeCursor.run(session, Number(current.idx), 0);
+    if (clear) writeCursor.run(session, Number(current.idx), 0, ACP_PARSER_GENERATION);
     db.exec("COMMIT");
     return Boolean(current?.partial) && !clear;
   } catch (error) {
@@ -218,15 +218,12 @@ function syncManagedAcp(
   const sources = discovery.status === "ok" ? discovery.sources : [];
   return withLedger(baseDir, (db) => {
     let incomplete = 0;
-    // A legacy writer can advance the cursor after a release rollback. Its new idx
-    // no longer matches the decoder checkpoint, so the next upgrade replays it.
-    const readCursor = db.prepare(`
-      SELECT c.idx, c.partial, d.generation FROM acp_cursor c
-      LEFT JOIN acp_cursor_decoder d ON d.session=c.session AND d.idx=c.idx
-      WHERE c.session=?
-    `);
-    const writeCursor = db.prepare("INSERT OR REPLACE INTO acp_cursor VALUES (?,?,?)");
-    const writeDecoder = db.prepare("INSERT OR REPLACE INTO acp_cursor_decoder VALUES (?,?,?)");
+    const readCursor = db.prepare(
+      "SELECT idx, partial, generation FROM acp_cursor WHERE session=?",
+    );
+    const writeCursor = db.prepare(
+      "INSERT OR REPLACE INTO acp_cursor(session, idx, partial, generation) VALUES (?,?,?,?)",
+    );
     for (const source of sources) {
       const session = source.acpSessionId;
       const workspaceId = sessions.get(source.piSessionId)?.workspaceId;
@@ -257,8 +254,7 @@ function syncManagedAcp(
           const currentDecoder = current?.generation === ACP_PARSER_GENERATION;
           if (!currentDecoder || Number(current.idx) <= page.nextAfterIdx) {
             partial ||= currentDecoder && Boolean(current.partial);
-            writeCursor.run(session, page.nextAfterIdx, Number(partial));
-            writeDecoder.run(session, page.nextAfterIdx, ACP_PARSER_GENERATION);
+            writeCursor.run(session, page.nextAfterIdx, Number(partial), ACP_PARSER_GENERATION);
           }
           db.exec("COMMIT");
         } catch (error) {

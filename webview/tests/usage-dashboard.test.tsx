@@ -4,12 +4,15 @@ import type { SessionContextResponse } from "../../shared/session-context";
 import { App } from "../src/App";
 import { SessionContext, type AgentRuntimeInfo } from "../src/panels/SessionContext";
 import * as telemetry from "../src/ui/telemetry";
-import { UsageDashboard } from "../src/usage/UsageDashboard";
+import { UsageDashboard, clearUsageOverviewCache } from "../src/usage/UsageDashboard";
 import { FakeSocket, initFrame } from "./fakeSocket";
 import { deferred } from "./helpers/deferred";
 import { workspace } from "./helpers/fixtures";
 import { overview, overviewResponse, usageUrl } from "./usageFixtures";
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  clearUsageOverviewCache();
+  vi.unstubAllGlobals();
+});
 type FetchMock = ReturnType<typeof vi.fn<typeof fetch>>;
 type DashProps = Parameters<typeof UsageDashboard>[0];
 const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>("button", { name });
@@ -64,6 +67,7 @@ it("loads aggregates only after Usage opens, refetches with exact channel/granul
   fireEvent.click(button("24h"));
   await expectQuery({ range: "24h", granularity: "hour" });
   unmount();
+  clearUsageOverviewCache();
   const { workspaceName: _name, ...inlineRow } = overview.sessionRanking[0];
   const rows = [{ ...inlineRow, workspaceId: "ws-1" }, ...overview.sessionRanking];
   const request2 = okFetch({ availableChannels: ["constructor"], sessionRanking: rows });
@@ -116,6 +120,66 @@ it("aborts stale requests, keeps previous data on failure, recovers via Refresh,
   act(() => pending.resolve(overviewResponse()));
   expect(await screen.findByText("92.31%")).toBeTruthy();
   expect(lastQuery(request2).refresh).toBe("1");
+});
+
+it("renders cached overview immediately on reopen and range switch while refreshing in background", async () => {
+  const day30 = overviewResponse({ input: 100, cacheRead: 900, cacheWrite: 0, output: 10 }); // 90%
+  const day7 = overviewResponse({ input: 250, cacheRead: 750, cacheWrite: 0, output: 10 }); // 75%
+  const back30 = deferred<Response>();
+  const firstMount = seqFetch(day30, day7, back30.promise);
+  const { unmount } = mountDash(firstMount);
+  expect(await screen.findByText("90%")).toBeTruthy();
+  fireEvent.click(button("7d"));
+  expect(await screen.findByText("75%")).toBeTruthy();
+  fireEvent.click(button("30d"));
+  expect(screen.getByText("90%")).toBeTruthy();
+  expect(screen.getByText("Updating usage…")).toBeTruthy();
+  act(() =>
+    back30.resolve(overviewResponse({ input: 200, cacheRead: 800, cacheWrite: 0, output: 10 })),
+  );
+  expect(await screen.findByText("80%")).toBeTruthy();
+  await waitFor(() => expect(screen.queryByText("Updating usage…")).toBeNull());
+  unmount();
+
+  const reopenPending = deferred<Response>();
+  const refreshPending = deferred<Response>();
+  const secondMount = seqFetch(reopenPending.promise, refreshPending.promise);
+  const { unmount: unmount2 } = mountDash(secondMount);
+  expect(screen.getByText("80%")).toBeTruthy();
+  expect(screen.queryByText("Loading usage…")).toBeNull();
+  expect(screen.getByText("Updating usage…")).toBeTruthy();
+  act(() => reopenPending.resolve(new Response(null, { status: 503 })));
+  expect(await screen.findByText("Update failed; showing previous results")).toBeTruthy();
+  expect(screen.getByText("80%")).toBeTruthy();
+
+  fireEvent.click(button("Refresh"));
+  expect(lastQuery(secondMount)).toEqual({ range: "30d", granularity: "day", refresh: "1" });
+  expect(screen.getByText("Updating usage…")).toBeTruthy();
+  act(() =>
+    refreshPending.resolve(
+      overviewResponse({ input: 350, cacheRead: 650, cacheWrite: 0, output: 10 }),
+    ),
+  );
+  expect(await screen.findByText("65%")).toBeTruthy();
+  unmount2();
+
+  const thirdMount = seqFetch(deferred<Response>().promise);
+  const { unmount: unmount3 } = mountDash(thirdMount);
+  expect(screen.getByText("65%")).toBeTruthy();
+  expect(screen.queryByText("Loading usage…")).toBeNull();
+  unmount3();
+
+  // Auth rejection (401/403) clears cached and displayed data instead of keeping stale figures.
+  const authRejected = seqFetch(new Response(null, { status: 401 }));
+  const { unmount: unmount4 } = mountDash(authRejected);
+  expect(await screen.findByText(/Could not load usage\. Use Refresh to try again\./)).toBeTruthy();
+  expect(screen.queryByText("65%")).toBeNull();
+  unmount4();
+
+  const afterAuth = seqFetch(deferred<Response>().promise);
+  mountDash(afterAuth);
+  expect(screen.getByText("Loading usage…")).toBeTruthy();
+  expect(screen.queryByText("65%")).toBeNull();
 });
 
 it("keeps pre-snapshot names, disables deleted last workspace after snapshot, and routes live asides to their parent", async () => {

@@ -15,6 +15,20 @@ const channelLabels = new Map<string, string>([
 ]);
 const compactChannel = (channel: string) => channelLabels.get(channel) ?? channel;
 type Retained = { data: UsageOverviewResponse; granularity: "hour" | "day"; channel: string };
+const OVERVIEW_CACHE_LIMIT = 24;
+const overviewCache = new Map<string, Retained>();
+const cacheKey = (range: Range, channel: string) => `${range}|${channel}`;
+function putCachedOverview(key: string, value: Retained) {
+  overviewCache.delete(key);
+  overviewCache.set(key, value);
+  if (overviewCache.size > OVERVIEW_CACHE_LIMIT) {
+    const oldest = overviewCache.keys().next().value;
+    if (oldest !== undefined) overviewCache.delete(oldest);
+  }
+}
+export function clearUsageOverviewCache() {
+  overviewCache.clear();
+}
 const COST_KINDS = ["reported", "channel-estimate", "api-equivalent"] as const;
 function validateOverview(payload: unknown): UsageOverviewResponse {
   const d = payload as UsageOverviewResponse | null;
@@ -45,9 +59,17 @@ export function UsageDashboard({ onClose, onSelectWorkspace, workspaces }: Dashb
   useDialogKeys(page, { onEscape: onClose });
   const [mode, setMode] = useState<TrendMode>("types");
   const [st, setSt] = useState({ range: "30d" as Range, channel: "", version: 0, refresh: false });
-  const apply = (patch: Partial<typeof st>) =>
+  const key = cacheKey(st.range, st.channel);
+  const [shown, setShown] = useState<Retained | null>(() => overviewCache.get(key) ?? null);
+  const apply = (patch: Partial<typeof st>) => {
+    const nextRange = patch.range ?? st.range;
+    const nextChannel = patch.channel ?? st.channel;
+    if (!patch.refresh) {
+      const cached = overviewCache.get(cacheKey(nextRange, nextChannel));
+      if (cached) setShown(cached);
+    }
     setSt((p) => ({ ...p, ...patch, refresh: patch.refresh ?? false, version: p.version + 1 }));
-  const [shown, setShown] = useState<Retained | null>(null);
+  };
   const [keys, setKeys] = useState({ ready: "", failed: "", pending: "" });
   const granularity = st.range === "24h" || st.range === "7d" ? "hour" : "day";
   const url = `api/usage/overview?range=${st.range}&granularity=${granularity}${st.channel ? `&channel=${encodeURIComponent(st.channel)}` : ""}${st.refresh ? "&refresh=1" : ""}`;
@@ -57,10 +79,19 @@ export function UsageDashboard({ onClose, onSelectWorkspace, workspaces }: Dashb
     void (async () => {
       try {
         const response = await fetch(url, { signal: controller.signal, cache: "no-store" });
+        if (response.status === 401 || response.status === 403) {
+          overviewCache.clear();
+          if (controller.signal.aborted) return;
+          setShown(null);
+          setKeys((k) => ({ ...k, failed: url, pending: k.pending === url ? "" : k.pending }));
+          return;
+        }
         if (!response.ok) throw new Error("Usage request failed");
         const payload = validateOverview(await response.json());
         if (controller.signal.aborted) return;
-        setShown({ data: payload, granularity, channel: st.channel });
+        const next: Retained = { data: payload, granularity, channel: st.channel };
+        putCachedOverview(key, next);
+        setShown(next);
         setKeys((k) => ({ ...k, ready: url, failed: k.failed === url ? "" : k.failed }));
       } catch {
         if (controller.signal.aborted) return;
@@ -69,7 +100,7 @@ export function UsageDashboard({ onClose, onSelectWorkspace, workspaces }: Dashb
       setKeys((k) => (k.pending === url ? { ...k, pending: "" } : k));
     })();
     return () => controller.abort();
-  }, [url, granularity, st.channel, st.version]);
+  }, [url, key, granularity, st.channel, st.version]);
   const data = shown?.data ?? null;
   const fetching = keys.pending === url,
     isFailed = keys.failed === url;

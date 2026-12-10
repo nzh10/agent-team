@@ -30,46 +30,45 @@ function filter(q: UsageFilters) {
     where.push(`(${expressions.join(" OR ")})`);
     args.push(...expressions.map(() => value.toLowerCase()));
   };
-  contains(q.model, "usage_contains(json_extract(u.fact,'$.model'), ?)");
+  contains(q.model, "usage_contains(u.model, ?)");
   if (q.channel !== undefined) {
     if (!isValidUsageFilterValue(q.channel)) throw new RangeError("Invalid channel filter");
-    where.push("json_type(u.fact,'$.channel') = 'text' AND json_extract(u.fact,'$.channel') = ?");
+    where.push("u.channel = ?");
     args.push(q.channel);
   }
   match("u.source", q.source);
-  contains(
-    q.session,
-    "usage_contains(u.session, ?)",
-    "usage_contains(json_extract(u.fact,'$.piSessionId'), ?)",
-  );
-  match("json_extract(u.fact,'$.turnId')", q.turn);
+  contains(q.session, "usage_contains(u.session, ?)", "usage_contains(u.pi_session_id, ?)");
+  match("u.turn_id", q.turn);
   match(resolvedWorkspace, q.workspaceId);
   contains(
     q.workspace,
-    `usage_workspace_matches(${factWorkspace}, ?)`,
+    "usage_workspace_matches(u.workspace_id, ?)",
     `EXISTS (
     SELECT 1 FROM usage_workspace w WHERE ${workspaceBinding} AND usage_workspace_matches(w.workspace, ?)
   )`,
   );
-  return { where, args };
+  return { where, args, needsWorkspaceJoin: q.workspaceId !== undefined };
 }
 
 // SQLite can use the chronological index or the narrower session/time index.
 const observations = "observations AS u";
-const receipts = "LEFT JOIN receipts AS r USING(source,session,id)";
-const factWorkspace = "json_extract(u.fact,'$.workspaceId')";
+const receipts =
+  "LEFT JOIN receipts AS r ON r.source=u.source AND r.session=u.session AND r.id=u.id";
 const workspaceBinding = "w.source=u.source AND w.session=u.session";
 // Explicit ownership wins. Only a unique native binding can attribute an otherwise unlinked fact.
-const resolvedWorkspace = `coalesce(${factWorkspace}, (SELECT min(w.workspace) FROM usage_workspace w
-  WHERE ${workspaceBinding} HAVING count(*) = 1))`;
+const uniqueWorkspaceJoin = `LEFT JOIN (
+  SELECT source, session, min(workspace) AS workspace
+  FROM usage_workspace
+  GROUP BY source, session
+  HAVING count(*) = 1
+) AS uw ON uw.source=u.source AND uw.session=u.session`;
+const resolvedWorkspace = "coalesce(u.workspace_id, uw.workspace)";
 
 export function availableChannels(db: DatabaseSync): string[] {
   return db
     .prepare(
-      `SELECT json_extract(fact, '$.channel') AS channel FROM observations
-       WHERE unit = 'inference'
-         AND json_type(fact, '$.channel') = 'text'
-         AND json_extract(fact, '$.channel') != ''
+      `SELECT channel FROM observations
+       WHERE unit = 'inference' AND channel IS NOT NULL AND channel != ''
        GROUP BY channel ORDER BY count(*) DESC, channel ASC`,
     )
     .all()
@@ -99,17 +98,12 @@ function readWorkspaceNames(baseDir: string): Map<string, string> {
   return names;
 }
 
-const input = "json_extract(u.fact,'$.input')";
-const cacheRead = "json_extract(u.fact,'$.cacheRead')";
-const cacheWrite = "json_extract(u.fact,'$.cacheWrite')";
-const output = "json_extract(u.fact,'$.output')";
-const prompt = `(${input} + ${cacheRead} + ${cacheWrite})`;
-const sums = `total(${input}) AS input, total(${cacheRead}) AS cacheRead,
-  total(${cacheWrite}) AS cacheWrite, total(${output}) AS output`;
+const prompt = "(u.input + u.cache_read + u.cache_write)";
+const sums = `total(u.input) AS input, total(u.cache_read) AS cacheRead,
+  total(u.cache_write) AS cacheWrite, total(u.output) AS output`;
 
-const rankSums = `total(${prompt} + ${output}) AS tokens, count(*) AS calls,
-  total(${cacheRead}) AS cacheRead, total(${prompt}) AS prompt`;
-const tokenKeys = ["input", "cacheRead", "cacheWrite", "output"] as const;
+const rankSums = `total(${prompt} + u.output) AS tokens, count(*) AS calls,
+  total(u.cache_read) AS cacheRead, total(${prompt}) AS prompt`;
 const rankTotals = (row: Record<string, SQLOutputValue>) => ({
   tokens: Number(row.tokens),
   calls: Number(row.calls),
@@ -117,50 +111,41 @@ const rankTotals = (row: Record<string, SQLOutputValue>) => ({
   prompt: Number(row.prompt),
 });
 
+function compareModelAsc(a: string | null, b: string | null): number {
+  if (a === b) return 0;
+  if (a === null) return -1;
+  if (b === null) return 1;
+  return Buffer.compare(Buffer.from(a), Buffer.from(b));
+}
+
 export function overview(baseDir: string, q: UsageFilters): UsageOverview {
   validateWindow(q);
-  const { where, args } = filter(q);
+  const { where, args, needsWorkspaceJoin } = filter(q);
   const workspaceNames = readWorkspaceNames(baseDir);
   return withUsageSnapshot(baseDir, (db) => {
     registerFilters(db, workspaceNames);
-    db.function("usage_model_family", { deterministic: true }, (value) =>
-      typeof value === "string" ? modelFamily(value) : null,
-    );
-    const modelFamilySql = "usage_model_family(json_extract(u.fact,'$.model'))";
     const bucketMs = q.granularity === "hour" ? HOUR : DAY;
     const selection = `WHERE ${where.join(" AND ")}`;
+    const filterJoin = needsWorkspaceJoin ? uniqueWorkspaceJoin : "";
     const totals = db
       .prepare(
         `
       SELECT count(*) AS count, ${sums}, count(*) FILTER (WHERE ${prompt} > 0) AS promptBearing,
-        count(*) FILTER (WHERE r.dated IS NULL AND (priceKind='unpriced' OR priceUsd IS NULL)) AS unpriced,
-        sum(CASE WHEN r.dated IS NOT NULL THEN r.usd WHEN priceKind='reported' THEN priceUsd END) AS reported,
-        sum(priceUsd) FILTER (WHERE r.dated IS NULL AND priceKind='channel-estimate') AS channelEstimate,
-        sum(priceUsd) FILTER (WHERE r.dated IS NULL AND priceKind='api-equivalent') AS apiEquivalent
-      FROM (
-        SELECT u.*, json_extract(u.fact,'$.price.kind') AS priceKind,
-          json_extract(u.fact,'$.price.usd') AS priceUsd
-        FROM ${observations} ${selection}
-      ) AS u ${receipts}
+        count(*) FILTER (WHERE r.dated IS NULL AND (u.price_kind='unpriced' OR u.price_usd IS NULL)) AS unpriced,
+        sum(CASE WHEN r.dated IS NOT NULL THEN r.usd WHEN u.price_kind='reported' THEN u.price_usd END) AS reported,
+        sum(u.price_usd) FILTER (WHERE r.dated IS NULL AND u.price_kind='channel-estimate') AS channelEstimate,
+        sum(u.price_usd) FILTER (WHERE r.dated IS NULL AND u.price_kind='api-equivalent') AS apiEquivalent
+      FROM ${observations} ${filterJoin} ${receipts} ${selection}
     `,
       )
       .get(...args)!;
-
-    const ranking = db
-      .prepare(
-        `
-      SELECT ${modelFamilySql} AS model, ${rankSums}
-      FROM ${observations} ${selection} GROUP BY model ORDER BY tokens DESC, model LIMIT 6
-    `,
-      )
-      .all(...args)
-      .map((row) => ({ model: row.model === null ? null : String(row.model), ...rankTotals(row) }));
 
     const sessionRanking = db
       .prepare(
         `
         SELECT ${resolvedWorkspace} AS workspaceId, ${rankSums}
-        FROM ${observations} ${selection} GROUP BY workspaceId HAVING workspaceId IS NOT NULL
+        FROM ${observations} ${uniqueWorkspaceJoin} ${selection}
+        GROUP BY workspaceId HAVING workspaceId IS NOT NULL
         ORDER BY tokens DESC, workspaceId LIMIT 6
       `,
       )
@@ -171,11 +156,29 @@ export function overview(baseDir: string, q: UsageFilters): UsageOverview {
         return { workspaceId, workspaceName, ...rankTotals(row) };
       });
 
-    const families = new Set(ranking.map(({ model }) => model));
-    const buckets = new Map<number, UsageOverview["trend"][number]>();
+    // Fold model families in JS from SQL (bucket, model) aggregates to avoid per-row JS UDF calls
+    // and compute both top-6 ranking and trend in one pass.
+    const familyTotals = new Map<
+      string | null,
+      { model: string | null; tokens: number; calls: number; cacheRead: number; prompt: number }
+    >();
+    const buckets = new Map<
+      number,
+      {
+        day: string;
+        input: number;
+        cacheRead: number;
+        cacheWrite: number;
+        output: number;
+        familyTokens: Map<string | null, number>;
+      }
+    >();
     const grouped = db.prepare(`
-      SELECT floor(u.timestamp / ${bucketMs}) * ${bucketMs} AS bucket, ${modelFamilySql} AS model, ${sums}
-      FROM ${observations} ${selection} GROUP BY bucket,model ORDER BY bucket,model
+      SELECT floor(u.timestamp / ${bucketMs}.0) * ${bucketMs} AS bucket,
+        u.model AS model, count(*) AS calls, ${sums}
+      FROM ${observations} ${filterJoin} ${selection}
+      GROUP BY bucket, u.model
+      ORDER BY bucket
     `);
     for (const row of grouped.iterate(...args)) {
       const start = Number(row.bucket);
@@ -184,29 +187,65 @@ export function overview(baseDir: string, q: UsageFilters): UsageOverview {
         const iso = new Date(start).toISOString();
         bucket = {
           day: q.granularity === "hour" ? iso.replace(".000Z", "Z") : iso.split("T")[0],
-          ...(Object.fromEntries(tokenKeys.map((key) => [key, 0])) as Pick<
-            UsageOverview["trend"][number],
-            (typeof tokenKeys)[number]
-          >),
-          prompt: 0,
-          models: [],
-          other: 0,
+          input: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          output: 0,
+          familyTokens: new Map(),
         };
         buckets.set(start, bucket);
       }
-      const model = row.model === null ? null : String(row.model);
-      let tokens = 0;
-      for (const key of tokenKeys) {
-        const n = Number(row[key]);
-        bucket[key] += n;
-        tokens += n;
+      const family = row.model === null ? null : modelFamily(String(row.model));
+      const input = Number(row.input);
+      const cacheRead = Number(row.cacheRead);
+      const cacheWrite = Number(row.cacheWrite);
+      const output = Number(row.output);
+      const rowPrompt = input + cacheRead + cacheWrite;
+      const tokens = rowPrompt + output;
+      const calls = Number(row.calls);
+
+      bucket.input += input;
+      bucket.cacheRead += cacheRead;
+      bucket.cacheWrite += cacheWrite;
+      bucket.output += output;
+      bucket.familyTokens.set(family, (bucket.familyTokens.get(family) ?? 0) + tokens);
+
+      const rank = familyTotals.get(family);
+      if (rank) {
+        rank.tokens += tokens;
+        rank.calls += calls;
+        rank.cacheRead += cacheRead;
+        rank.prompt += rowPrompt;
+      } else {
+        familyTotals.set(family, { model: family, tokens, calls, cacheRead, prompt: rowPrompt });
       }
-      if (families.has(model)) bucket.models.push({ model, tokens });
-      else bucket.other += tokens;
     }
 
-    const trend = [...buckets.values()];
-    for (const bucket of trend) bucket.prompt = bucket.input + bucket.cacheRead + bucket.cacheWrite;
+    const ranking = [...familyTotals.values()]
+      .sort((a, b) => b.tokens - a.tokens || compareModelAsc(a.model, b.model))
+      .slice(0, 6);
+    const families = new Set(ranking.map(({ model }) => model));
+    const trend: UsageOverview["trend"] = [];
+    for (const b of buckets.values()) {
+      const models: { model: string | null; tokens: number }[] = [];
+      let other = 0;
+      for (const [model, tokens] of b.familyTokens) {
+        if (families.has(model)) models.push({ model, tokens });
+        else other += tokens;
+      }
+      models.sort((a, b) => compareModelAsc(a.model, b.model));
+      trend.push({
+        day: b.day,
+        input: b.input,
+        cacheRead: b.cacheRead,
+        cacheWrite: b.cacheWrite,
+        output: b.output,
+        prompt: b.input + b.cacheRead + b.cacheWrite,
+        models,
+        other,
+      });
+    }
+
     const amount = (key: string) => (totals[key] === null ? null : Number(totals[key]));
     return {
       count: Number(totals.count),
