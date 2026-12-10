@@ -36,6 +36,14 @@
   padding: 8px 14px;
   border-bottom: 1px solid var(--border);
 }
+.ctx-epoch-select {
+  flex: 0 1 auto;
+  max-width: 180px;
+  text-overflow: ellipsis;
+}
+.ctx-clear-count {
+  flex-shrink: 0;
+}
 :is(.ctx-toolbar-meta, .ctx-tile-name, .ctx-tile-val, .ctx-tile-sub) {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -733,6 +741,11 @@
 @media (max-width: 768px), (max-height: 500px) {
   .ctx-timing-mid {
     gap: 12px;
+  }
+  .ctx-epoch-select {
+    min-height: var(--hit-control);
+    max-width: min(100%, 220px);
+    font-size: var(--fs-text);
   }
 }
 @media (prefers-reduced-motion: reduce) {

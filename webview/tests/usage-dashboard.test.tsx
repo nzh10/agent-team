@@ -253,8 +253,21 @@ describe("SessionContext", () => {
     ...promptSums,
     hasRecordedSystem: true,
   };
-  const timingNums = { totalActiveMs: 0, ttftCalls: 0, decodeCalls: 0, toolMs: 0, toolRuns: 0 };
-  const timingNulls = { ttftMs: null, decodeMs: null, tps: null, tpsBasis: null };
+  const timingNums = {
+    totalActiveMs: 0,
+    ttftCalls: 0,
+    decodeCalls: 0,
+    toolMs: 0,
+    toolRuns: 0,
+    compactionRuns: 0,
+  };
+  const timingNulls = {
+    ttftMs: null,
+    decodeMs: null,
+    compactionMs: null,
+    tps: null,
+    tpsBasis: null,
+  };
   const ctxTiming: SessionContextResponse["timing"] = {
     available: false,
     mode: "none",
@@ -263,18 +276,36 @@ describe("SessionContext", () => {
   };
   const wsMeta = { workspaceId: "ws-1", workspaceName: "WS" };
   const ctxMeta = { model: "model-a", channel: null, contextWindow: 100_000 };
+  const currentEpoch: SessionContextResponse["epochs"][number] = {
+    id: "current",
+    current: true,
+    backend: "pi",
+    model: "model-a",
+    clearedAt: null,
+    lastPromptTokens: 1000,
+  };
   const mkCtx = (steps: CtxStep[], opts: CtxOpts = {}): SessionContextResponse => ({
     ...wsMeta,
     agents: ctxAgents.map((a) => ({ ...a, backend: "pi" })),
     selectedAgentId: opts.agent ?? "agent-a",
+    clearCount: opts.clearCount ?? 0,
+    selectedEpochId: opts.selectedEpochId ?? "current",
+    epochs: opts.epochs ?? [currentEpoch],
+    retiredSessionsLimit: opts.retiredSessionsLimit ?? 15,
     status: opts.status ?? "ok",
+    ...(opts.statusReason !== undefined ? { statusReason: opts.statusReason } : {}),
     sourceKind: opts.sourceKind ?? "pi",
     ...(opts.sessionKey !== undefined ? { sessionKey: opts.sessionKey } : {}),
     ...(opts.logicalSessionKey !== undefined ? { logicalSessionKey: opts.logicalSessionKey } : {}),
     partial: opts.partial ?? false,
     ...ctxMeta,
-    summary: { ...ctxSummary, totalSteps: steps.length, totalTurns: steps.length },
-    timing: ctxTiming,
+    summary: {
+      ...ctxSummary,
+      ...opts.summary,
+      totalSteps: opts.summary?.totalSteps ?? steps.length,
+      totalTurns: opts.summary?.totalTurns ?? steps.length,
+    },
+    timing: opts.timing ?? ctxTiming,
     timeline: {
       totalSteps:
         opts.totalSteps ?? Math.max(steps.length, steps.at(-1)?.step ?? 0, opts.hasOlder ? 120 : 0),
@@ -362,6 +393,160 @@ describe("SessionContext", () => {
     await screen.findByRole("button", { name: /Load older/ });
     return { ...view, request };
   }
+  it.each([
+    { name: "zero runs", compactionMs: 3_000, compactionRuns: 0 },
+    { name: "zero duration", compactionMs: 0, compactionRuns: 2 },
+  ])("hides the Compaction timing bucket with $name", async ({ compactionMs, compactionRuns }) => {
+    const timing: SessionContextResponse["timing"] = {
+      ...ctxTiming,
+      available: true,
+      mode: "3-part",
+      totalActiveMs: 7_000,
+      ttftMs: 1_000,
+      ttftCalls: 1,
+      decodeMs: 5_000,
+      decodeCalls: 1,
+      toolMs: 1_000,
+      toolRuns: 1,
+      compactionMs,
+      compactionRuns,
+    };
+    const request = ctxFetch(() => res([ctxStep(1)], { timing }));
+    const { container, unmount } = renderCtx(request);
+    expect(await screen.findByText("label-1")).toBeTruthy();
+    expect(screen.queryByText("Compaction", { exact: true })).toBeNull();
+    expect(container.querySelector('[data-bucket="Compaction"]')).toBeNull();
+    unmount();
+  });
+  it("shows Compaction duration, active-time share, singular run count, and a donut segment without inventing unsplit model time", async () => {
+    const timing: SessionContextResponse["timing"] = {
+      ...ctxTiming,
+      available: true,
+      mode: "3-part",
+      totalActiveMs: 10_000,
+      ttftMs: 1_000,
+      ttftCalls: 1,
+      decodeMs: 5_000,
+      decodeCalls: 1,
+      toolMs: 1_000,
+      toolRuns: 1,
+      compactionMs: 3_000,
+      compactionRuns: 1,
+    };
+    const request = ctxFetch(() => res([ctxStep(1)], { timing }));
+    const { container } = renderCtx(request);
+    const name = await screen.findByText("Compaction", { exact: true });
+    const row = name.closest<HTMLElement>(".ctx-tg-row")!;
+    expect(within(row).getByText("3s · 1 run")).toBeTruthy();
+    expect(within(row).getByText("30.0%")).toBeTruthy();
+    expect(screen.queryByText("Model (unsplit)", { exact: true })).toBeNull();
+    expect(container.querySelectorAll("circle[data-bucket]")).toHaveLength(4);
+    expect(
+      container.querySelector('circle[data-bucket="Compaction"]')?.getAttribute("stroke"),
+    ).toBe("var(--timing-compaction)");
+  });
+  it("keeps retired epochs reachable while current Codex context is unavailable, scopes requests and raw items, surfaces the retention cap, and resets on agent switches", async () => {
+    const retiredEpochs: SessionContextResponse["epochs"] = Array.from({ length: 15 }, (_, i) => ({
+      id: `epoch-${i}`,
+      current: false,
+      backend: "pi",
+      model: "model-a",
+      clearedAt: Date.UTC(2026, 4, 22, 10, 0),
+      lastPromptTokens: 2_000 + i,
+    }));
+    const epochs: SessionContextResponse["epochs"] = [
+      { ...currentEpoch, backend: "codex" },
+      ...retiredEpochs,
+    ];
+    const unavailableCurrent = mkCtx([], {
+      status: "unavailable",
+      sourceKind: "codex",
+      statusReason: "Native Codex sessions do not expose a local context transcript.",
+      clearCount: 17,
+      epochs,
+    });
+    const retiredSummary = {
+      ...ctxSummary,
+      totalSteps: 2,
+      totalTurns: 2,
+      compactionCount: 1,
+    };
+    const request = ctxFetch((p) => {
+      if (p.has("itemId")) return Response.json(rawBody(p));
+      if (p.get("agentId") === "agent-b") return res([ctxStep(1)], { agent: "agent-b" });
+      if (p.get("epochId") === "epoch-1") return new Response(null, { status: 404 });
+      if (p.get("epochId") === "epoch-0") {
+        const step = Number(p.get("step") ?? 2);
+        const browser = { ...ctxBrowser(step), isLive: step === 2 };
+        return res(two(), {
+          clearCount: 17,
+          selectedEpochId: "epoch-0",
+          epochs,
+          summary: retiredSummary,
+          browser,
+        });
+      }
+      return Response.json(unavailableCurrent);
+    });
+    const { container, unmount } = renderCtx(request);
+    expect(
+      await screen.findByText("Native Codex sessions do not expose a local context transcript."),
+    ).toBeTruthy();
+    const epochSelect = () =>
+      screen.getByRole<HTMLSelectElement>("combobox", { name: "Context epoch" });
+    expect(epochSelect().options).toHaveLength(16);
+    expect(new Set([...epochSelect().options].map((option) => option.textContent)).size).toBe(16);
+    expect(epochSelect().value).toBe("current");
+    expect(screen.getByText("Cleared 17× · recent 15")).toBeTruthy();
+
+    fireEvent.change(epochSelect(), { target: { value: "epoch-1" } });
+    await waitFor(() => expect(lastQuery(request).epochId).toBe("epoch-1"));
+    await waitFor(() => expect(lastQuery(request).epochId).toBeUndefined());
+    expect(
+      await screen.findByText("Native Codex sessions do not expose a local context transcript."),
+    ).toBeTruthy();
+    expect(epochSelect().value).toBe("current");
+
+    fireEvent.change(epochSelect(), { target: { value: "epoch-0" } });
+    expect(await screen.findByText("label-2")).toBeTruthy();
+    expect(lastQuery(request).epochId).toBe("epoch-0");
+    expect(hits(container)).toEqual(["1", "2"]);
+    expect(screen.getByText("1 ✂ · 0 E")).toBeTruthy();
+    expect(screen.queryByText(/17 ✂/)).toBeNull();
+    expect(screen.getByText("Final · Turn 2 · Step 2")).toBeTruthy();
+    clickStep(container, 1);
+    expect(await screen.findByText("label-1")).toBeTruthy();
+    clickBtn("Back to final step");
+    expect(await screen.findByText("label-2")).toBeTruthy();
+
+    openRaw(/label-2/);
+    expect(await screen.findByText("raw-2")).toBeTruthy();
+    const rawCall = callsMatching(request, "itemId").at(-1)!;
+    expect(usageUrl(rawCall[0]).searchParams.get("epochId")).toBe("epoch-0");
+
+    fireEvent.change(epochSelect(), { target: { value: "current" } });
+    expect(
+      await screen.findByText("Native Codex sessions do not expose a local context transcript."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Back to browser/ })).toBeNull();
+    expect(epochSelect().value).toBe("current");
+
+    fireEvent.change(epochSelect(), { target: { value: "epoch-0" } });
+    expect(await screen.findByText("label-2")).toBeTruthy();
+    clickBtn("Agent B");
+    expect(await screen.findByText("label-1")).toBeTruthy();
+    await waitFor(() => expect(lastQuery(request).agentId).toBe("agent-b"));
+    expect(lastQuery(request).epochId).toBeUndefined();
+    expect(screen.queryByRole("combobox", { name: "Context epoch" })).toBeNull();
+
+    clickBtn("Agent A");
+    expect(
+      await screen.findByText("Native Codex sessions do not expose a local context transcript."),
+    ).toBeTruthy();
+    expect(lastQuery(request).epochId).toBeUndefined();
+    expect(epochSelect().value).toBe("current");
+    unmount();
+  });
   it("live agents prop is authoritative and inspected raw viewer survives an unrelated agent turn end", async () => {
     const request = ctxFetch((p) => {
       if (p.has("itemId")) return Response.json(rawBody(p));

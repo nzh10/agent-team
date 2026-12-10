@@ -259,6 +259,19 @@ it.each([...viewports, { ...viewports[1], theme: "light" }])(
         },
       ],
       selectedAgentId: "agent-1",
+      clearCount: 0,
+      selectedEpochId: "current",
+      epochs: [
+        {
+          id: "current",
+          current: true,
+          backend: "pi",
+          model: "openai-codex/gpt-6.2-sol",
+          clearedAt: null,
+          lastPromptTokens: 48_000,
+        },
+      ],
+      retiredSessionsLimit: 15,
       status: "ok",
       sourceKind: "pi",
       partial: false,
@@ -291,6 +304,8 @@ it.each([...viewports, { ...viewports[1], theme: "light" }])(
         decodeCalls: 2,
         toolMs: 2_400,
         toolRuns: 2,
+        compactionMs: null,
+        compactionRuns: 0,
         tps: 250,
         tpsBasis: "output / decode",
       },
@@ -603,6 +618,27 @@ it("Session Context fits 371px docked timing cleanly without overlap and expands
         },
       ],
       selectedAgentId: "agent-1",
+      clearCount: 2,
+      selectedEpochId: "current",
+      epochs: [
+        {
+          id: "current",
+          current: true,
+          backend: "pi",
+          model: "antigravity-acp/gemini-4-neon",
+          clearedAt: null,
+          lastPromptTokens: 190_600,
+        },
+        {
+          id: "epoch-before-clear",
+          current: false,
+          backend: "pi",
+          model: "antigravity-acp/gemini-4-neon",
+          clearedAt: Date.UTC(2026, 4, 21, 9, 45),
+          lastPromptTokens: 175_000,
+        },
+      ],
+      retiredSessionsLimit: 15,
       status: "ok",
       sourceKind: "pi",
       partial: false,
@@ -631,10 +667,12 @@ it("Session Context fits 371px docked timing cleanly without overlap and expands
         totalActiveMs: 629_000, // 10m 29s
         ttftMs: 42_000,
         ttftCalls: 39,
-        decodeMs: 405_000, // 6m 45s
+        decodeMs: 345_000, // 5m 45s
         decodeCalls: 39,
         toolMs: 182_000, // 3m 2s
         toolRuns: 83,
+        compactionMs: 60_000, // 1m 0s
+        compactionRuns: 2,
         tps: 81,
         tpsBasis: "output / model",
       },
@@ -679,7 +717,8 @@ it("Session Context fits 371px docked timing cleanly without overlap and expands
     const panelEl = panel.element() as HTMLElement;
     expect(panelEl.classList.contains("maximized")).toBe(false);
     expect(panelEl.getBoundingClientRect().width).toBeCloseTo(371, 0);
-
+    await expect.element(panel.getByRole("combobox", { name: "Context epoch" })).toBeVisible();
+    await expect.element(panel.getByText("Cleared 2×", { exact: true })).toBeVisible();
     // Measure element boxes in Timing Stats: zero overlap or overflow at 371px.
     const timingPane = panelEl.querySelector<HTMLElement>('section[aria-label="Timing stats"]')!;
     const paneRect = timingPane.getBoundingClientRect();
@@ -687,7 +726,16 @@ it("Session Context fits 371px docked timing cleanly without overlap and expands
       .querySelector<HTMLElement>(".ctx-donut-box")!
       .getBoundingClientRect();
     const rows = [...timingPane.querySelectorAll<HTMLElement>(".ctx-tg-row")];
-    expect(rows.length).toBeGreaterThanOrEqual(3);
+    expect(rows).toHaveLength(4);
+    const compactionRow = rows.find((row) =>
+      row.querySelector(".ctx-tg-name")?.textContent?.includes("Compaction"),
+    )!;
+    expect(compactionRow.querySelector(".ctx-tg-sub")?.textContent).toBe("1m 0s · 2 runs");
+    expect(compactionRow.querySelector(".ctx-tg-pct")?.textContent).toBe("9.5%");
+    expect(timingPane.querySelectorAll("circle[data-bucket]")).toHaveLength(4);
+    expect(
+      timingPane.querySelector('circle[data-bucket="Compaction"]')?.getAttribute("stroke"),
+    ).toBe("var(--timing-compaction)");
     for (const row of rows) {
       const nameRect = row.querySelector<HTMLElement>(".ctx-tg-name")!.getBoundingClientRect();
       const subRect = row.querySelector<HTMLElement>(".ctx-tg-sub")!.getBoundingClientRect();
@@ -731,7 +779,6 @@ it("Session Context fits 371px docked timing cleanly without overlap and expands
       expect(Math.abs(nameR.top - pctR.top)).toBeLessThanOrEqual(4);
       if (i > 0) expect(nameR.top).toBeGreaterThan(maxNameRects[i - 1].bottom - 1);
     }
-
     // Toggling Duration off keeps the maximized timeline filling down to the pane's bottom padding.
     await panel.getByRole("button", { name: "Duration" }).click();
     await expect

@@ -45,8 +45,8 @@ export interface SessionContextTiming {
   decodeCalls: number;
   toolMs: number;
   toolRuns: number;
-  compactionMs?: number | null;
-  compactionRuns?: number;
+  compactionMs: number | null;
+  compactionRuns: number;
   tps: number | null;
   tpsBasis: "output / decode" | "output / model" | null;
 }
@@ -140,11 +140,11 @@ export interface SessionContextResponse {
   workspaceName: string;
   agents: SessionContextAgent[];
   selectedAgentId: string | null;
-  /** Always emitted by the current worker; optional for older response fixtures. */
-  clearCount?: number;
-  selectedEpochId?: string;
-  epochs?: SessionContextEpoch[];
-  retiredSessionsLimit?: number;
+  /** Clear-context history is always attached by the current worker. */
+  clearCount: number;
+  selectedEpochId: string;
+  epochs: SessionContextEpoch[];
+  retiredSessionsLimit: number;
   status: ContextStatus;
   statusReason?: string;
   sourceKind: ContextSourceKind;

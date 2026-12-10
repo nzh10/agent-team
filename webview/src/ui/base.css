@@ -101,6 +101,7 @@
   --timing-ttft: #4285f4;
   --timing-model: #9334e6;
   --timing-tool: #12b5cb;
+  --timing-compaction: #80868b;
 }
 
 :root[data-theme="dark"] {
@@ -161,6 +162,7 @@
   --timing-ttft: #8ab4f8;
   --timing-model: #c58af9;
   --timing-tool: #78d9ec;
+  --timing-compaction: #9aa0a6;
 }
 
 @media (max-width: 768px), (max-height: 500px) {

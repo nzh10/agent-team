@@ -319,9 +319,12 @@ export function readSessionContext(
   const liveWindow =
     selected && !epoch.retired ? (liveContextWindows?.[selected.id] ?? null) : null;
   const inferredWindow = shared.inferContextWindow(model, liveWindow);
-  type Resp = SC.SessionContextResponse;
-  const unavailable = (patch: Partial<Resp> = {}): Resp => {
-    const response: Resp = {
+  type BaseResp = Omit<
+    SC.SessionContextResponse,
+    "clearCount" | "selectedEpochId" | "epochs" | "retiredSessionsLimit"
+  >;
+  const unavailable = (patch: Partial<BaseResp> = {}): SC.SessionContextResponse => {
+    const response: BaseResp = {
       workspaceId: ws.id,
       workspaceName: ws.name,
       agents,
@@ -361,8 +364,8 @@ export function readSessionContext(
   const sourceClass = classifyAgent(baseDir, sourceAgent, jobBudget);
   const piSessionId = sourceClass.piSessionId;
   type ShellResult = AcpContextResult | (PiContextResult & { sourceKind: "pi" });
-  const shell = (r: ShellResult, partial: boolean): Resp => {
-    const response: Resp = {
+  const shell = (r: ShellResult, partial: boolean): SC.SessionContextResponse => {
+    const response: BaseResp = {
       workspaceId: ws.id,
       workspaceName: ws.name,
       agents,

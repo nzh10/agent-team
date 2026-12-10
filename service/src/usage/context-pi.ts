@@ -44,7 +44,15 @@ export interface PiContextReadOptions {
 }
 export type PiContextResult = Omit<
   SC.SessionContextResponse,
-  "workspaceId" | "workspaceName" | "agents" | "selectedAgentId" | "sourceKind"
+  | "workspaceId"
+  | "workspaceName"
+  | "agents"
+  | "selectedAgentId"
+  | "sourceKind"
+  | "clearCount"
+  | "selectedEpochId"
+  | "epochs"
+  | "retiredSessionsLimit"
 > & { sessionKey: string | null; logicalSessionKey: string | null };
 const ESTIMATED_IMAGE_CHARS = 4800;
 const CATEGORY_ORDER: SC.ContextCategoryId[] = ["system", "schema", "user", "assistant", "tool"];

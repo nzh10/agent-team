@@ -15,6 +15,7 @@ import type {
   ContextPreviewKind as PrevKind,
   SessionContextBrowser as Brw,
   SessionContextBrowserItem as BrIt,
+  SessionContextEpoch as Epoch,
   SessionContextItemBody as ItBd,
   SessionContextResponse as Resp,
   SessionContextStep as Stp,
@@ -90,6 +91,27 @@ function fmtDelta(n: number | null): string {
 }
 function fmtClock(t: number): string {
   return new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+function fmtEpochLabel(epoch: Epoch): string {
+  if (epoch.current) return "Current context";
+  if (epoch.clearedAt === null) return "Before clear · —";
+  const at = new Date(epoch.clearedAt);
+  const now = new Date();
+  const sameDay =
+    at.getFullYear() === now.getFullYear() &&
+    at.getMonth() === now.getMonth() &&
+    at.getDate() === now.getDate();
+  const clock = fmtClock(epoch.clearedAt);
+  const day = at.toLocaleDateString([], { month: "short", day: "numeric" });
+  return `Before clear · ${sameDay ? clock : `${day}, ${clock}`}`;
+}
+function fmtEpochLabels(epochs: readonly Epoch[]): string[] {
+  const labels = epochs.map(fmtEpochLabel);
+  return labels.map((label, index) => {
+    if (epochs[index]?.current || labels.indexOf(label) === labels.lastIndexOf(label)) return label;
+    const ordinal = labels.slice(0, index).filter((other) => other === label).length + 1;
+    return `${label} · ${ordinal}`;
+  });
 }
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 function pctText(v: number, d: number): string | null {
@@ -238,6 +260,23 @@ function validResp(b: unknown): b is Resp {
   if (!STATUS_SET.has(b.status as string) || !SOURCE_SET.has(b.sourceKind as string)) return false;
   if (!isBool(b.partial) || !(b.statusReason === undefined || isStr(b.statusReason))) return false;
   if (!fields(b, ["sessionKey", "logicalSessionKey"], optStrOrNull)) return false;
+  if (!isInt(b.clearCount) || b.clearCount < 0 || !isStr(b.selectedEpochId)) return false;
+  if (!b.selectedEpochId || !Array.isArray(b.epochs)) return false;
+  if (!isInt(b.retiredSessionsLimit) || b.retiredSessionsLimit < 0) return false;
+  if (
+    !b.epochs.every(
+      (epoch) =>
+        isRec(epoch) &&
+        isStr(epoch.id) &&
+        epoch.id.length > 0 &&
+        isBool(epoch.current) &&
+        (epoch.backend === "pi" || epoch.backend === "codex") &&
+        strOrNull(epoch.model) &&
+        numOrNull(epoch.clearedAt) &&
+        numOrNull(epoch.lastPromptTokens),
+    )
+  )
+    return false;
   if (!isInt(tl.totalSteps) || tl.totalSteps < 0 || !isBool(tl.hasOlder)) return false;
   if (!isNum(tl.olderCount) || !(tl.nextBeforeStep === null || isInt(tl.nextBeforeStep)))
     return false;
@@ -250,6 +289,8 @@ function validResp(b: unknown): b is Resp {
     if (!s.categories.every((c) => isRec(c) && isNum(c.tokens))) return false;
   }
   if (!isBool(tm.available) || !["3-part", "2-part", "none"].includes(tm.mode as string))
+    return false;
+  if (!numOrNull(tm.compactionMs) || !isInt(tm.compactionRuns) || tm.compactionRuns < 0)
     return false;
   if (br === null) return true;
   if (!isRec(br) || !isInt(br.step) || br.step < 1 || !isBool(br.isLive)) return false;
@@ -443,17 +484,32 @@ function TopCards({ sm, tm, showT, cw }: TopP) {
     return { name, ms, color, sub };
   };
   const bucks: Buck[] = [];
+  const compactionMs =
+    tm.compactionRuns > 0 && (tm.compactionMs ?? 0) > 0 ? (tm.compactionMs ?? 0) : 0;
   if (tm.mode === "3-part") {
     if (tm.ttftMs !== null)
       bucks.push(bk("TTFT", tm.ttftMs, "var(--timing-ttft)", tm.ttftCalls, "calls"));
     if (tm.decodeMs !== null)
       bucks.push(bk("Model (Decode)", tm.decodeMs, "var(--timing-model)", tm.decodeCalls, "calls"));
-    const uns = Math.max(0, tm.totalActiveMs - (tm.ttftMs ?? 0) - (tm.decodeMs ?? 0) - tm.toolMs);
+    const uns = Math.max(
+      0,
+      tm.totalActiveMs - (tm.ttftMs ?? 0) - (tm.decodeMs ?? 0) - tm.toolMs - compactionMs,
+    );
     if (uns > 0) bucks.push(bk("Model (unsplit)", uns, "var(--cat-unest)"));
   } else if (tm.mode === "2-part" && tm.decodeMs !== null) {
     bucks.push(bk("Model", tm.decodeMs, "var(--timing-model)", tm.decodeCalls, "calls"));
   }
   bucks.push(bk("Tool runs", tm.toolMs, "var(--timing-tool)", tm.toolRuns, "runs"));
+  if (compactionMs > 0)
+    bucks.push(
+      bk(
+        "Compaction",
+        compactionMs,
+        "var(--timing-compaction)",
+        tm.compactionRuns,
+        tm.compactionRuns === 1 ? "run" : "runs",
+      ),
+    );
   const tCalls = tm.mode === "3-part" ? tm.ttftCalls || tm.decodeCalls : tm.decodeCalls;
   const dTot = tm.totalActiveMs;
   const durLabel = formatDuration(dTot);
@@ -472,7 +528,15 @@ function TopCards({ sm, tm, showT, cw }: TopP) {
       {arcs.map((a, i) => {
         const d = `${a.len.toFixed(1)} ${(circ - a.len).toFixed(1)}`;
         const o2 = (-a.off).toFixed(1);
-        return <C key={i} stroke={a.b.color} strokeDasharray={d} strokeDashoffset={o2} />;
+        return (
+          <C
+            key={i}
+            data-bucket={a.b.name}
+            stroke={a.b.color}
+            strokeDasharray={d}
+            strokeDashoffset={o2}
+          />
+        );
       })}
       <T x={46} y={41.5} {...CB} fontSize={durFont}>
         {durLabel}
@@ -626,7 +690,7 @@ export function SessionContext({ workspaceId, connected, agents, maximized }: Se
   const brCache = useRef(new Map<number, Brw>());
   const workR = useRef<Idn | null>(null);
   const lastResR = useRef<string | null>(null);
-  const lastRunR = useRef({ ws: "", tick: -1, reload: -1 });
+  const lastRunR = useRef({ ws: "", tick: -1, reload: -1, epoch: "current" });
   const genR = useRef(0);
   const prevKey = useRef<string | null>(null);
   const stepReq = useRef(0);
@@ -649,12 +713,22 @@ export function SessionContext({ workspaceId, connected, agents, maximized }: Se
     [workspaceId],
   );
   const resAgent = effAgent ?? defId;
+  const epochScope = `${workspaceId}:${resAgent ?? ""}`;
+  const [epochChoice, setEpochChoice] = useState({ scope: "", id: "current" });
+  const selectedEpochId = epochChoice.scope === epochScope ? epochChoice.id : "current";
+  const epochParams: readonly (readonly [string, string])[] =
+    selectedEpochId === "current" ? [] : [["epochId", selectedEpochId]];
+  function changeAgent(next: string) {
+    setAgentId(next);
+    setEpochChoice({ scope: `${workspaceId}:${next}`, id: "current" });
+  }
   const effId =
     effAgent ??
     (data?.selectedAgentId && agents.some((a) => a.id === data.selectedAgentId)
       ? data.selectedAgentId
       : defId);
   const aParams: readonly (readonly [string, string])[] = effId ? [["agentId", effId]] : [];
+  const reqParams: readonly (readonly [string, string])[] = [...aParams, ...epochParams];
 
   function abortSecondary() {
     stopCtl(olderAb);
@@ -684,16 +758,22 @@ export function SessionContext({ workspaceId, connected, agents, maximized }: Se
       resAgent === lastResR.current &&
       lr.ws === workspaceId &&
       lr.tick === fl.tick &&
-      lr.reload === prev.reloadTick
+      lr.reload === prev.reloadTick &&
+      lr.epoch === selectedEpochId
     )
       return;
-    lastRunR.current = { ws: workspaceId, tick: fl.tick, reload: prev.reloadTick };
+    lastRunR.current = {
+      ws: workspaceId,
+      tick: fl.tick,
+      reload: prev.reloadTick,
+      epoch: selectedEpochId,
+    };
     const g = ++genR.current;
     const ctl = new AbortController();
     abortSecondary();
     setRaw((p) => (p?.loading ? null : p));
     stepReq.current += 1;
-    const key = `${workspaceId}:${resAgent ?? ""}`;
+    const key = `${workspaceId}:${resAgent ?? ""}:${selectedEpochId}`;
     if (prevKey.current !== null && prevKey.current !== key) {
       setData(null);
       setBrowser(null);
@@ -707,7 +787,10 @@ export function SessionContext({ workspaceId, connected, agents, maximized }: Se
     resetPending();
     void (async () => {
       try {
-        const url = ctxUrl(resAgent ? [["agentId", resAgent]] : []);
+        const url = ctxUrl([
+          ...(resAgent ? ([["agentId", resAgent]] as const) : []),
+          ...(selectedEpochId === "current" ? [] : ([["epochId", selectedEpochId]] as const)),
+        ]);
         const body = (await fetchResp(url, ctl.signal)) as Resp;
         if (g !== genR.current || ctl.signal.aborted) return;
         const err = snapErr(body, workR.current);
@@ -736,7 +819,13 @@ export function SessionContext({ workspaceId, connected, agents, maximized }: Se
             : [];
         setOpenCats(oc);
       } catch (e) {
-        if (g === genR.current && !ctl.signal.aborted) setF({ ldErr: errText(e) });
+        if (g === genR.current && !ctl.signal.aborted) {
+          if (selectedEpochId !== "current" && errText(e) === "HTTP 404") {
+            // Another tab can evict a listed epoch. Return to Current so Retry
+            // and the epoch picker cannot strand the panel on the stale ID.
+            setEpochChoice({ scope: `${workspaceId}:${resAgent ?? ""}`, id: "current" });
+          } else setF({ ldErr: errText(e) });
+        }
       } finally {
         if (g === genR.current && !ctl.signal.aborted) setF({ loading: false });
       }
@@ -745,7 +834,7 @@ export function SessionContext({ workspaceId, connected, agents, maximized }: Se
       ctl.abort();
       abortSecondary();
     };
-  }, [workspaceId, resAgent, fl.tick, prev.reloadTick, ctxUrl]);
+  }, [workspaceId, resAgent, selectedEpochId, fl.tick, prev.reloadTick, ctxUrl]);
 
   const bump = () => setFl((p) => ({ ...p, tick: p.tick + 1 }));
   const steps = useMemo(() => data?.timeline.steps ?? [], [data?.timeline.steps]);
@@ -901,7 +990,7 @@ export function SessionContext({ workspaceId, connected, agents, maximized }: Se
         let maxObs = Math.max(tl.totalSteps, expLast ?? 0);
         while (hm && cur !== null) {
           const lim = tgt !== undefined ? Math.min(200, Math.max(60, cur - tgt)) : 60;
-          const url = ctxUrl([...aParams, ["beforeStep", String(cur)], ["limit", String(lim)]]);
+          const url = ctxUrl([...reqParams, ["beforeStep", String(cur)], ["limit", String(lim)]]);
           const body = (await fetchResp(url, ctl.signal)) as Resp;
           if (!isCur()) return;
           const reqCur = cur;
@@ -999,7 +1088,7 @@ export function SessionContext({ workspaceId, connected, agents, maximized }: Se
     setF({ brLd: true, brErr: null });
     void (async () => {
       try {
-        const url = ctxUrl([...aParams, ["step", String(sn)], ["browserOnly", "1"]]);
+        const url = ctxUrl([...reqParams, ["step", String(sn)], ["browserOnly", "1"]]);
         const body = (await fetchResp(url, ctl.signal)) as Resp;
         if (g !== genR.current || rq !== stepReq.current || ctl.signal.aborted) return;
         if ((expSrc && body.sourceKind !== expSrc) || keyMismatch(expKey, body.sessionKey)) {
@@ -1066,7 +1155,7 @@ export function SessionContext({ workspaceId, connected, agents, maximized }: Se
       patch({ body: null, loading: false, error, sourceChanged });
     void (async () => {
       try {
-        const url = ctxUrl([...aParams, ["itemId", it.id], ["step", String(tgt)]], true);
+        const url = ctxUrl([...reqParams, ["itemId", it.id], ["step", String(tgt)]], true);
         const body = (await fetchResp(url, ctl.signal, true)) as ItBd;
         if (g !== genR.current || ctl.signal.aborted) return;
         if (body.itemId !== it.id) throw new Error("Item response mismatch");
@@ -1136,6 +1225,17 @@ export function SessionContext({ workspaceId, connected, agents, maximized }: Se
     swOpts[0]?.id ??
     "";
   const modelMeta = data ? [data.model, data.channel].filter(Boolean).join(" · ") : "";
+  const retiredCount = data?.epochs.filter((epoch) => !epoch.current).length ?? 0;
+  const epochLabels = data ? fmtEpochLabels(data.epochs) : [];
+  const clearCapped =
+    data !== null &&
+    (data.clearCount > data.retiredSessionsLimit ||
+      (data.retiredSessionsLimit > 0 && retiredCount >= data.retiredSessionsLimit));
+  const clearTitle = data
+    ? clearCapped
+      ? `${data.clearCount} context clears; only the ${data.retiredSessionsLimit} most recent retired epochs are retained.`
+      : `${data.clearCount} context clears; counts below belong only to the selected epoch.`
+    : "";
   const statusPill = data
     ? [data.partial ? "Partial" : null, data.status === "fallback" ? "Fallback" : null]
         .filter(Boolean)
@@ -1337,7 +1437,7 @@ export function SessionContext({ workspaceId, connected, agents, maximized }: Se
   const scCw = data?.contextWindow;
   const scDen = effBr ? (scCw ?? effBr.estimatedTotalTokens + effBr.unestimatedTokens) : 0;
   const scTitle = effBr
-    ? `${effBr.isLive ? "Live · " : ""}${scStep && showT && scStep.turn !== null ? `Turn ${scStep.turn} · ` : ""}Step ${scStep?.step ?? effBr.step}`
+    ? `${effBr.isLive ? (selectedEpochId === "current" ? "Live · " : "Final · ") : ""}${scStep && showT && scStep.turn !== null ? `Turn ${scStep.turn} · ` : ""}Step ${scStep?.step ?? effBr.step}`
     : "";
   const scMain = !effBr
     ? "—"
@@ -1628,7 +1728,11 @@ export function SessionContext({ workspaceId, connected, agents, maximized }: Se
     </div>
   );
   const backLive = liveStep ? (
-    <Btn cls="bp-chip ctx-back-live" c="Back to live" onClick={() => selectStep(liveStep.step)} />
+    <Btn
+      cls="bp-chip ctx-back-live"
+      c={selectedEpochId === "current" ? "Back to live" : "Back to final step"}
+      onClick={() => selectStep(liveStep.step)}
+    />
   ) : null;
 
   return (
@@ -1639,8 +1743,32 @@ export function SessionContext({ workspaceId, connected, agents, maximized }: Se
             label="Workspace agent"
             value={swVal}
             options={swOpts.map((o) => ({ value: o.id, label: o.name, title: o.title }))}
-            onChange={setAgentId}
+            onChange={changeAgent}
           />
+        )}
+        {data && data.epochs.length > 1 && (
+          <select
+            className="fp-roots ctx-epoch-select"
+            aria-label="Context epoch"
+            title={clearCapped ? clearTitle : "Select current or retired context"}
+            value={selectedEpochId}
+            onChange={(event) => setEpochChoice({ scope: epochScope, id: event.target.value })}
+          >
+            {data.epochs.map((epoch, index) => (
+              <option key={epoch.id} value={epoch.id}>
+                {epochLabels[index]}
+              </option>
+            ))}
+          </select>
+        )}
+        {data && data.clearCount > 0 && (
+          <span
+            className="ctx-toolbar-meta ctx-clear-count"
+            aria-label={clearTitle}
+            title={clearTitle}
+          >
+            Cleared {data.clearCount}×{clearCapped ? ` · recent ${data.retiredSessionsLimit}` : ""}
+          </span>
         )}
         {modelMeta && <span className="ctx-toolbar-meta">{modelMeta}</span>}
         {statusPill && <span className="ctx-status-pill">{statusPill}</span>}
