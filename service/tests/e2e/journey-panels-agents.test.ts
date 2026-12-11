@@ -14,7 +14,6 @@ it("loads saved Usage and opens the seeded workspace from Top sessions", async (
       await page.goto(origin);
       for (const reload of [false, true]) {
         if (reload) await page.reload();
-        await page.getByRole("button", { name: "Usage", exact: true }).click();
         const dialog = page.getByRole("dialog", { name: "Usage" });
         await Promise.all([
           page.waitForResponse(
@@ -22,8 +21,9 @@ it("loads saved Usage and opens the seeded workspace from Top sessions", async (
               new URL(res.url()).pathname === "/api/usage/overview" &&
               new URL(res.url()).searchParams.get("range") === "30d",
           ),
-          dialog.getByText("Top sessions", { exact: true }).waitFor(),
+          page.getByRole("button", { name: "Usage", exact: true }).click(),
         ]);
+        await dialog.getByText("Top sessions", { exact: true }).waitFor();
         const leadRow = dialog.getByRole("button", { name: /agent-team/ });
         await leadRow.waitFor();
         await expect.poll(() => leadRow.textContent()).toContain("166.7K");
