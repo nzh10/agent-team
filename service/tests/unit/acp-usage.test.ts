@@ -121,7 +121,14 @@ function createDb(id: string, rows: Array<[number, Buffer, number?]>): string {
   db.exec(`CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER);
            CREATE TABLE transcript (text TEXT); INSERT INTO transcript VALUES ('${sensitive}');`);
   const insert = db.prepare("INSERT INTO gen_metadata VALUES (?, ?, ?)");
-  for (const [idx, blob, size = blob.length] of rows) insert.run(idx, blob, size);
+  db.exec("BEGIN");
+  try {
+    for (const [idx, blob, size = blob.length] of rows) insert.run(idx, blob, size);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
   return path;
 }
 
