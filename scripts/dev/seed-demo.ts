@@ -8,11 +8,7 @@ import { ProjectStore } from "../../service/src/project/store";
 import { ObjectiveStore, type Objective } from "../../service/src/project/objectives";
 import { IssueStore, type Issue, type IssueModule } from "../../service/src/project/issues";
 import { writeNote } from "../../service/src/project/notes";
-import {
-  assertCurrentLayout,
-  yaatLayout,
-  ensurePrivateDir,
-} from "../../service/src/storage/layout";
+import { yaatLayout, ensurePrivateDir } from "../../service/src/storage/layout";
 import { saveIndex } from "../../service/src/workspace/state";
 import { LEAD_MODEL } from "../../service/src/project/manager";
 import { backendForModel, defaultEffortForModel } from "../../service/src/config/presets";
@@ -99,7 +95,6 @@ export function seedDemo(baseDir: string, options: SeedDemoOptions = {}): SeedDe
   ) {
     throw new Error(`${base} is in the repository; use a dir under .yaat/ or outside it`);
   }
-  assertCurrentLayout(base);
   const config = fs.lstatSync(configFile, { throwIfNoEntry: false });
   if (config && !config.isFile()) throw new Error(`${configFile} must be a regular file`);
   const demo = path.join(base, "demo");

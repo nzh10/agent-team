@@ -6,7 +6,7 @@ import { loadConfig } from "../../src/config/config";
 import { doctor } from "../../src/server/doctor";
 import { formatReport, serviceReport } from "../../src/server/diagnostics";
 import { applyRuntimeEnvironment } from "../../src/config/runtime";
-import { read, seedFile } from "./helpers/migrate-instance";
+import { read, seedFile } from "./helpers/fs-test";
 import { testDirectory } from "./helpers/temp-directory";
 
 function base(toml?: string) {
@@ -30,6 +30,7 @@ it("accepts ACP proxy enabled and upstream_url settings and ignores unknown keys
 
 it.each([
   ["proxy = []", "[pi.acp]", "[pi.acp.proxy] table"],
+  ["proxy = 2026-01-01", "[pi.acp]", "[pi.acp.proxy] table"],
   ...[
     ['enabled = "false"', "enabled"],
     ['upstream_url = "https://user:supersecret@example.test"', "upstream_url"],
@@ -56,6 +57,18 @@ it.each([undefined, "password = !supersecret", '[server.proxy]\nhttps_proxy = "s
     redact(report);
   },
 );
+
+it("reports 1-based TOML syntax error line without leaking source lines", () => {
+  const dir = base('[user]\nname = "Ada"\npassword = !supersecret\n');
+  const { ok, report } = doctor(dir);
+  expect(ok).toBe(false);
+  expect(report.issues[0]).toMatchObject({
+    code: "CONFIG_INVALID",
+    stage: "config",
+    value: "invalid TOML at line 3",
+  });
+  redact(report);
+});
 
 it.each([
   ["state/uploads", "UPLOADS_UNAVAILABLE", false],

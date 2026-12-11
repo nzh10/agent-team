@@ -1,7 +1,6 @@
 // @module-tag mixed-tier
 import { readAcp } from "../../src/config/runtime";
 import { deferred } from "./helpers/async";
-import { migrateInstance, migrationTest } from "./helpers/migrate-instance";
 import { performance } from "node:perf_hooks";
 import { emptyUsage } from "./fakes";
 import * as fs from "node:fs";
@@ -140,26 +139,14 @@ it(
     expect(h.toolsets.at(-1)?.instructions).not.toContain("First project directive");
   },
 );
-migrationTest("resumes the exact migrated Pi leaf without sending a new prompt", async () => {
+it("resumes the exact saved Pi leaf without sending a new prompt", async () => {
   const h = harness({
     state(cfg) {
       const state = confirmed(cfg);
-      const base = path.join(cfg.cwd, "instance");
-      const repo = path.join(cfg.cwd, "checkout");
-      fs.mkdirSync(repo);
-      const old = path.join(base, "pi-sessions", "ws", "native.jsonl");
-      fs.mkdirSync(path.dirname(old), { recursive: true });
-      fs.renameSync(state.sessionFile!, old);
-      state.sessionFile = old;
-      const workspace = { agents: [{ session: state }] };
-      const cache = path.join(base, ".agent-team/cache/workspaces");
-      fs.mkdirSync(cache, { recursive: true });
-      fs.writeFileSync(path.join(cache, "ws.json"), JSON.stringify(workspace));
-      migrateInstance(base, repo);
-      const restored = JSON.parse(
-        fs.readFileSync(path.join(base, "cache/workspaces/ws.json"), "utf8"),
-      ) as typeof workspace;
-      return restored.agents[0].session;
+      const saved = path.join(cfg.cwd, "instance/logs/pi-sessions/ws/native.jsonl");
+      fs.mkdirSync(path.dirname(saved), { recursive: true });
+      fs.renameSync(state.sessionFile!, saved);
+      return { ...state, sessionFile: saved };
     },
   });
   await h.session.ensureStarted();

@@ -4,7 +4,7 @@ import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { once } from "node:events";
 import { onTestFinished } from "vitest";
-import { seedFile } from "./migrate-instance";
+import { seedFile } from "./fs-test";
 
 export const shellQuote = (value: string) => `'${value.replaceAll("'", `'"'"'`)}'`;
 export const traceArgs = `printf '%s\\n' "$@" >> "$TRACE"`;

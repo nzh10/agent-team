@@ -100,7 +100,6 @@ export async function runCiTestPhases(
     build = () => 0,
     unitJobs,
     tooling,
-    offlineMigration,
     browser,
     journeys,
     budget = workerSlots(),
@@ -123,7 +122,7 @@ export async function runCiTestPhases(
       (await build()) ||
       (await runBudgetedTasks(unitJobs, { budget })) ||
       (await tooling());
-  return preparation || (await offlineMigration()) || (await browser()) || (await journeys());
+  return preparation || (await browser()) || (await journeys());
 }
 
 function endsWithNewline(chunk) {

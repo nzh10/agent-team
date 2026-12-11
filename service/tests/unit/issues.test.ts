@@ -71,10 +71,16 @@ describe("issue files", () => {
   it("keep an unreadable file visible and never write over it", () => {
     const dir = tmpDir();
     const store = new IssueStore(dir);
-    fs.writeFileSync(path.join(dir, "paths.toml"), "title = ");
-    expect(store.list()).toEqual([{ id: "paths", error: expect.any(String) as string }]);
+    fs.writeFileSync(path.join(dir, "paths.toml"), 'title = "secret-title"\nnotes = ');
+    const listed = store.list();
+    expect(listed).toEqual([
+      { id: "paths", error: expect.stringMatching(/\(line 2\)$/) as string },
+    ]);
+    expect("error" in listed[0] ? listed[0].error : "").not.toMatch(/\n|secret-title/);
     expect(() => store.write({ ...MODULE, id: "paths" })).toThrow(/cannot be read/);
-    expect(fs.readFileSync(path.join(dir, "paths.toml"), "utf-8")).toBe("title = ");
+    expect(fs.readFileSync(path.join(dir, "paths.toml"), "utf-8")).toBe(
+      'title = "secret-title"\nnotes = ',
+    );
   });
 
   it("never hand out a number again, even once its issue is gone", () => {

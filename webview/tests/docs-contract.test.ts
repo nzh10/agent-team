@@ -88,9 +88,6 @@ describe("documentation entry points", () => {
       expect(read(file), file).toContain("[runtime]");
       expect(read(file), file).toContain("[[usage.pricing.schedules]]");
     }
-    for (const command of ["--check", "--apply"]) {
-      expect(read("docs/DEPLOY.md")).toContain(`migrate-layout ${command}`);
-    }
   });
 
   it("checks npm scripts and service commands against their dispatchers", () => {
@@ -99,8 +96,6 @@ describe("documentation entry points", () => {
     expect(bootstrap).toMatch(/exec [^\n]*yaat-service\.ts/);
     const dispatch = read("scripts/ops/yaat-service.ts");
     const commands = [...dispatch.matchAll(/^\s*case "([\w-]+)":/gm)].map((m) => m[1]);
-    // Migration must be usable before the normal runtime dispatcher.
-    if (/exec [^\n]*migrate-layout\.ts/.test(bootstrap)) commands.push("migrate-layout");
     // Document CLI examples command-first so an option value cannot look like a subcommand.
     for (const file of guides) {
       const source = read(file);

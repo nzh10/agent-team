@@ -2,7 +2,8 @@ import * as fs from "fs";
 import * as path from "path";
 import { writeAtomicText } from "../storage/atomic-write";
 import { ensurePrivateDir } from "../storage/layout";
-import TOML from "@iarna/toml";
+import { parse as parseToml } from "smol-toml";
+import { formatTomlReadError, isTomlTable } from "../config/toml";
 import { duplicateId, checkTomlKeys, tomlOption, tomlString, tomlText } from "./objectives";
 import { DirWatcher, filesSignature, filesSize, listCachedProjectFiles } from "./watch";
 
@@ -243,7 +244,7 @@ export class IssueStore {
     try {
       return parseModule(id, fs.readFileSync(file, "utf-8"), fs.statSync(file).mtimeMs);
     } catch (e) {
-      return { id, error: e instanceof Error ? e.message.split("\n")[0] : String(e) };
+      return { id, error: formatTomlReadError(e) };
     }
   }
 }
@@ -269,9 +270,7 @@ function fields(raw: Raw, allowed: Set<string>, where: string) {
     const v = raw[key] ?? [];
     const valid =
       Array.isArray(v) &&
-      v.every((x) =>
-        kind === "strings" ? typeof x === "string" : typeof x === "object" && x !== null,
-      );
+      v.every((x) => (kind === "strings" ? typeof x === "string" : isTomlTable(x)));
     if (!valid) throw new Error(`${where}${key} must be a list of ${kind}`);
     return v as unknown[];
   };
@@ -307,7 +306,7 @@ function parseIssue(raw: Raw, where: string): Issue {
 }
 
 export function parseModule(id: string, text: string, mtimeMs = Date.now()): IssueModule {
-  const raw = TOML.parse(text.replace(/^\uFEFF/, "")) as Raw;
+  const raw = parseToml(text.replace(/^\uFEFF/, "")) as Raw;
   const f = fields(raw, MODULE_KEYS, "");
   const issuesAt = (at: ReturnType<typeof fields>, where = "") =>
     at.tables("issues").map((row, i) => parseIssue(row, `${where}issues[${i}].`));

@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { BlockingWorkspace, DeployTarget } from "../../service/src/server/deploy-control.ts";
 import { ensurePrivateDir, yaatLayout } from "../../service/src/storage/layout.ts";
-import { checkoutLayout, requireMigrated } from "./paths.ts";
+import { checkoutLayout } from "./paths.ts";
 import { runtime, type Runtime } from "./runtime.ts";
 import * as svc from "./unit.ts";
 import type { Unit } from "./unit.ts";
@@ -249,7 +249,7 @@ export async function pruneReleases(
   const removed: string[] = [];
   for (const item of fs.readdirSync(realRoot, { withFileTypes: true })) {
     const full = path.join(realRoot, item.name);
-    if (/^(?:jobs|cancel|pre-layout-|transaction)/.test(item.name)) {
+    if (/^(?:jobs|cancel|transaction)/.test(item.name)) {
       fs.rmSync(full, { recursive: true, force: true });
     } else if (
       item.isDirectory() &&
@@ -864,7 +864,6 @@ export async function deployWorker(unit: Unit, args: string[]): Promise<void> {
   if (!id || !/^[1-9][0-9]*$/.test(timeout ?? ""))
     throw new Error("Invalid deploy worker arguments");
   try {
-    requireMigrated(unit.instance.root, unit.repo);
     await runDeploy(unit, { id, mode: "deferred", timeoutSec: Number(timeout) });
   } catch (error) {
     markQueuedFailed(checkoutLayout(unit.repo).releasesDir, id, errorMessage(error));

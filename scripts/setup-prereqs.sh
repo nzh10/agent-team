@@ -56,7 +56,6 @@ case "$setup_os" in
   *) printf '[action] Unsupported platform: %s/%s (expected macOS or Linux).\n' "$setup_os" "$setup_arch" >&2; exit 1 ;;
 esac
 
-runtime_require_migrated "${AGENT_TEAM_BASE_DIR:-$HOME/.yaat}" "$runtime_checkout_dir"
 runtime_load_pins "${AGENT_TEAM_BASE_DIR:-$HOME/.yaat}"
 
 has() { command -v "$1" >/dev/null 2>&1; }

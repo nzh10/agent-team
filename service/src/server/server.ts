@@ -14,7 +14,6 @@ import { GitScanner } from "../repo/scanner";
 import { HostRegistry, LocalHost } from "../session/host";
 import { isActiveBackend } from "../session/types";
 import {
-  assertCurrentLayout,
   assertDeploySocketPath,
   ensurePrivateDir,
   initializePrivateStorage,
@@ -87,7 +86,6 @@ export class Server {
 
   constructor(port: number, baseDir: string, webDir: string, deployTarget?: DeployTarget) {
     const layout = yaatLayout(baseDir);
-    assertCurrentLayout(baseDir, { installedRepoDir: deployTarget?.installedRepoDir });
     if (deployTarget) assertDeploySocketPath(yaatLayout(deployTarget.baseDir).deploySocketFile);
     this.config = loadConfig(baseDir);
     initializePrivateStorage(layout);

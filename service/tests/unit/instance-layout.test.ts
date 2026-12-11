@@ -14,7 +14,7 @@ import { waitForState } from "../e2e/pilot-assertions";
 import { lifecycleWriter } from "../../src/session/lifecycle";
 import { recordUsage } from "../../src/usage/ledger";
 import { saveCachedCommands } from "../../src/workspace/state";
-import { inventory, migrateArgs, read, seedFile } from "./helpers/migrate-instance";
+import { inventory, read, seedFile } from "./helpers/fs-test";
 import { closeLoopback, listenOnLoopback } from "./helpers/http-test-scenarios";
 import { checkoutGitEnv } from "./helpers/checkout-git";
 import { rpc, runNode } from "./helpers/deploy-sandbox";
@@ -243,13 +243,6 @@ it.each(["foreground", "explicit"])(
         expect(await rpc(base, { cmd: "status" })).toMatchObject(identity);
       }
       privateTree(base);
-      if (windows && mode === "foreground") {
-        const offline = fs.mkdtempSync(join(scratch, "offline-"));
-        const probe = runNode(migrateArgs(join(offline, "instance"), offline));
-        expect(probe.status, probe.stderr).toBe(1);
-        expect(probe.stderr).toContain(`YAAT process ${child.pid} may be using this layout`);
-        expect(fs.readdirSync(offline)).toEqual([]);
-      }
       successful = true;
     } catch (cause) {
       throw new Error(`YAAT ${mode}: ${String(cause)}\n${output}`, { cause });
@@ -273,19 +266,16 @@ it.each(["foreground", "explicit"])(
 
 it.each([
   ["foreground", "missing"],
-  ["foreground", "legacy"],
   ["explicit", "invalid"],
 ])("fails before %s writes for %s config", (mode, kind) => {
   const { home, repo, env } = sandbox(`${mode}-${kind}`);
   const base = instanceDir(mode, repo, env);
   if (kind === "invalid") seedFile(join(base, "config.toml"), "[broken\n");
-  if (kind === "legacy") seedFile(join(repo, "config.toml"), "[telemetry]\nenabled = true\n");
   const instance = () => (fs.existsSync(base) ? inventory(base) : null);
   const before = [inventory(repo), instance()];
   const result = runNode(serverArgs, { cwd: repo, env });
   expect(result.status, `${result.stdout}\n${result.stderr}`).not.toBe(0);
   expect(result.stderr).toContain("config.toml");
-  if (kind === "legacy") expect(result.stderr).toContain("migrate-layout --apply");
   expect(result.stdout).not.toContain("server listening");
   expect([inventory(repo), instance()]).toEqual(before);
   expect(fs.readdirSync(home)).toEqual([]);

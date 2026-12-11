@@ -1,13 +1,11 @@
-import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { isTomlTable } from "../../service/src/config/toml.ts";
 import { ensurePrivateDir, restrictPrivateFile } from "../../service/src/storage/layout.ts";
 import { pathEntry } from "./paths.ts";
-import { type Unit, jsonQuote, shellQuote, succeeds, target } from "./unit.ts";
-import { inspectTomllib } from "./python-toml.ts";
-import { isRecord } from "./values.ts";
+import { type Unit, jsonQuote, shellQuote, target } from "./unit.ts";
 
 export interface ConfigOptions {
   noAuth: boolean;
@@ -118,7 +116,7 @@ export function inspectInstallConfig(u: Unit, opts: ConfigOptions, quiet = false
   if (!pathEntry(cfg)?.isFile()) throw new Error(`expected a regular file at ${cfg}`);
   const content = readFileSync(cfg, "utf8");
   const targets = u.os === "Darwin" ? [target(u)] : [u.label, `${u.label}.service`];
-  const tomlPath = join(u.repo, "node_modules/@iarna/toml");
+  const tomlPath = join(u.repo, "node_modules/smol-toml");
   let hasAuth: string | undefined,
     restartState: string | undefined,
     hasLanguage: string | undefined;
@@ -127,11 +125,9 @@ export function inspectInstallConfig(u: Unit, opts: ConfigOptions, quiet = false
       const parsed = (
         createRequire(import.meta.url)(tomlPath) as { parse(t: string): unknown }
       ).parse(content);
-      if (!isRecord(parsed)) throw new Error("Expected a TOML table");
-      const plain = (v: unknown): v is Record<string, unknown> =>
-        isRecord(v) && Object.getPrototypeOf(v) === Object.prototype;
-      const restart = isRecord(parsed.server) ? parsed.server.restart_command : undefined;
-      hasAuth = plain(parsed.auth) ? "yes" : "no";
+      if (!isTomlTable(parsed)) throw new Error("Expected a TOML table");
+      const restart = isTomlTable(parsed.server) ? parsed.server.restart_command : undefined;
+      hasAuth = isTomlTable(parsed.auth) ? "yes" : "no";
       restartState =
         restart === undefined
           ? "missing"
@@ -139,31 +135,13 @@ export function inspectInstallConfig(u: Unit, opts: ConfigOptions, quiet = false
             ? "current"
             : "stale";
       hasLanguage =
-        plain(parsed.user) &&
+        isTomlTable(parsed.user) &&
         typeof parsed.user.language === "string" &&
         parsed.user.language.trim()
           ? "yes"
           : "no";
     } catch {
-      throw new Error(`could not inspect ${cfg} with @iarna/toml; check the TOML syntax`);
-    }
-  } else if (
-    process.env.YAAT_DISABLE_TOMLLIB !== "1" &&
-    succeeds("python3", ["-c", "import tomllib"])
-  ) {
-    try {
-      [hasAuth, restartState, hasLanguage] = execFileSync(
-        "python3",
-        ["-c", inspectTomllib, cfg, ...targets],
-        {
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "ignore"],
-        },
-      )
-        .trim()
-        .split(" ");
-    } catch {
-      throw new Error(`could not inspect ${cfg} with python3 tomllib; check the TOML syntax`);
+      throw new Error(`could not inspect ${cfg} with smol-toml; check the TOML syntax`);
     }
   } else {
     if (!opts.hostExplicit && !opts.noAuth) {

@@ -3,15 +3,13 @@ import { realpathSync } from "node:fs";
 import { refreshUsage } from "./usage/service";
 import { Server } from "./server/server";
 import { doctor } from "./server/doctor";
-import { assertCurrentLayout, resolveInstanceDir, yaatLayout } from "./storage/layout";
+import { resolveInstanceDir, yaatLayout } from "./storage/layout";
 import { formatReport } from "./server/diagnostics";
 
 const port = parseInt(process.env.AGENT_TEAM_PORT ?? "9800", 10);
 const baseDir = resolveInstanceDir(process.env.AGENT_TEAM_BASE_DIR);
 const layoutContext = {
-  cwd: process.cwd(),
   installedRepoDir: process.env.AGENT_TEAM_INSTALLED_REPO,
-  foregroundDefault: !process.env.AGENT_TEAM_BASE_DIR,
 };
 const webDir = process.env.AGENT_TEAM_WEB_DIR ?? path.join(__dirname, "webview");
 
@@ -29,7 +27,6 @@ if (
   process.exitCode = 2;
 } else {
   try {
-    assertCurrentLayout(baseDir, layoutContext);
     serve();
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

@@ -186,28 +186,6 @@ runtime_write_pins() (
   chmod 600 "$tmp" && mv -f -- "$tmp" "$file"
 )
 
-runtime_require_migrated() {
-  local base="${1%/}" repo="$2" root legacy
-  local roots=("$base") artifacts=(.agent-team .yaat-runtime-paths usage-pricing.json pi-agent-home pi-sessions
-    telemetry.db telemetry.db-wal telemetry.db-shm telemetry.db-journal
-    push-vapid.json push-subscriptions.json uploads deploy-control)
-  local checkout_legacy=("$repo/.agent-team/releases" "$repo/.agent-team/deploy.lock")
-  # Compare the existing parents by inode: the instance itself need not exist yet.
-  if [[ ${base##*/} = .yaat && $(dirname -- "$base") -ef $repo ]]; then
-    roots+=("$repo")
-    checkout_legacy+=("$repo/config.toml")
-  fi
-  for root in "${roots[@]}"; do
-    for legacy in "${artifacts[@]}"; do checkout_legacy+=("$root/$legacy"); done
-  done
-  for legacy in "${checkout_legacy[@]}"; do
-    if [[ -e $legacy || -L $legacy ]]; then
-      printf 'error: legacy YAAT data at %s; stop YAAT, inspect with migrate-layout --check, then run ./scripts/yaat-service.sh migrate-layout --apply --base-dir %q --repo-dir %q.\n' "$legacy" "$base" "$repo" >&2
-      return 1
-    fi
-  done
-}
-
 runtime_private_dir() (
   umask 077
   [[ ! -L $1 ]] && mkdir -p -- "$1" && chmod -- 700 "$1"

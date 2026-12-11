@@ -1,10 +1,5 @@
 import * as fs from "node:fs";
-import {
-  assertCurrentLayout,
-  assertDeploySocketPath,
-  LegacyLayoutError,
-  yaatLayout,
-} from "../storage/layout";
+import { assertDeploySocketPath, yaatLayout } from "../storage/layout";
 import { loadConfig } from "../config/config";
 import { runtimeReport, serviceReport, type RuntimeReport } from "./diagnostics";
 import { RuntimeConfigError } from "../config/runtime";
@@ -13,23 +8,21 @@ import { RuntimeConfigError } from "../config/runtime";
 // offline Pi extension or Codex process can write to the real user's home.
 export function doctor(
   baseDir: string,
-  layoutContext: Parameters<typeof assertCurrentLayout>[1] = {},
+  layoutContext: { installedRepoDir?: string } = {},
 ): { report: RuntimeReport; ok: boolean } {
   const layout = yaatLayout(baseDir);
   try {
-    assertCurrentLayout(baseDir, layoutContext);
     if (layoutContext.installedRepoDir) assertDeploySocketPath(layout.deploySocketFile);
   } catch (error) {
     const report = runtimeReport(baseDir);
-    const legacy = error instanceof LegacyLayoutError;
     report.facts.startup = { value: "blocked", source: "storage layout check" };
     report.issues.push({
       stage: "startup",
-      code: legacy ? "LEGACY_LAYOUT" : "STORAGE_LAYOUT_UNAVAILABLE",
-      source: legacy ? error.artifact : layout.root,
+      code: "STORAGE_LAYOUT_UNAVAILABLE",
+      source: layout.root,
       value: error instanceof Error ? error.message : String(error),
       impact: "Startup blocker: the service cannot start with this storage layout.",
-      nextStep: legacy ? `Run ${error.command}.` : "Check the instance path and its permissions.",
+      nextStep: "Check the instance path and its permissions.",
     });
     return { report, ok: false };
   }
@@ -51,7 +44,7 @@ export function doctor(
         : error instanceof RuntimeConfigError
           ? error.message
           : typeof line === "number"
-            ? `invalid TOML at line ${line + 1}`
+            ? `invalid TOML at line ${line}`
             : "invalid or unreadable configuration",
       impact: "Startup blocker: the service cannot load its configuration.",
       nextStep: missing

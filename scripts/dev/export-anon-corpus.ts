@@ -8,7 +8,7 @@ import {
   TELEMETRY_MAX_ACTION_GAP,
   TELEMETRY_OUTCOMES,
 } from "../../shared/telemetry.ts";
-import { assertCurrentLayout, yaatLayout } from "../../service/src/storage/layout.ts";
+import { yaatLayout } from "../../service/src/storage/layout.ts";
 import { jsonLine } from "./capture-io.ts";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -239,7 +239,6 @@ export function exportCorpus(
   ) {
     throw new Error("Select 1–20 distinct workspace ordinals and at most 20 message rows");
   }
-  assertCurrentLayout(base);
   const layout = yaatLayout(base);
   const { workspaceIds } = object(readJson(layout.workspaceIndexFile));
   if (!Array.isArray(workspaceIds)) throw new Error("Invalid cache index");

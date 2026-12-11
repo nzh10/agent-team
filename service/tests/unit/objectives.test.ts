@@ -66,12 +66,16 @@ describe("objective files", () => {
     const store = new ObjectiveStore(tmp());
     store.write(objective("core/a"));
     const file = path.join(store.dir, "core", "b.toml");
-    fs.writeFileSync(file, 'title = "b"\ngoal = ');
+    fs.writeFileSync(file, 'title = "secret-title"\ngoal = ');
     const listed = store.list();
     expect(listed.map((o) => o.id)).toEqual(["core/a", "core/b"]);
-    expect(listed[1]).toMatchObject({ id: "core/b", error: expect.any(String) as string });
+    expect(listed[1]).toMatchObject({
+      id: "core/b",
+      error: expect.stringMatching(/\(line 2\)$/) as string,
+    });
+    expect("error" in listed[1] ? listed[1].error : "").not.toMatch(/\n|secret-title/);
     expect(() => store.write(objective("core/b"))).toThrow("fix the file first");
-    expect(fs.readFileSync(file, "utf-8")).toBe('title = "b"\ngoal = ');
+    expect(fs.readFileSync(file, "utf-8")).toBe('title = "secret-title"\ngoal = ');
     expect(() => store.get("core/b")).toThrow("cannot be read");
   });
 });

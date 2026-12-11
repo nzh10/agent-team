@@ -6,11 +6,7 @@ import type { StreamEvent } from "../../service/src/session/types";
 import { saveIndex } from "../../service/src/workspace/state";
 import { summarizeMessages } from "../../service/src/workspace/summary";
 import type { AgentState, Message, WorkspaceState } from "../../service/src/workspace/types";
-import {
-  assertCurrentLayout,
-  yaatLayout,
-  ensurePrivateDir,
-} from "../../service/src/storage/layout";
+import { yaatLayout, ensurePrivateDir } from "../../service/src/storage/layout";
 import { jsonLine } from "./capture-io";
 import { assertRedactedCorpus, redactCorpus, type AnonCorpus } from "./export-anon-corpus";
 import { EMPTY_USAGE, seedCommit, seedGit, seedWorkspaces } from "./seed-corpus";
@@ -276,7 +272,6 @@ function projectRedactedMessages(ws: Fixture, rawMessages: JsonRow[]): Message[]
 }
 
 function initOfflineInstance(base: string, leadFixtures: readonly Fixture[]): string[] {
-  assertCurrentLayout(base);
   ensurePrivateDir(base);
   writeFileSync(
     yaatLayout(base).configFile,
@@ -382,7 +377,6 @@ export function extractAnonymizedWorkspace(
   outFile: string,
 ) {
   if (!/^[a-zA-Z0-9_-]+$/.test(workspaceId)) throw new Error("Invalid workspace identifier");
-  assertCurrentLayout(sourceBase);
   const layout = yaatLayout(sourceBase);
   const metadataRaw: unknown = JSON.parse(
     readFileSync(layout.workspaceMetadataFile(workspaceId), "utf8"),

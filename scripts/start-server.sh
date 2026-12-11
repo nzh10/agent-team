@@ -7,7 +7,6 @@ BASE_DIR="${AGENT_TEAM_BASE_DIR:-$HOME/.yaat}"
 case "$BASE_DIR" in /*) ;; *) BASE_DIR="$PWD/$BASE_DIR" ;; esac
 if [ -d "$BASE_DIR" ]; then BASE_DIR="$(cd "$BASE_DIR" && pwd -P)"; fi
 source "$REPO_DIR/scripts/ops/runtime-paths.sh"
-runtime_require_migrated "$BASE_DIR" "$REPO_DIR"
 runtime_init_path
 
 RELEASE_DIR="$REPO_DIR/dist"

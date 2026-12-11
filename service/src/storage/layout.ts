@@ -133,57 +133,7 @@ export function yaatLayout(instanceDir: string) {
 
 export type YaatLayout = ReturnType<typeof yaatLayout>;
 
-export const MIGRATE_LAYOUT = "./scripts/yaat-service.sh migrate-layout --apply";
-
 const sqliteSuffixes = ["", "-wal", "-shm", "-journal"];
-const legacyArtifacts = [
-  ".agent-team",
-  ".yaat-runtime-paths",
-  "usage-pricing.json",
-  ...sqliteSuffixes.map((suffix) => `telemetry.db${suffix}`),
-  "push-vapid.json",
-  "push-subscriptions.json",
-  "uploads",
-  "pi-agent-home",
-  "pi-sessions",
-  "deploy-control",
-];
-
-export class LegacyLayoutError extends Error {
-  readonly artifact: string;
-  readonly command: string;
-  constructor(artifact: string, command: string) {
-    super(`Legacy YAAT layout at ${artifact}. Run ${command} before starting YAAT.`);
-    this.artifact = artifact;
-    this.command = command;
-  }
-}
-
-export function assertCurrentLayout(
-  instanceDir: string,
-  options: { cwd?: string; installedRepoDir?: string; foregroundDefault?: boolean } = {},
-): void {
-  const quote = (dir: string) => `'${path.resolve(dir).replaceAll("'", "'\\''")}'`;
-  const foreground = options.foregroundDefault ? options.cwd : undefined;
-  const repo = options.foregroundDefault ? options.cwd : options.installedRepoDir;
-  const command = `${MIGRATE_LAYOUT} --base-dir ${quote(instanceDir)}${repo ? ` --repo-dir ${quote(repo)}` : ""}`;
-  const check = (root: string, artifacts: readonly string[]) => {
-    for (const name of artifacts) {
-      const artifact = path.resolve(root, name);
-      // lstat also detects dangling links, including Windows junctions.
-      if (statOf(artifact)) throw new LegacyLayoutError(artifact, command);
-    }
-  };
-  check(instanceDir, legacyArtifacts);
-  if (foreground && path.resolve(foreground) !== path.resolve(instanceDir))
-    check(foreground, ["config.toml", ...legacyArtifacts]);
-  if (options.installedRepoDir) {
-    const oldControl = path.resolve(options.installedRepoDir, ".agent-team");
-    const stat = statOf(oldControl);
-    if (stat?.isSymbolicLink()) throw new LegacyLayoutError(oldControl, command);
-    if (stat?.isDirectory()) check(oldControl, ["releases", "deploy.lock"]);
-  }
-}
 
 export function assertDeploySocketPath(file: string): void {
   // sockaddr_un must also fit the trailing NUL; the limit is in encoded bytes.

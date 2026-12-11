@@ -12,12 +12,11 @@ import {
   unsignedGitEnv,
 } from "./test-resources.mjs";
 
-test("CI shares one 4-slot budget across units, build and tooling before migration and Chromium", async () => {
+test("CI shares one 4-slot budget across units, build and tooling before Chromium", async () => {
   const service = Promise.withResolvers();
   const webview = Promise.withResolvers();
   const build = Promise.withResolvers();
   const tooling = Promise.withResolvers();
-  const migration = Promise.withResolvers();
   const started = [];
   const log = [];
   let activeSlots = 0;
@@ -41,10 +40,6 @@ test("CI shares one 4-slot budget across units, build and tooling before migrati
       ],
       build: track("build", 1, build),
       tooling: track("tooling", 1, tooling),
-      offlineMigration: () => {
-        log.push("migration");
-        return migration.promise;
-      },
       browser: () => {
         log.push("browser");
         return 0;
@@ -75,10 +70,8 @@ test("CI shares one 4-slot budget across units, build and tooling before migrati
     phase.resolve(0);
     await new Promise(setImmediate);
   }
-  assert.deepEqual(log, ["migration"]);
-  migration.resolve(0);
   assert.equal(await result, 0);
-  assert.deepEqual(log, ["migration", "browser", "journeys"]);
+  assert.deepEqual(log, ["browser", "journeys"]);
 });
 
 test("hosted CI reserves a slot while Chromium install is active and never exceeds 4 slots", async () => {
@@ -112,7 +105,6 @@ test("hosted CI reserves a slot while Chromium install is active and never excee
       ],
       build: track("build", 1, build),
       tooling: track("tooling", 1, tooling),
-      offlineMigration: () => 0,
       browser: () => 0,
       journeys: () => 0,
     },
@@ -177,7 +169,6 @@ test("hosted CI drains running preparation phases and skips queued work when bui
         toolingStarted = true;
         return 0;
       },
-      offlineMigration: () => assert.fail("Migration should stop after a build failure"),
       browser: () => assert.fail("Browser should stop after a build failure"),
       journeys: () => assert.fail("Journeys should stop after a build failure"),
     },
@@ -237,7 +228,6 @@ test("local CI drains build before units and tooling and stops on failure", asyn
         log.push("tooling");
         return 1;
       },
-      offlineMigration: () => assert.fail("Migration should stop after a tooling failure"),
       browser: () => assert.fail("Browser should stop after a tooling failure"),
       journeys: () => assert.fail("Journeys should stop after a tooling failure"),
     },

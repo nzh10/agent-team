@@ -11,7 +11,7 @@ import { spawn } from "node:child_process";
 
 import { testDirectory } from "./helpers/temp-directory";
 import { rpc } from "./helpers/deploy-sandbox";
-import { modeOf } from "./helpers/migrate-instance";
+import { modeOf } from "./helpers/fs-test";
 
 afterEach(() => vi.useRealTimers());
 

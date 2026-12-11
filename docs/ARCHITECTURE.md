@@ -51,7 +51,7 @@ in their lazy chunks and share eager rules with their loading surfaces.
 | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `shared/`                       | Flat TypeScript contracts and host-message stream folding, shared across service and webview. No server startup or DOM.                                                                                                                                                                                     |
 | `scripts/` — operator entry     | `scripts/yaat-service.sh` (CLI), `scripts/start-server.sh` (OS launcher), and `scripts/setup-prereqs.sh` (machine prerequisites).                                                                                                                                                                           |
-| `scripts/ops/` — host runtime   | Typed CLI (`scripts/ops/yaat-service.ts`), two-version deployer (`scripts/ops/deploy.ts`), runtime pinning, unit templates, and offline layout migration.                                                                                                                                                   |
+| `scripts/ops/` — host runtime   | Typed CLI (`scripts/ops/yaat-service.ts`), two-version deployer (`scripts/ops/deploy.ts`), runtime pinning, and unit templates.                                                                                                                                                                             |
 | `scripts/dev/` — tooling        | `scripts/dev/run-tests.mjs` and `scripts/dev/test-reporter.mjs` route tiers; browser harness, demo/corpus seeds, capture (`scripts/dev/capture-sdk.ts`, `scripts/dev/summarize-capture.ts`, `scripts/dev/smoke-codex.ts`), and asset scripts (`scripts/dev/sarasa-font.ts`, `scripts/dev/vscode-icons.ts`). |
 
 Run TypeScript tools with Node when their imports use explicit extensions and their types can be stripped. The benchmark, Demo seeder, capture and backend smoke tools still use `tsx`: they import service modules with extensionless paths or TypeScript parameter properties.
@@ -107,8 +107,6 @@ The managed Pi home under `<yaat-dir>/state/pi-home/` links selected resources f
 | `<yaat-dir>/logs/`            | Pi native session JSONL in `<yaat-dir>/logs/pi-sessions/<id>/`, diagnostic streams in `<yaat-dir>/logs/workspaces/<id>/`, proxy metrics and debug snapshots. launchd writes server stdout/stderr here; systemd uses the user journal. |
 | `<yaat-dir>/run/deploy.sock`  | Ephemeral, owner-only Unix socket for installed-service cutover.                                                                                                                                                                      |
 | `<installed-checkout>/.yaat/` | Immutable release generations, current/previous links, and deploy state under `<installed-checkout>/.yaat/releases/`, plus the checkout deploy lock. Independent of the instance directory.                                           |
-
-`scripts/ops/migrate-layout.ts` plans and applies the offline instance-layout migration. The service launcher selects Node before reading runtime pins; the direct `scripts/ops/migrate-layout.mjs` entry calls the same typed implementation.
 
 ### Staged deployment control loop
 

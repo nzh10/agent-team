@@ -2,7 +2,8 @@ import * as fs from "fs";
 import * as path from "path";
 import { writeAtomicText } from "../storage/atomic-write";
 import { ensurePrivateDir } from "../storage/layout";
-import TOML from "@iarna/toml";
+import { parse as parseToml } from "smol-toml";
+import { formatTomlReadError, isTomlTable } from "../config/toml";
 import { DirWatcher, filesSignature, filesSize, listCachedProjectFiles } from "./watch";
 
 // A project's objectives: one TOML file per objective under
@@ -269,7 +270,7 @@ export class ObjectiveStore {
       const o = parse(id, fs.readFileSync(file, "utf-8"), fs.statSync(file).mtimeMs);
       return { ...o, ...(archived && { archived }) };
     } catch (e) {
-      const error = e instanceof Error ? e.message.split("\n")[0] : String(e);
+      const error = formatTomlReadError(e);
       return { id, error, ...(archived && { archived }) };
     }
   }
@@ -295,7 +296,7 @@ const TASK_KEYS = new Set(["id", "text", "state", "session"]);
 const DECISION_KEYS = new Set(["id", "question", "outcome"]);
 
 export function parse(id: string, text: string, mtimeMs = Date.now()): Objective {
-  const raw = TOML.parse(text.replace(/^\uFEFF/, "")) as Record<string, unknown>;
+  const raw = parseToml(text.replace(/^\uFEFF/, "")) as Record<string, unknown>;
   checkTomlKeys(raw, KEYS);
   const str = tomlText(raw);
   const list = (key: string): unknown[] => {
@@ -305,10 +306,9 @@ export function parse(id: string, text: string, mtimeMs = Date.now()): Objective
   };
   const tables = (key: string, allowed: Set<string>): Array<Record<string, unknown>> =>
     list(key).map((v, i) => {
-      if (typeof v !== "object" || v === null) throw new Error(`${key} entries must be tables`);
-      const row = v as Record<string, unknown>;
-      checkTomlKeys(row, allowed, `${key}[${i}].`);
-      return row;
+      if (!isTomlTable(v)) throw new Error(`${key} entries must be tables`);
+      checkTomlKeys(v, allowed, `${key}[${i}].`);
+      return v;
     });
   const updated = raw.updated;
   const written = raw.context_written;

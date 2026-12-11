@@ -12,7 +12,7 @@ import {
   scheduleDeferred,
 } from "./deploy.ts";
 import { health } from "./health.ts";
-import { pathEntry, requireMigrated } from "./paths.ts";
+import { pathEntry } from "./paths.ts";
 import { runtime, writePins } from "./runtime.ts";
 import { CommandExit, command, manage, register, showLogs, succeeds, uninstall } from "./unit.ts";
 import { usage } from "./usage.ts";
@@ -43,7 +43,6 @@ async function main(args: string[]) {
     : u.dryRun
       ? "ignore"
       : ["ignore", process.stderr, process.stderr];
-  if (action !== "stop" && action !== "status") requireMigrated(base, repo);
   switch (action) {
     case "init-config":
       return done(initConfig(u, config, json));

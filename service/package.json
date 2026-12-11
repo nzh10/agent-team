@@ -12,8 +12,8 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@iarna/toml": "^2.2.5",
     "@openai/codex": "0.174.0",
+    "smol-toml": "^1.9.1",
     "ws": "^8.20.0",
     "zod": "^4.6.7"
   },

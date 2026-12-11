@@ -21,13 +21,12 @@ git clone https://github.com/nzh10/agent-team.git && cd agent-team
 
 Check if dependencies changed first: `git fetch && git diff --name-only HEAD..@{upstream} -- package-lock.json package.json service/package.json webview/package.json`.
 
-| Situation                                             | What to run                                                                                    |
-| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| Code-only update (from inside a YAAT panel session)   | Use **Safe deferred deploy** below.                                                            |
-| Code-only update, stopped service, or stuck deploy    | Use **Force deploy / rollback** below from an external shell.                                  |
-| Dependencies (`package*.json`) changed                | Stop service, back up instance, run `install-deps`, then `deploy --force --verify`.            |
-| OS service definition changed (`plist` / `systemd`)   | Wait for idle, then run `./scripts/yaat-service.sh install --no-build` from an external shell. |
-| One-time legacy layout upgrade or incompatible schema | Follow [Migrate an existing instance](DEPLOY.md#migrate-an-existing-instance) before starting. |
+| Situation                                           | What to run                                                                                    |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Code-only update (from inside a YAAT panel session) | Use **Safe deferred deploy** below.                                                            |
+| Code-only update, stopped service, or stuck deploy  | Use **Force deploy / rollback** below from an external shell.                                  |
+| Dependencies (`package*.json`) changed              | Stop service, back up instance, run `install-deps`, then `deploy --force --verify`.            |
+| OS service definition changed (`plist` / `systemd`) | Wait for idle, then run `./scripts/yaat-service.sh install --no-build` from an external shell. |
 
 **Safe deferred deploy (panel default):**
 

@@ -150,6 +150,12 @@ describe("loadConfig", () => {
     },
   );
 
+  it("reports 1-based TOML syntax error lines without leaking source content", () => {
+    const broken = '[user]\nname = "Ada"\npassword = !supersecret\n';
+    expect(() => config(broken)).toThrow(/^Invalid config\.toml at line 3$/);
+    expect(() => config(broken)).not.toThrow(/supersecret/);
+  });
+
   it("ignores unknown and retired keys in existing configs while preserving active settings", () => {
     const legacyGenerated = [
       "[projects]",
@@ -353,5 +359,109 @@ describe("auth config", () => {
 
   it("a half-filled [auth] is an error, not a server without login", () => {
     expect(() => config({ auth })).toThrow(/session_secret/);
+  });
+
+  it("rejects non-string credentials or non-table [auth] instead of disabling login", () => {
+    expect(() => config({ auth: { username: 123, password: "p", session_secret: "s" } })).toThrow(
+      /auth\.username/,
+    );
+    expect(() => config({ auth: { username: "u", password: "", session_secret: "s" } })).toThrow(
+      /auth\.password/,
+    );
+    expect(() => config("auth = false\n")).toThrow(/Invalid auth: must be a table/);
+    expect(() => config("auth = 2026-01-01\n")).toThrow(/Invalid auth: must be a table/);
+  });
+
+  it.each(['"30"', "0", "-5", "inf", "nan"])(
+    "rejects invalid auth.max_age_days (%s) instead of silently issuing 30-day sessions",
+    (badMaxAge) => {
+      expect(() =>
+        config(
+          `[auth]\nusername = "u"\npassword = "p"\nsession_secret = "s"\nmax_age_days = ${badMaxAge}\n`,
+        ),
+      ).toThrow(/auth\.max_age_days/);
+    },
+  );
+
+  it("accepts explicit positive auth.max_age_days", () => {
+    expect(
+      config({ auth: { ...auth, session_secret: "s", max_age_days: 7 } }).auth?.max_age_days,
+    ).toBe(7);
+  });
+});
+
+describe("lenient non-ACP section fallbacks", () => {
+  it("falls back to undefined for malformed server fields while keeping valid ones and proxy errors", () => {
+    expect(
+      config({ server: { remote_uploads_url: 123, restart_command: ["ok", 1] } }).server,
+    ).toEqual({
+      remote_uploads_url: undefined,
+      restart_command: undefined,
+      proxy: undefined,
+    });
+    expect(config({ server: { remote_uploads_url: "", restart_command: "cmd" } }).server).toEqual({
+      remote_uploads_url: undefined,
+      restart_command: undefined,
+      proxy: undefined,
+    });
+    expect(config('server = "invalid"\n').server).toEqual({
+      remote_uploads_url: undefined,
+      restart_command: undefined,
+      proxy: undefined,
+    });
+    expect(config({ server: { remote_uploads_url: "https://cdn.example/u" } }).server).toEqual({
+      remote_uploads_url: "https://cdn.example/u",
+      restart_command: undefined,
+      proxy: undefined,
+    });
+    expect(() => config('[server]\nproxy = "bad"\n')).toThrow(/\[server\.proxy\]/);
+  });
+
+  it.each(["-1", '"14"', "inf", "nan"])(
+    "falls back to default archive_after_days for invalid value %s",
+    (badDays) => {
+      expect(config(`[workspace]\narchive_after_days = ${badDays}\n`).workspace).toEqual({
+        archive_after_days: 14,
+        agent_schedule: false,
+      });
+    },
+  );
+
+  it("rejects non-table Date for [telemetry]", () => {
+    expect(() => config("telemetry = 2026-01-01\n")).toThrow(/must be a table/);
+  });
+
+  it("sanitizes malformed hosts entries and falls back to default Local host", () => {
+    expect(
+      config(
+        '[hosts.a]\nlabel = 123\n[hosts.b]\nlabel = ""\n[hosts.c]\nlabel = "Custom"\n[hosts]\nd = "not-a-table"\ne = 2026-01-01\n',
+      ).hosts,
+    ).toEqual({
+      a: { label: "a", type: "local" },
+      b: { label: "b", type: "local" },
+      c: { label: "Custom", type: "local" },
+    });
+    expect(config('hosts = "bad"\n').hosts).toEqual({ local: { label: "Local", type: "local" } });
+    expect(config('[hosts]\nonly = "bad"\n').hosts).toEqual({
+      local: { label: "Local", type: "local" },
+    });
+  });
+
+  it("falls back leniently on malformed projects and user fields", () => {
+    const loaded = config(
+      '[projects]\nlead_name = 42\nlead_avatar = "  "\nlead_color = true\nmodel = 99\neffort = ""\n[user]\nname = 123\navatar = "  "\nlanguage = 456\n',
+    );
+    expect(loaded.projects).toEqual({ quota_details_in_context: false });
+    expect(loaded.projects).not.toHaveProperty("model");
+    expect(loaded.projects).not.toHaveProperty("effort");
+    expect(loaded.user).toEqual({ name: "You", avatar: "avatars/header.jpg" });
+    expect(loaded.user).not.toHaveProperty("language");
+    expect(
+      config("user = 2026-01-01\nprojects = 2026-01-01\nworkspace = 2026-01-01\n"),
+    ).toMatchObject({
+      user: { name: "You", avatar: "avatars/header.jpg" },
+      projects: { quota_details_in_context: false },
+      workspace: { archive_after_days: 14, agent_schedule: false },
+    });
   });
 });

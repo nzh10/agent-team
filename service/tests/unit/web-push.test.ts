@@ -1,5 +1,4 @@
-import { migrateInstance, migrationTest } from "./helpers/migrate-instance";
-import { renameSync, statSync, writeFileSync } from "node:fs";
+import { statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { testDirectory } from "./helpers/temp-directory";
 import {
@@ -58,7 +57,7 @@ function decrypt({ body }: Delivery) {
   expect(plain.at(-1)).toBe(2);
   return JSON.parse(plain.subarray(0, -1).toString()) as unknown;
 }
-migrationTest("authenticates push, verifies migration and prunes only gone endpoints", async () => {
+it("authenticates push, reloads persisted store and prunes only gone endpoints", async () => {
   const dir = testDirectory("yaat-push-");
   const send = vi.fn((endpoint: string, _wire: Delivery) =>
     Promise.resolve(Number(endpoint.split("/").pop())),
@@ -132,9 +131,6 @@ migrationTest("authenticates push, verifies migration and prunes only gone endpo
         })
       ).status,
     ).toBe(400);
-    for (const name of ["vapid", "subscriptions"])
-      renameSync(join(dir, `state/push/${name}.json`), join(dir, `push-${name}.json`));
-    migrateInstance(dir, testDirectory("yaat-release-control-"));
     store = new PushStore(dir, send, resolvePublic);
     expect(store.publicKey()).toBe(key);
     expect(await (await post("test", {})).json()).toEqual({

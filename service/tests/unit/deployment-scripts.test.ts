@@ -16,9 +16,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { parse } from "@iarna/toml";
+import { parse } from "smol-toml";
 import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
-import { inventory, modeOf, read, seedFile } from "./helpers/migrate-instance";
+import { inventory, modeOf, read, seedFile } from "./helpers/fs-test";
 import { deploySocket, executable, shellQuote, traceArgs } from "./helpers/deploy-sandbox";
 import { closeLoopback, listenOnLoopback } from "./helpers/http-test-scenarios";
 
@@ -95,6 +95,10 @@ beforeEach(() => {
       join(root, "service/src/storage", name),
       read(join(scripts, "../service/src/storage", name)),
     );
+  seedFile(
+    join(root, "service/src/config/toml.ts"),
+    read(join(scripts, "../service/src/config/toml.ts")),
+  );
 
   cpSync(join(scripts, "../config.example.toml"), join(root, "config.example.toml"));
   for (const tool of tools) {
@@ -182,12 +186,6 @@ function start(args: string[] = [], extraEnv?: NodeJS.ProcessEnv, cwd?: string):
   return JSON.parse(ok("start-server", args, extraEnv, cwd));
 }
 
-function installMigrationDependencies() {
-  for (const file of ["config/pricing.ts", "usage/pricing.ts"])
-    seedFile(join(root, "service/src", file), read(join(scripts, "../service/src", file)));
-  link(join(scripts, "../node_modules"), join(root, "node_modules"));
-}
-
 const darwin = { YAAT_SERVICE_OS: "Darwin" };
 unixSuite("deployment scripts", shellTest, () => {
   it.each([0, 1])("records launchd bootstrap result %s without restarting", (exit) => {
@@ -242,7 +240,6 @@ unixSuite("deployment scripts", shellTest, () => {
         (m) => [m[1], m[2]],
       ),
     );
-    mkdirSync(join(base, "pi-agent-home"), { recursive: true });
     expect(spawnSync(args[0], args.slice(1), { env: { HOME: home, ...pEnv } }).status).toBe(1);
     expect(traces()).toContain(`bootout\ngui/1000/com.yaat.deploy.${id}`);
     expect(traces()).not.toContain("kickstart");
@@ -320,53 +317,11 @@ unixSuite("deployment scripts", shellTest, () => {
     expect(read(file)).toBe(upgraded);
   });
 
-  it("runs the real typed migration before checking stale pins or legacy state", () => {
-    const args = ["--base-dir", base, "--repo-dir", root];
-    const override = { PATH: prependPath(dirname(nvm.node)), YAAT_NODE_BIN: "/invalid/pin" };
-    const migration = [...args, "migrate-layout", "--check"];
-    expectFailure(run("yaat-service", migration, override), "Run npm ci with Node.js 26+");
-    installMigrationDependencies();
-    seedFile(join(base, "config.toml"), '[auth]\nsession_secret = "keep-private"\n');
-    seedFile(join(base, ".yaat-runtime-paths"), "/invalid/node\n/invalid/npm\n/invalid/pi\n");
-    seedFile(join(base, "push-vapid.json"), "old VAPID identity");
-    const before = inventory(base, "preflight");
-    const plan = ok("yaat-service", migration, override);
-    expectContains(plan, "state/push/vapid.json", "runtime.node");
-    expect(plan).not.toContain("keep-private");
-    expect(JSON.parse(ok("yaat-service", [...migration, "--json"], override))).toMatchObject({
-      ok: true,
-      command: "migrate-layout",
-      applied: false,
-    });
-    expect(inventory(base, "preflight")).toEqual(before);
-    rmSync(nvm.node);
-    executable(bin, "node", "echo v24.1.0");
-    expectFailure(
-      run("yaat-service", ["migrate-layout", "--check", ...args]),
-      "requires Node.js >= 26",
-    );
-    expectAbsent(trace, join(root, ".yaat"));
-  });
-
-  it.skipIf(process.platform !== "linux")("applies the offline migration via yaat-service", () => {
-    installMigrationDependencies();
-    const legacy = seedFile(join(base, "push-vapid.json"), "old VAPID identity");
-    const flags = ["--base-dir", base, "--repo-dir", root];
-    expect(ok("yaat-service", ["migrate-layout", "--apply", ...flags])).toContain(
-      "state/push/vapid.json",
-    );
-    expect(read(join(base, "state/push/vapid.json"))).toBe("old VAPID identity");
-    expectAbsent(legacy, trace);
-    expect(ok("yaat-service", ["migrate-layout", "--check", ...flags])).toBe(
-      "No layout changes needed.\n",
-    );
-  });
-
-  it("keeps bootstrap install safe without either standard TOML parser", () => {
+  it("keeps bootstrap install safe without the checkout TOML parser", () => {
     const config = '[auth]\npassword = "keep-private"\n[user]\nlanguage = "English"\n';
     const cfg = seedFile(configAt(), config);
     const args = ["install", "--no-build", "--no-start"];
-    const output = ok("yaat-service", args, { YAAT_DISABLE_TOMLLIB: "1" });
+    const output = ok("yaat-service", args);
     expectContains(
       output,
       "binding to 127.0.0.1",
@@ -381,33 +336,22 @@ unixSuite("deployment scripts", shellTest, () => {
     );
   });
 
-  it("reports missing language and authentication when a standard parser confirms both", () => {
+  it("detects [auth] and [user].language when smol-toml is installed", () => {
     link(join(scripts, "../node_modules"), join(root, "node_modules"));
     seedFile(configAt(), "[server]\n");
     const args = ["install", "--dry-run", "--no-build", "--no-start"];
     expectContains(ok("yaat-service", args), "No [auth] section", "[user].language is not set");
-    seedFile(configAt(), '[user]\nlanguage = "English"\n');
-    expect(ok("yaat-service", args)).not.toMatch(
-      /language is not set|Cannot verify \[user\]\.language/,
+    seedFile(
+      configAt(),
+      '[auth]\nusername = "u"\npassword = "p"\nsession_secret = "s"\n[user]\nlanguage = "English"\n',
     );
-  });
-
-  it("gates mutating service commands on migration, but allows status and stop", () => {
-    const legacy = join(base, "pi-agent-home");
-    mkdirSync(legacy, { recursive: true });
-    for (const args of [installArgs, ["init-config", "--force"], ["doctor"], ["deploy"], ["start"]])
-      expectFailure(run("yaat-service", args), `legacy YAAT data at ${legacy}`);
-    expectFailure(run("start-server", ["--doctor"]), legacy);
-    expectFailure(
-      run("yaat-service", ["deploy-deferred", "--when-idle", "--timeout", "10"]),
-      legacy,
+    const detected = ok("yaat-service", args);
+    expect(detected).not.toMatch(
+      /No \[auth\] section|language is not set|Cannot verify \[user\]\.language/,
     );
-    expect(readdirSync(base)).toEqual(["pi-agent-home"]);
-    expectAbsent(join(root, ".yaat"), trace);
-    executable(bin, "systemctl", traceArgs);
-    ok("yaat-service", ["status"]);
-    ok("yaat-service", ["stop"]);
-    expect(traces()).toContain("stop");
+    // Reject non-table values such as a TOML date for [auth] or [user].
+    seedFile(configAt(), "auth = 2026-01-01\nuser = 2026-01-01\n");
+    expectContains(ok("yaat-service", args), "No [auth] section", "[user].language is not set");
   });
 
   it("keeps the service launcher bounded and accepts pinned-only Node", () => {
@@ -433,7 +377,6 @@ unixSuite("deployment scripts", shellTest, () => {
   });
 
   it.each(["Linux", "Darwin"])("allows only bounded %s recovery with no Node", (os) => {
-    mkdirSync(join(base, "pi-agent-home"), { recursive: true });
     rmSync(nvm.node);
     executable(bin, "node", "echo v24.1.0");
     executable(bin, "systemctl", traceArgs);
@@ -457,24 +400,6 @@ unixSuite("deployment scripts", shellTest, () => {
     expect(traces()).toBe(before);
     expectAbsent(join(root, ".yaat"));
   });
-
-  it.each(["symlinked foreground", "separate installed"])(
-    "rejects the %s legacy layout",
-    (mode) => {
-      const foreground = mode.startsWith("symlinked");
-      const args = ["doctor"];
-      let legacy = join(root, ".agent-team/releases");
-      if (foreground) {
-        const alias = join(scratch, "checkout link");
-        symlinkSync(root, alias);
-        legacy = seedFile(join(root, "config.toml"), "# keep");
-        args.splice(0, 1, "init-config", "--base-dir", join(alias, ".yaat"));
-      } else mkdirSync(legacy, { recursive: true });
-      expectFailure(run("yaat-service", args), legacy, "migrate-layout --check");
-      if (foreground) expect(read(legacy)).toBe("# keep");
-      expectAbsent(base, trace);
-    },
-  );
 
   it("routes offline doctor without config or Pi to a compatible build", () => {
     rmSync(nvm.pi);
@@ -715,12 +640,6 @@ printf '{"pid":%d,"bootId":"boot-%d","releaseId":"%s"}' $((1000 + n)) "$n" "$cur
         { ok: true, command: "install" },
       ],
       [["logs", "--json"], { ok: false }, 1],
-      [
-        ["migrate-layout", "--check", "--json"],
-        { ok: false, command: "migrate-layout" },
-        1,
-        noNodeEnv,
-      ],
       [["deploy", "--force", "--dry-run", "--json"], { ok: true, dryRun: true }],
       [["rollback", "--dry-run", "--json"], { ok: true, dryRun: true }],
       [

@@ -14,7 +14,7 @@ import {
 import { deferred } from "./helpers/async";
 import { executable, shellQuote } from "./helpers/deploy-sandbox";
 import { closeLoopback, listenOnLoopback } from "./helpers/http-test-scenarios";
-import { read, seedFile as write } from "./helpers/migrate-instance";
+import { read, seedFile as write } from "./helpers/fs-test";
 import { testDirectory } from "./helpers/temp-directory";
 
 let dir: string;
@@ -105,7 +105,6 @@ describe.skipIf(process.platform === "win32")("two-version deploy", () => {
       write(path.join(root, `gen-${id}/server.js`), id);
     fs.symlinkSync("gen-curr", path.join(root, "current"));
     fs.symlinkSync("gen-prev", path.join(root, "previous"));
-    fs.symlinkSync("gen-old1", path.join(root, "pre-layout-current"));
     writeJson("jobs/legacy/status.json", {});
     writeDeployState("x", "restarting", { mode: "force" });
     expect(await deploy.pruneReleases(root, noProcs)).toEqual([]);
@@ -124,7 +123,6 @@ describe.skipIf(process.platform === "win32")("two-version deploy", () => {
     ).toEqual(["gen-old1", "gen-old2"]);
     expect(fs.existsSync(liveDir)).toBe(true);
     expect(fs.existsSync(path.join(root, "jobs"))).toBe(false);
-    expect(fs.existsSync(path.join(root, "pre-layout-current"))).toBe(false);
   });
 
   it("handles deferred cancel, cutover commit, and ignores stale late workers", async () => {

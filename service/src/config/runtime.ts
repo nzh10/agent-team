@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as path from "node:path";
+import { isTomlTable } from "./toml";
 
 export function executable(file: string): boolean {
   try {
@@ -66,8 +67,7 @@ function readAcpProxy(input: unknown): AcpProxyConfig | undefined {
   if (input === undefined) return undefined;
   const config: AcpProxyConfig = {};
   const raw = table(input, "pi.acp.proxy");
-  if (Object.getPrototypeOf(raw) !== Object.prototype)
-    throw new RuntimeConfigError("Expected [pi.acp.proxy] table");
+  if (!isTomlTable(raw)) throw new RuntimeConfigError("Expected [pi.acp.proxy] table");
   for (const [key, value] of Object.entries(raw)) {
     if (key === "enabled") {
       if (typeof value !== "boolean")

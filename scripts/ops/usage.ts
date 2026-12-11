@@ -7,7 +7,7 @@ Deploy & recovery:
   deploy-status [id] / deploy-cancel [id]    Inspect latest/active job or cancel waiting
 
 Service lifecycle:
-  install | install-deps | init-config | uninstall | migrate-layout --check|--apply
+  install | install-deps | init-config | uninstall
   start | stop | restart | status | health [--wait <s>] | doctor | logs [-n N]
 
 Options (all operator commands accept --json for machine output):

@@ -6,7 +6,7 @@ import { expect, it, onTestFinished } from "vitest";
 import { resolveInstanceDir } from "../../src/storage/layout";
 import { hostPaths } from "../../src/storage/host-paths";
 import { checkoutGitEnv } from "./helpers/checkout-git";
-import { databases, legacyFiles, seedFile } from "./helpers/migrate-instance";
+import { seedFile } from "./helpers/fs-test";
 
 it("keeps instance path construction and host tool roots at the storage boundary", () => {
   const root = resolve(__dirname, "../../src");
@@ -56,7 +56,31 @@ it("only stages allowlisted source roots; ignores instance data and misplaced ar
   expect(ignored.filter((file) => !deleted.has(file))).toEqual([]);
   git(["init", "--quiet", "--template="]);
   fs.cpSync(resolve(__dirname, "../../../.gitignore"), join(repo, ".gitignore"));
-  const routes = [...databases, ...legacyFiles];
+  const routes = [
+    [".agent-team/usage.sqlite", "state/usage.sqlite"],
+    [".agent-team/lifecycle.sqlite", "state/lifecycle.sqlite"],
+    ["telemetry.db", "state/telemetry.db"],
+    [".agent-team/cache/history.db", "cache/history.db"],
+    [".agent-team/cache/history-index.db", "cache/history-index.db"],
+    ["push-vapid.json", "state/push/vapid.json"],
+    ["push-subscriptions.json", "state/push/subscriptions.json"],
+    [".agent-team/projects/pr/notes/keep.md", "projects/pr/notes/keep.md"],
+    [".agent-team/cache/index.json", "cache/index.json"],
+    [".agent-team/cache/settings.json", "cache/commands.json"],
+    [".agent-team/usage-pending/fact.json", "state/usage-pending/fact.json"],
+    [
+      ".agent-team/lifecycle-overflow/workspace/fact.json",
+      "state/lifecycle-pending/workspace/fact.json",
+    ],
+    [".agent-team/logs/workspace/stream.jsonl", "logs/workspaces/workspace/stream.jsonl"],
+    [".agent-team/logs/unknown.log", "logs/workspaces/unknown.log"],
+    [".agent-team/debug/debug.json", "logs/debug/debug.json"],
+    [".agent-team/ccpa-proxy-metrics.jsonl", "logs/ccpa-proxy-metrics.jsonl"],
+    [".agent-team/ccpa-proxy-metrics.jsonl.1", "logs/ccpa-proxy-metrics.jsonl.1"],
+    ["uploads/image.png", "state/uploads/image.png"],
+    ["pi-agent-home/settings.json", "state/pi-home/settings.json"],
+    ["logs/server.err.log", "logs/server.err.log"],
+  ] as const;
   const current = `config.toml projects/project/project.json cache/workspaces/workspace.json
     state/telemetry.db-wal state/telemetry.db-shm logs/pi-sessions/ws/session.jsonl
     run/deploy.sock releases/current/server.js`.split(/\s+/);

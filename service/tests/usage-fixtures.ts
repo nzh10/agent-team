@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import TOML from "@iarna/toml";
+import { stringify as stringifyToml } from "smol-toml";
 import type { UsageObservation } from "../../shared/usage";
 import { yaatLayout } from "../src/storage/layout";
 import {
@@ -33,10 +33,10 @@ export function withCompetingWriter(baseDir: string, write: () => void) {
   write();
 }
 
-export type TomlTable = Parameters<typeof TOML.stringify>[0];
+export type TomlTable = Record<string, unknown>;
 
 export function writeConfig(baseDir: string, config: TomlTable | string) {
-  const toml = typeof config === "string" ? config : TOML.stringify(config);
+  const toml = typeof config === "string" ? config : stringifyToml(config);
   writeFileSync(yaatLayout(baseDir).configFile, toml);
   return baseDir;
 }

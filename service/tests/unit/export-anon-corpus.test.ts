@@ -218,16 +218,6 @@ it("allows only ordered action and row enums in the published journey", () => {
   }
 });
 
-it("refuses a legacy corpus base before opening SQLite", () => {
-  const base = mkdtempSync(join(tmpdir(), "yaat-corpus-layout-"));
-  try {
-    mkdirSync(join(base, ".agent-team"));
-    expect(() => exportCorpus(base, [0])).toThrow("migrate-layout");
-  } finally {
-    rmSync(base, { recursive: true, force: true });
-  }
-});
-
 it("extracts full workspace history read-only through the allowlist sanitizer and seeds an isolated heavy benchmark", () => {
   const root = mkdtempSync(join(tmpdir(), "yaat-heavy-anon-"));
   const sourceBase = join(root, "source");

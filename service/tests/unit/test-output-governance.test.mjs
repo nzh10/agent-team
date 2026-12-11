@@ -1,8 +1,7 @@
 import { runNode } from "./helpers/deploy-sandbox";
 import { readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, relative, resolve } from "node:path";
-import { createRequire } from "node:module";
+import { dirname, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { formatFailure, rerunCommand, testPattern } from "../../../scripts/dev/test-reporter.mjs";
 
@@ -42,20 +41,6 @@ if (process.env[marker]) {
   }
 
   const timeout = { timeout: 25_000 };
-  it.runIf(process.platform === "win32")("isolates the Windows foreground project", () => {
-    const cli = resolve(
-      dirname(createRequire(import.meta.url).resolve("vitest/package.json")),
-      "vitest.mjs",
-    );
-    const { stdout, stderr, status } = runNode(
-      [cli, "list", "--project=foreground", "--filesOnly", "--json"],
-      { cwd: workspace },
-    );
-    expect(status, stderr).toBe(0);
-    expect(JSON.parse(stdout).map(({ file }) => basename(file))).toEqual([
-      "instance-layout.test.ts",
-    ]);
-  });
 
   it("prints compact output unless a native reporter is selected", timeout, () => {
     const filter = ["-t", "passes quietly"];

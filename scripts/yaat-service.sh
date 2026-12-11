@@ -17,7 +17,7 @@ fail_no_node() {
   exit 1
 }
 
-command_name= base=${AGENT_TEAM_BASE_DIR:-$HOME/.yaat} label= before=()
+command_name= base=${AGENT_TEAM_BASE_DIR:-$HOME/.yaat} label=
 # Read only the inputs needed to locate a runtime or the emergency OS target.
 scan() {
   while [ "$#" -gt 0 ]; do
@@ -25,20 +25,11 @@ scan() {
       --base-dir|--label|--repo-dir|--port|--host|--plist-dir|--unit-dir|--model|--effort|--username|--password|--timeout|--wait|-n)
         [ "$#" -ge 2 ] || return 0
         case "$1" in --base-dir) base=$2;; --label) label=$2;; esac
-        if [ -z "$command_name" ]; then before+=("$1" "$2"); fi
         shift 2 ;;
-      -*) if [ -z "$command_name" ]; then before+=("$1"); fi; shift ;;
+      -*) shift ;;
       *)
         if [ -z "$command_name" ]; then
           command_name=$1
-          if [ "$1" = migrate-layout ]; then
-            shift
-            local node
-            node=$(runtime_find node runtime_node_supported) || \
-              fail_no_node migrate-layout 'migrate-layout requires Node.js >= 26. Run scripts/setup-prereqs.sh --check.' ${before[@]+"${before[@]}"} "$@"
-            NODE_OPTIONS= NODE_V8_COVERAGE= NODE_DISABLE_COMPILE_CACHE=1 \
-              exec "$node" --disable-warning=MODULE_TYPELESS_PACKAGE_JSON "$repo/scripts/ops/migrate-layout.ts" ${before[@]+"${before[@]}"} "$@"
-          fi
         fi
         shift ;;
     esac
@@ -59,8 +50,8 @@ if [ -n "$node" ]; then
     exec "$node" --disable-warning=MODULE_TYPELESS_PACKAGE_JSON "$repo/scripts/ops/yaat-service.ts" "$@"
 fi
 
-# Emergency recovery before migration, even when Node is missing. Accept only
-# target selectors, --dry-run, and --json, and call only the manager's stop/status path.
+# Emergency recovery when Node is missing. Accept only target selectors,
+# --dry-run, and --json, and call only the manager's stop/status path.
 case "$command_name" in
   stop|status) ;;
   *) fail_no_node "" "Node.js >= 26 is required" "$@" ;;

@@ -1,8 +1,9 @@
 import type { TelemetryConfig } from "../storage/telemetry";
 import * as fs from "fs";
-import TOML from "@iarna/toml";
+import { parse as parseToml } from "smol-toml";
 import { yaatLayout } from "../storage/layout";
 import { z } from "zod";
+import { isTomlTable } from "./toml";
 import { DEFAULT_GEMINI_POOL_PRIORITY, type GeminiPool } from "../quota/gemini-pools";
 import { usagePricingSchema, type UsagePricingConfig } from "./pricing";
 export type { UsagePricingConfig } from "./pricing";
@@ -64,6 +65,95 @@ export interface ProjectsConfig {
   effort?: string;
   quota_details_in_context: boolean;
 }
+
+const tomlTableSchema = (error = "must be a table") =>
+  z.custom<Record<string, unknown>>(isTomlTable, { error });
+const nonBlankString = z.string().refine((value) => value.trim().length > 0);
+const lenientOptionalText = nonBlankString.optional().catch(undefined);
+const lenientNonEmptyString = z.string().min(1).optional().catch(undefined);
+const defaultHosts = (): Record<string, HostConfig> => ({
+  local: { label: "Local", type: "local" },
+});
+const defaultUser = (): AppConfig["user"] => ({ name: "You", avatar: "avatars/header.jpg" });
+
+const serverFieldsSchema = z.object({
+  remote_uploads_url: lenientNonEmptyString,
+  restart_command: z.array(z.string()).optional().catch(undefined),
+});
+
+const workspaceSchema = z.object({
+  archive_after_days: z.number().finite().min(0).catch(DEFAULT_ARCHIVE_AFTER_DAYS),
+  agent_schedule: z.boolean().default(false),
+});
+
+const telemetrySchema = tomlTableSchema("must be a table").pipe(
+  z.object({
+    enabled: z.boolean({ error: "enabled must be a boolean" }).default(false),
+    retention_days: z
+      .number({ error: "retention_days must be an integer from 1 to 365" })
+      .int({ error: "retention_days must be an integer from 1 to 365" })
+      .min(1, { error: "retention_days must be an integer from 1 to 365" })
+      .max(365, { error: "retention_days must be an integer from 1 to 365" })
+      .default(30),
+  }),
+);
+
+const hostEntrySchema = tomlTableSchema().pipe(z.object({ label: lenientNonEmptyString }));
+
+const hostsSchema = tomlTableSchema()
+  .transform((raw): Record<string, HostConfig> => {
+    const hosts: Record<string, HostConfig> = {};
+    for (const [id, entry] of Object.entries(raw)) {
+      const parsed = hostEntrySchema.safeParse(entry);
+      if (parsed.success) hosts[id] = { label: parsed.data.label ?? id, type: "local" };
+    }
+    return Object.keys(hosts).length ? hosts : defaultHosts();
+  })
+  .catch(defaultHosts);
+
+const authSchema = tomlTableSchema("must be a table").pipe(
+  z.object({
+    username: z.string().min(1),
+    password: z.string().min(1),
+    session_secret: z.string().min(1),
+    max_age_days: z.number().finite().positive().default(30),
+  }),
+);
+
+const projectsSchema = z
+  .object({
+    lead_name: lenientOptionalText,
+    lead_avatar: lenientOptionalText,
+    lead_color: lenientOptionalText,
+    model: lenientNonEmptyString,
+    effort: lenientNonEmptyString,
+    quota_details_in_context: z.boolean().default(false),
+  })
+  .transform(({ model, effort, ...rest }): ProjectsConfig => ({
+    ...rest,
+    ...(model && { model }),
+    ...(effort && { effort }),
+  }));
+
+const userSchema = tomlTableSchema()
+  .pipe(
+    z.object({
+      name: nonBlankString.catch("You"),
+      avatar: nonBlankString.catch("avatars/header.jpg"),
+      language: z
+        .string()
+        .transform((value) => value.trim())
+        .pipe(z.string().min(1))
+        .optional()
+        .catch(undefined),
+    }),
+  )
+  .transform(({ name, avatar, language }) => ({
+    name,
+    avatar,
+    ...(language && { language }),
+  }))
+  .catch(defaultUser);
 
 const absolutePath = z.string().refine(absoluteExecutable, {
   message: "must be an absolute executable path",
@@ -153,10 +243,6 @@ function stringArray(value: unknown): string[] | undefined {
     : undefined;
 }
 
-function asString(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
-
 function optionalString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value : undefined;
 }
@@ -193,12 +279,12 @@ function readConfigToml(baseDir: string, optional = false): Record<string, unkno
     );
   }
   try {
-    return TOML.parse(raw);
+    return parseToml(raw);
   } catch (error) {
     // The parser message includes source lines, which can contain credentials.
     const line = (error as { line?: number }).line;
     throw Object.assign(
-      new Error(`Invalid config.toml${typeof line === "number" ? ` at line ${line + 1}` : ""}`),
+      new Error(`Invalid config.toml${typeof line === "number" ? ` at line ${line}` : ""}`),
       { line },
     );
   }
@@ -216,99 +302,43 @@ export function loadConfig(baseDir: string): AppConfig {
       : readSection(runtimeSchema, parsed.runtime, "runtime");
   const usage = readUsage(parsed.usage);
 
-  const serverSection = parsed.server as Record<string, unknown> | undefined;
+  const serverSection = isTomlTable(parsed.server) ? parsed.server : {};
   const server: ServerConfig = {
-    remote_uploads_url: (serverSection?.remote_uploads_url as string) || undefined,
-    restart_command: stringArray(serverSection?.restart_command),
-    proxy: readProxy(serverSection?.proxy),
+    ...serverFieldsSchema.parse(serverSection),
+    proxy: readProxy(serverSection.proxy),
   };
 
-  const wsSection = parsed.workspace as Record<string, unknown> | undefined;
-  const archiveDays = wsSection?.archive_after_days;
-  const workspace: WorkspaceConfig = {
-    archive_after_days:
-      typeof archiveDays === "number" && archiveDays >= 0
-        ? archiveDays
-        : DEFAULT_ARCHIVE_AFTER_DAYS,
-    agent_schedule: readSection(
-      z.boolean().default(false),
-      wsSection?.agent_schedule,
-      "workspace.agent_schedule",
-    ),
-  };
+  const workspace = readSection(
+    workspaceSchema,
+    isTomlTable(parsed.workspace) ? parsed.workspace : {},
+    "workspace",
+  );
 
-  const section = parsed.telemetry;
-  if (section !== undefined && (!section || typeof section !== "object" || Array.isArray(section)))
-    throw new RuntimeConfigError("[telemetry] must be a table");
-  const { enabled = false, retention_days = 30 } = (section ?? {}) as Record<string, unknown>;
-  if (typeof enabled !== "boolean")
-    throw new RuntimeConfigError("telemetry.enabled must be a boolean");
-  if (
-    typeof retention_days !== "number" ||
-    !Number.isInteger(retention_days) ||
-    retention_days < 1 ||
-    retention_days > 365
-  )
-    throw new RuntimeConfigError("telemetry.retention_days must be an integer from 1 to 365");
+  const telemetry = readSection(telemetrySchema, parsed.telemetry ?? {}, "telemetry");
 
-  const hosts: Record<string, HostConfig> = {};
-  const rawHosts = parsed.hosts;
-  if (rawHosts && typeof rawHosts === "object") {
-    for (const [id, cfg] of Object.entries(rawHosts as Record<string, unknown>))
-      if (cfg && typeof cfg === "object")
-        hosts[id] = { label: (cfg as HostConfig).label ?? id, type: "local" };
-  }
-  if (!Object.keys(hosts).length) hosts.local = { label: "Local", type: "local" };
+  const hosts = hostsSchema.parse(parsed.hosts);
 
   if (parsed.providers !== undefined)
     throw new RuntimeConfigError(
       "[providers.*] is no longer supported. Migrate custom Pi providers to ~/.pi/agent/models.json and remove the [providers.*] tables from config.toml.",
     );
 
-  let auth: AuthConfig | null = null;
-  const rawAuth = parsed.auth as Record<string, unknown> | undefined;
-  if (rawAuth) {
-    // A half-filled [auth] must not silently turn login off.
-    for (const key of ["username", "password", "session_secret"]) {
-      if (!rawAuth[key]) throw new RuntimeConfigError(`[auth] is missing ${key}`);
-    }
-    auth = {
-      username: rawAuth.username as string,
-      password: rawAuth.password as string,
-      session_secret: rawAuth.session_secret as string,
-      max_age_days: (rawAuth.max_age_days as number) ?? 30,
-    };
-  }
+  // A malformed or half-filled [auth] must not silently turn login off.
+  const auth = parsed.auth === undefined ? null : readSection(authSchema, parsed.auth, "auth");
 
-  const rawProjects = parsed.projects as Record<string, unknown> | undefined;
-  const model = asString(rawProjects?.model);
-  const effort = asString(rawProjects?.effort);
-  const projects: ProjectsConfig = {
-    lead_name: optionalString(rawProjects?.lead_name),
-    lead_avatar: optionalString(rawProjects?.lead_avatar),
-    lead_color: optionalString(rawProjects?.lead_color),
-    ...(model && { model }),
-    ...(effort && { effort }),
-    quota_details_in_context: readSection(
-      z.boolean().default(false),
-      rawProjects?.quota_details_in_context,
-      "projects.quota_details_in_context",
-    ),
-  };
+  const projects = readSection(
+    projectsSchema,
+    isTomlTable(parsed.projects) ? parsed.projects : {},
+    "projects",
+  );
 
   const pi = readPi(parsed.pi);
 
-  const rawUser = parsed.user as Record<string, unknown> | undefined;
-  const language = optionalString(rawUser?.language)?.trim();
-  const user = {
-    name: optionalString(rawUser?.name) ?? "You",
-    avatar: optionalString(rawUser?.avatar) ?? "avatars/header.jpg",
-    ...(language && { language }),
-  };
+  const user = userSchema.parse(parsed.user);
   return {
     server,
     workspace,
-    telemetry: { enabled, retention_days },
+    telemetry,
     auth,
     hosts,
     projects,

@@ -27,35 +27,11 @@ Verify the server is serving on `http://127.0.0.1:9800`:
 - **Layer 1 — [`scripts/setup-prereqs.sh`](../scripts/setup-prereqs.sh):** one-time machine prerequisites (Node.js 26+, Pi runtime and packages).
 - **Layer 2 — [`scripts/yaat-service.sh`](../scripts/yaat-service.sh) + [`scripts/start-server.sh`](../scripts/start-server.sh):** config generation, build, OS service registration, health check, and safe deferred self-redeploy.
 
-The shell entry point locates Node.js 26+ and hands off to the typed operator CLI. `install-deps` and `init-config` work before checkout dependencies are installed. If no compatible Node can be found, `stop` and `status` still work for pre-migration recovery: pass the installed `--label` (default labels still apply). The fallback accepts target selectors (`--base-dir`, `--port`, `--host`, `--label`, `--plist-dir`, `--unit-dir`) and `--dry-run`, and only calls the registered OS manager. It never loads a new registration or deploys.
+The shell entry point locates Node.js 26+ and hands off to the typed operator CLI. `install-deps` and `init-config` work before checkout dependencies are installed. If no compatible Node can be found, `stop` and `status` still work for emergency recovery: pass the installed `--label` (default labels still apply). The fallback accepts target selectors (`--base-dir`, `--port`, `--host`, `--label`, `--plist-dir`, `--unit-dir`) and `--dry-run`, and only calls the registered OS manager. It never loads a new registration or deploys.
 
-When installing with an existing `config.toml`, YAAT checks authentication, restart settings and user language using the checkout TOML parser or Python 3.11+ `tomllib` if available. With neither parser, bootstrap can continue, but those settings are unverified: the installer binds to loopback unless you explicitly select a host. Run `install-deps` first if you need the checks.
+When installing with an existing `config.toml`, YAAT checks authentication, restart settings and user language using the checkout TOML parser (`smol-toml`) if installed. Without it, bootstrap can continue, but those settings are unverified: the installer binds to loopback unless you explicitly select a host. Run `install-deps` first if you need the checks.
 
 Run installation from a shell where your preferred Node 26+ and Pi are available. Service startup and deferred deploy use the instance's verified executables without loading a login shell. After removing or moving a pinned installation, run the installer again with the intended toolchain. Python/pip and OpenSSL are not server prerequisites; Node crypto can generate login secrets.
-
-### Migrate an existing instance
-
-The private layout is a breaking change. Use a maintenance window, not deferred deployment. Drain sessions, stop the target service, and ensure no foreground server or deployment controller uses the same data. Back up the **stopped** instance, checkout release control and previous installation together. Release rollback alone cannot undo a storage migration.
-
-From the updated checkout, inspect the plan first. The one-shot utility runs on Node.js 26+ before the launcher loads runtime pins. The typed migrator runs directly on Node, without a loader, Python or a built server bundle. It uses the checkout's pinned TOML parser and schema dependencies. `node scripts/ops/migrate-layout.mjs` accepts the same arguments as the service command. If dependencies are absent, prepare them in the updated checkout with `npm ci` using Node.js 26+ before the maintenance window; the migration itself installs nothing. For a previously installed service with the default data directory:
-
-```sh
-./scripts/yaat-service.sh migrate-layout --check --base-dir "$HOME/.yaat" --repo-dir "$PWD"
-./scripts/yaat-service.sh migrate-layout --apply --base-dir "$HOME/.yaat" --repo-dir "$PWD"
-```
-
-For an old foreground instance stored in the checkout, use `--base-dir "$PWD/.yaat" --repo-dir "$PWD"` with both commands. Resolve reported conflicts from backup; never merge databases or discard an active transaction. The migration checkpoints SQLite, moves the ledgers and keys, updates Pi resume paths, and folds pricing and executable pins into TOML. Running it again is safe. An unfinished `transaction.json` blocks migration. Old `gen-*` directories are **preserved**, but their `current` and `previous` pointers are disarmed: **never launch or relink an old bundle against migrated data**. The launcher requires a bundle built for the current layout. While still stopped, install any changed dependencies and build in the installed checkout:
-
-```sh
-npm run build
-./scripts/yaat-service.sh doctor --json
-./scripts/yaat-service.sh start
-./scripts/yaat-service.sh health --wait 15
-```
-
-Verify a known project, transcript, Pi session resume path and usage totals, and check that the original Web Push public key and subscriptions survived. The next staged job snapshots the freshly built `dist/` as its compatible rollback generation. To return to the old layout, restore the stopped backup **and** the matching release.
-
-**Automatic post-deploy cleanup:** once a compatible staged cutover completes and no live process references the old pre-layout generations, YAAT automatically removes obsolete `pre-layout-current` / `pre-layout-previous` pointers and prunes unreferenced `gen-*` directories so strictly two versions (`current` and `previous`) remain on disk. Keep your offline backup until you have verified the migrated instance.
 
 ### Diagnose a new installation
 
@@ -382,6 +358,6 @@ To register a separate background service for dev, pass distinct `--label`, `--p
 
 ## Service CLI Reference
 
-See the [operator cheatsheet](CHEATSHEET.md) or run the CLI with `--help` for the full command list (`migrate-layout`, `install-deps`, `init-config`, `install`, `start`/`stop`/`restart`, `status`, `doctor`, `logs`, `health`, `deploy --force`, `rollback`, `deploy-deferred`, `deploy-status`, `deploy-cancel`, `uninstall`).
+See the [operator cheatsheet](CHEATSHEET.md) or run the CLI with `--help` for the full command list (`install-deps`, `init-config`, `install`, `start`/`stop`/`restart`, `status`, `doctor`, `logs`, `health`, `deploy --force`, `rollback`, `deploy-deferred`, `deploy-status`, `deploy-cancel`, `uninstall`).
 
 Key flags: `--json` (supported on all operator commands), `--base-dir`, `--port`, `--host`, `--label`, `--plist-dir`, `--unit-dir`, `--model`, `--effort`, `--username`, `--password`, `--no-auth`, `--no-build`, `--no-start`, `--verify`, `--force`, `--offline`, `--dry-run`, `--wait`, `-n`, `--no-follow`.

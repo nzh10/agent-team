@@ -254,13 +254,12 @@ async function runRoot() {
           if (installed) return installed;
         }
         const build = () => timed("build:webview", buildWebview);
-        const windows = process.platform === "win32";
-        const tags = windows ? "!shutdown-stress and !offline-migration" : "!shutdown-stress";
         const unitJobs = [
           {
             name: "service:unit",
             slots: workers,
-            run: () => workspaceRun("service", "unit", [workerFlag, `--tagsFilter=${tags}`]),
+            run: () =>
+              workspaceRun("service", "unit", [workerFlag, "--tagsFilter=!shutdown-stress"]),
           },
           {
             name: "webview:unit",
@@ -275,24 +274,12 @@ async function runRoot() {
             "telemetry-browser.test.ts",
             "pi-extension.test.ts",
           ]);
-        // The Windows migrator rejects any possibly live YAAT process. Run
-        // these cases after units close, before starting any browser process.
-        const offlineMigration = () =>
-          windows
-            ? workspaceRun("service", "unit", [
-                "--maxWorkers=1",
-                "--tagsFilter=offline-migration",
-                "pi-session.test.ts",
-                "web-push.test.ts",
-              ])
-            : 0;
         const common = await runCiTestPhases({
           chromiumReady,
           chromiumActive,
           build,
           unitJobs,
           tooling,
-          offlineMigration,
           browser,
           journeys,
         });

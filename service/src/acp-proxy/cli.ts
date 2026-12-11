@@ -1,4 +1,4 @@
-import { assertCurrentLayout, resolveInstanceDir } from "../storage/layout";
+import { resolveInstanceDir } from "../storage/layout";
 import { parseArgs } from "node:util";
 import { startCcpaProxy } from "./proxy";
 
@@ -32,11 +32,6 @@ async function main(): Promise<void> {
   }
   const explicit = values["base-dir"] ?? process.env.AGENT_TEAM_BASE_DIR;
   const baseDir = resolveInstanceDir(explicit);
-  assertCurrentLayout(baseDir, {
-    cwd: process.cwd(),
-    installedRepoDir: process.env.AGENT_TEAM_INSTALLED_REPO,
-    foregroundDefault: explicit === undefined,
-  });
   const handle = await startCcpaProxy({ baseDir, port, upstreamUrl: values["upstream-url"] });
   let closing = false;
   const stop = () => {
