@@ -1,6 +1,6 @@
 import * as crypto from "crypto";
 import { detectImageExt } from "../storage/image";
-import { json, readJson } from "./response";
+import { json, readBody, readJson } from "./response";
 import { yaatLayout, ensurePrivateDir, PRIVATE_FILE_MODE } from "../storage/layout";
 import * as fs from "fs";
 import * as os from "os";
@@ -55,6 +55,18 @@ const MIME: Record<string, string> = {
 
 type Disposition = "inline" | "attachment";
 
+function parseRequestTarget(rawUrl: string | undefined) {
+  const raw = rawUrl ?? "/";
+  const rawPath = raw.replace(/^https?:\/\/[^/?#]*/i, "").split(/[?#]/, 1)[0];
+  // Validate the verbatim path before URL normalization can discard malformed segments.
+  const requestPath = decodeURIComponent(rawPath);
+  const url = new URL(raw, "http://localhost");
+  // Normalised before the auth check: "/icons/..%2findex.html" must not
+  // count as a public icon.
+  const pathname = path.posix.normalize(decodeURIComponent(url.pathname));
+  return { url, pathname, requestPath };
+}
+
 function contentDisposition(disposition: Disposition, filename: string): string {
   const fallback = filename.replace(/[^ -~]|["\\/%;]/g, "_");
   const encoded = encodeURIComponent(filename).replace(
@@ -96,10 +108,18 @@ export class HttpHandler {
 
   handle(req: http.IncomingMessage, res: http.ServerResponse): void {
     try {
-      const url = new URL(req.url ?? "/", "http://localhost");
-      // Normalised before the auth check: "/icons/..%2findex.html" must not
-      // count as a public icon.
-      const pathname = path.posix.normalize(decodeURIComponent(url.pathname));
+      let requestTarget: ReturnType<typeof parseRequestTarget>;
+      try {
+        requestTarget = parseRequestTarget(req.url);
+      } catch (e) {
+        if (e instanceof URIError || e instanceof TypeError) {
+          res.statusCode = 400;
+          res.end("Bad Request");
+          return;
+        }
+        throw e;
+      }
+      const { url, pathname, requestPath } = requestTarget;
 
       if (this.auth.enabled) {
         if (pathname === "/login") return this.auth.handleLogin(req, res);
@@ -142,7 +162,7 @@ export class HttpHandler {
         );
       }
       if (req.method === "POST" && pathname === "/api/telemetry" && this.telemetry)
-        return receiveTelemetry(req, res, this.telemetry);
+        return void receiveTelemetry(req, res, this.telemetry);
       if (req.method === "GET" && pathname === "/api/telemetry/summary" && this.telemetry) {
         const raw = url.searchParams.get("days") ?? "30";
         const days = Number(raw);
@@ -223,20 +243,18 @@ export class HttpHandler {
       }
 
       if (req.method === "POST" && pathname === "/debug/snapshot")
-        return this.handleSnapshot(req, res);
+        return void this.handleSnapshot(req, res);
 
       if (req.method === "GET" && (pathname === "/api/file" || pathname === "/api/file/raw"))
         return this.handleFile(url, pathname === "/api/file/raw", res);
 
-      if (req.method === "POST" && pathname === "/api/open") return this.handleOpen(req, res);
+      if (req.method === "POST" && pathname === "/api/open") return void this.handleOpen(req, res);
 
       if (req.method === "GET" && (pathname === "/api/diff" || pathname === "/api/diff/file"))
         return this.handleDiff(url, pathname === "/api/diff/file", res);
 
-      if (req.method === "POST" && pathname === "/upload") return this.handleUpload(req, res);
+      if (req.method === "POST" && pathname === "/upload") return void this.handleUpload(req, res);
 
-      const rawPath = (req.url ?? "/").replace(/^https?:\/\/[^/?#]*/i, "").split(/[?#]/, 1)[0];
-      const requestPath = decodeURIComponent(rawPath);
       if (requestPath.startsWith("/avatars/") || pathname.startsWith("/avatars/")) {
         const name = requestPath.slice("/avatars/".length);
         if (
@@ -525,29 +543,26 @@ export class HttpHandler {
 
   // A file of a project's board opened in the user's VS Code. JSON only, so
   // another site's form cannot post it.
-  private handleOpen(req: http.IncomingMessage, res: http.ServerResponse): void {
+  private async handleOpen(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     if (!/^application\/json\b/.test(req.headers["content-type"] ?? "")) {
       return json(res, 415, { error: "Send JSON" });
     }
-    const limit = 64 * 1024;
-    const collected = collectBody(req, limit);
-    req.on("end", () => {
-      if (collected.size > limit) return json(res, 413, { error: "Too large" });
-      let body: unknown;
-      try {
-        body = JSON.parse(Buffer.concat(collected.chunks).toString());
-      } catch {
-        return json(res, 400, { error: "Not JSON" });
-      }
-      const { project, path: input, line } = (body ?? {}) as Record<string, unknown>;
-      if (typeof project !== "string" || typeof input !== "string") {
-        return json(res, 400, { error: "Give the project and the path" });
-      }
-      this.open(project, input, typeof line === "number" && line > 0 ? line : undefined).then(
-        ([status, reply]) => json(res, status, reply),
-        (e: unknown) => json(res, 500, { error: errorMessage(e) }),
-      );
-    });
+    const collected = await readBody(req, res, 64 * 1024, "drain");
+    if (collected === undefined) return;
+    let body: unknown;
+    try {
+      body = JSON.parse(collected.toString());
+    } catch {
+      return json(res, 400, { error: "Not JSON" });
+    }
+    const { project, path: input, line } = (body ?? {}) as Record<string, unknown>;
+    if (typeof project !== "string" || typeof input !== "string") {
+      return json(res, 400, { error: "Give the project and the path" });
+    }
+    this.open(project, input, typeof line === "number" && line > 0 ? line : undefined).then(
+      ([status, reply]) => json(res, status, reply),
+      (e: unknown) => json(res, 500, { error: errorMessage(e) }),
+    );
   }
 
   // Only an existing file: VS Code opens a folder as a new window, and a
@@ -622,55 +637,45 @@ export class HttpHandler {
     }, fail);
   }
 
-  private handleUpload(req: http.IncomingMessage, res: http.ServerResponse): void {
-    const limit = 50 * 1024 * 1024;
-    const body = collectBody(
-      req,
-      limit,
-      () => rejectOversize(req, res),
-      (size) => size > limit,
-    );
-    req.on("end", () => {
-      if (body.size > limit) return;
-      const buffer = Buffer.concat(body.chunks);
-      const rawName = decodeUploadFilename(req.headers["x-filename"]);
-      const contentType = (req.headers["content-type"] ?? "").split(";", 1)[0].trim().toLowerCase();
-      // Browser compression re-encodes PNG/WebP to JPEG while keeping the original filename
-      // in X-Filename; Pi validates attachment magic bytes against the stored file extension.
-      const rawExt = path.extname(rawName).toLowerCase();
-      const ext =
-        detectImageExt(buffer) ??
-        UPLOAD_MIME_EXT.get(contentType) ??
-        (ALLOWED_UPLOAD_EXTS.has(rawExt) ? rawExt : ".jpg");
-      const filename = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
-      const filePath = path.join(this.uploadsDir, filename);
-      try {
-        fs.writeFileSync(filePath, buffer, { flag: "wx", mode: PRIVATE_FILE_MODE });
-      } catch (err) {
-        console.error(`[upload] failed to save ${filename}:`, err);
-        res.statusCode = 500;
-        return uploadJson(res, { error: "Failed to save upload" });
-      }
-      console.log(`[upload] saved ${rawName} → ${filename} (${buffer.length} bytes)`);
-      uploadJson(res, { url: `uploads/${filename}`, name: rawName });
-    });
+  private async handleUpload(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const buffer = await readBody(req, res, 50 * 1024 * 1024, "destroy");
+    if (buffer === undefined) return;
+    const rawName = decodeUploadFilename(req.headers["x-filename"]);
+    const contentType = (req.headers["content-type"] ?? "").split(";", 1)[0].trim().toLowerCase();
+    // Browser compression re-encodes PNG/WebP to JPEG while keeping the original filename
+    // in X-Filename; Pi validates attachment magic bytes against the stored file extension.
+    const rawExt = path.extname(rawName).toLowerCase();
+    const ext =
+      detectImageExt(buffer) ??
+      UPLOAD_MIME_EXT.get(contentType) ??
+      (ALLOWED_UPLOAD_EXTS.has(rawExt) ? rawExt : ".jpg");
+    const filename = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
+    const filePath = path.join(this.uploadsDir, filename);
+    try {
+      fs.writeFileSync(filePath, buffer, { flag: "wx", mode: PRIVATE_FILE_MODE });
+    } catch (err) {
+      console.error(`[upload] failed to save ${filename}:`, err);
+      res.statusCode = 500;
+      return uploadJson(res, { error: "Failed to save upload" });
+    }
+    console.log(`[upload] saved ${rawName} → ${filename} (${buffer.length} bytes)`);
+    uploadJson(res, { url: `uploads/${filename}`, name: rawName });
   }
 
   // Layout debug snapshots from the webview (see debugSnapshot.ts) land in
   // logs/debug/ so they can be inspected with the repo tools.
-  private handleSnapshot(req: http.IncomingMessage, res: http.ServerResponse): void {
-    const body = collectBody(req, 8 * 1024 * 1024, () => rejectOversize(req, res));
-    req.on("end", () => {
-      const { debugDir: dir, root } = yaatLayout(this.baseDir);
-      ensurePrivateDir(dir, root);
-      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-      const file = path.join(dir, `snapshot-${stamp}.json`);
-      fs.writeFileSync(file, Buffer.concat(body.chunks), { flag: "wx", mode: PRIVATE_FILE_MODE });
-      const rel = path.relative(this.baseDir, file);
-      console.log(`[debug] snapshot saved ${rel} (${body.size} bytes)`);
-      res.setHeader("Content-Type", "application/json");
-      res.end(JSON.stringify({ path: rel }));
-    });
+  private async handleSnapshot(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const body = await readBody(req, res, 8 * 1024 * 1024, "destroy");
+    if (body === undefined) return;
+    const { debugDir: dir, root } = yaatLayout(this.baseDir);
+    ensurePrivateDir(dir, root);
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const file = path.join(dir, `snapshot-${stamp}.json`);
+    fs.writeFileSync(file, body, { flag: "wx", mode: PRIVATE_FILE_MODE });
+    const rel = path.relative(this.baseDir, file);
+    console.log(`[debug] snapshot saved ${rel} (${body.length} bytes)`);
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ path: rel }));
   }
 
   private serveIndexHtml(
@@ -733,28 +738,6 @@ function injectBuildId(html: string, buildId: string): string {
   return `${tag}${html}`;
 }
 
-function collectBody(
-  req: http.IncomingMessage,
-  limit: number,
-  onOverflow?: (chunks: Buffer[]) => void,
-  stopped?: (size: number) => boolean,
-) {
-  const body = { chunks: [] as Buffer[], size: 0 };
-  req.on("data", (chunk: Buffer) => {
-    if (stopped?.(body.size)) return;
-    body.size += chunk.length;
-    if (body.size > limit) onOverflow?.(body.chunks);
-    else body.chunks.push(chunk);
-  });
-  return body;
-}
-
-function rejectOversize(req: http.IncomingMessage, res: http.ServerResponse): void {
-  res.statusCode = 413;
-  res.end();
-  req.destroy();
-}
-
 function notFound(res: http.ServerResponse): void {
   res.statusCode = 404;
   res.end("Not found");
@@ -782,11 +765,11 @@ function sameOriginTelemetry(req: http.IncomingMessage): boolean {
   }
 }
 
-function receiveTelemetry(
+async function receiveTelemetry(
   req: http.IncomingMessage,
   res: http.ServerResponse,
   store: TelemetryStore,
-): void {
+): Promise<void> {
   const noContent = () => {
     res.statusCode = 204;
     res.end();
@@ -804,36 +787,23 @@ function receiveTelemetry(
     return reject(415, "Send JSON");
   if (Number(req.headers["content-length"]) > TELEMETRY_BODY_MAX) return reject(413, "Too large");
 
-  const collected = collectBody(
-    req,
-    TELEMETRY_BODY_MAX,
-    (chunks) => {
-      chunks.length = 0;
-      reject(413, "Too large");
-    },
-    () => res.writableEnded,
-  );
-  req.on("error", () => {
-    if (!res.writableEnded) res.destroy();
-  });
-  req.on("end", () => {
-    if (res.writableEnded) return;
-    if (!store.enabled) return noContent();
-    let body: unknown;
-    try {
-      body = JSON.parse(Buffer.concat(collected.chunks).toString("utf8"));
-    } catch {
-      return json(res, 400, { error: "Invalid telemetry JSON" });
-    }
-    const batch = telemetryBatchSchema.safeParse(body);
-    if (!batch.success) return json(res, 400, { error: "Invalid telemetry batch" });
-    try {
-      store.append(batch.data);
-      noContent();
-    } catch {
-      json(res, 500, { error: "Could not store telemetry" });
-    }
-  });
+  const collected = await readBody(req, res, TELEMETRY_BODY_MAX, "drain");
+  if (collected === undefined || res.writableEnded) return;
+  if (!store.enabled) return noContent();
+  let body: unknown;
+  try {
+    body = JSON.parse(collected.toString("utf8"));
+  } catch {
+    return json(res, 400, { error: "Invalid telemetry JSON" });
+  }
+  const batch = telemetryBatchSchema.safeParse(body);
+  if (!batch.success) return json(res, 400, { error: "Invalid telemetry batch" });
+  try {
+    store.append(batch.data);
+    noContent();
+  } catch {
+    json(res, 500, { error: "Could not store telemetry" });
+  }
 }
 
 function errorMessage(error: unknown): string {

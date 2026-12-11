@@ -1,8 +1,8 @@
-import { execFile } from "child_process";
 import { randomUUID } from "node:crypto";
 import * as fs from "fs";
 import * as path from "path";
-import { promisify } from "util";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import type { WebSocket } from "ws";
 import type { AsideAdvisorSpec } from "../../../shared/aside";
 import { canRestoreQueuedDraft } from "../../../shared/queued-draft";
@@ -24,8 +24,6 @@ import type { TranscriptWire } from "./transcript-wire";
 import type { WorkspaceHub } from "./workspace-hub";
 import type { WorkspaceRegistry } from "./workspace-registry";
 import type { WsClientHub } from "./ws-hub";
-
-const execFileAsync = promisify(execFile);
 
 const READ_ONLY_WS_TYPES = new Set([
   "open_workspace",
@@ -81,6 +79,8 @@ const ASIDE_BLOCKED_WS_TYPES = new Set([
 
 export type RemoteImage = { name: string; url: string; path: string };
 
+const REMOTE_IMAGE_LIMIT = 50 * 1024 * 1024;
+
 export async function fetchRemoteImages(
   remoteBase: string | undefined,
   images: RemoteImage[],
@@ -93,18 +93,44 @@ export async function fetchRemoteImages(
       const url = `${remoteBase}/${filename}`;
       const temporary = `${img.path}.${randomUUID()}.tmp`;
       try {
-        fs.closeSync(fs.openSync(temporary, "wx", PRIVATE_FILE_MODE));
-        await execFileAsync(
-          "curl",
-          ["-sfL", "--connect-timeout", "10", "--max-time", "30", "-o", temporary, url],
-          { timeout: 35000 },
-        );
+        // fetch honors [server.proxy] through applyRuntimeEnvironment/setGlobalProxyFromEnv;
+        // curl instead read ambient https_proxy regardless of YAAT's configuration.
+        const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+        if (!response.ok) {
+          await response.body?.cancel();
+          throw new Error(`HTTP ${response.status}`);
+        }
+        const declaredLength = response.headers.get("content-length");
+        if (declaredLength !== null && Number(declaredLength) > REMOTE_IMAGE_LIMIT) {
+          await response.body?.cancel();
+          throw new Error("Remote image exceeds 50 MiB");
+        }
+        let size = 0;
+        const limiter = new Transform({
+          transform(chunk: Buffer, _encoding, callback) {
+            size += chunk.length;
+            if (size > REMOTE_IMAGE_LIMIT) {
+              callback(new Error("Remote image exceeds 50 MiB"));
+              return;
+            }
+            callback(null, chunk);
+          },
+        });
+        const output = fs.createWriteStream(temporary, {
+          flags: "wx",
+          mode: PRIVATE_FILE_MODE,
+        });
+        await pipeline(response.body ?? Readable.from([]), limiter, output);
         fs.renameSync(temporary, img.path);
         console.log(`[fetchRemoteImages] ${url} → ${img.path}`);
       } catch (e) {
         console.error(`[fetchRemoteImages] failed to download ${url}:`, e);
       } finally {
-        fs.rmSync(temporary, { force: true });
+        try {
+          fs.rmSync(temporary, { force: true });
+        } catch {
+          // Download failures remain non-fatal even if temporary cleanup fails.
+        }
       }
     }),
   );

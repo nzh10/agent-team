@@ -144,10 +144,24 @@ describe("session cookies", () => {
   });
 
   it("rejects wrong credentials, unsupported login methods and oversized bodies", async () => {
-    const wrong = await request("/login", { ...loginForm, body: "username=u&password=nope" });
-    expect(wrong.status).toBe(200);
-    expect(wrong.headers["set-cookie"]).toBeUndefined();
-    expect(text(wrong)).toContain("用户名或密码错误");
+    for (const body of [
+      "username=u&password=x",
+      "username=u&password=wrong-password",
+      "username=u",
+    ]) {
+      const wrong = await request("/login", { ...loginForm, body });
+      expect(wrong.status).toBe(200);
+      expect(wrong.headers["set-cookie"]).toBeUndefined();
+      expect(text(wrong)).toContain("用户名或密码错误");
+    }
+    authConfig = { ...AUTH, password: 123456 as unknown as string };
+    try {
+      const wrong = await request("/login", loginForm);
+      expect(wrong.status).toBe(200);
+      expect(text(wrong)).toContain("用户名或密码错误");
+    } finally {
+      authConfig = { ...AUTH };
+    }
     expect(text(await request("/login"))).toContain('<form method="POST"');
     expect((await request("/login", { method: "PUT" })).status).toBe(405);
     const big = await request("/login", { ...loginForm, body: "x".repeat(20_000) }).catch(() => ({
@@ -198,6 +212,31 @@ it.each([
     const next = new URL(res.headers.location!, `https://example.test${prefix}${route}`);
     expect(next.pathname).toBe(`${prefix}/login`);
     expect((await request(next.pathname.slice(prefix.length))).status).toBe(200);
+  }
+});
+
+it("returns a clean 400 for malformed percent-encoding", async () => {
+  for (const route of ["/%E0%A4%A", "/avatars/%ZZ", "/%ZZ/../login"]) {
+    const res = await request(route);
+    expect(res.status).toBe(400);
+    expect(text(res)).toBe("Bad Request");
+    expect(text(res)).not.toContain("URIError");
+    expect(text(res)).not.toContain("decodeURIComponent");
+  }
+});
+
+it("preserves /api/open invalid JSON and drain-overflow responses", async () => {
+  for (const [body, status, error] of [
+    ["{", 400, "Not JSON"],
+    [`{"project":"p","path":"${"x".repeat(64 * 1024)}"}`, 413, "Too large"],
+  ] as const) {
+    const res = await authenticated("/api/open", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+    });
+    expect(res.status).toBe(status);
+    expect(json(res)).toEqual({ error });
   }
 });
 
