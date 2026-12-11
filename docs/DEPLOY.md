@@ -221,9 +221,9 @@ A bare `exec agy acp ...` does not satisfy the Pi integration contract. Any comp
    | Isolated reporting worker | none                                                                                                                                                                        |
    | Unreported                | search_history, read_entry, query_history                                                                                                                                   |
 
-   Keep `pi_subagent` eager for reporting workers, including isolated reporting workers, when offered. Fold it for other roles, including Lead. Fold `pi_bg_wait` and `pi_subagent_supervisor` across all roles. The host proxy's `formatToolSignature()` must retain array element types from the schema, for example `tasks?: string[]` in `write_item`. Keep `write_item` deferred for reporting workers and core for Lead.
+   Keep `pi_subagent` eager for reporting workers, including isolated reporting workers, when offered. Fold it for other roles, including Lead. Fold `pi_bg_wait`, `pi_subagent_supervisor`, and optional `pi_schedule_message` across all roles. The host proxy's `formatToolSignature()` must retain array element types from the schema, for example `tasks?: string[]` in `write_item`. Keep `write_item` deferred for reporting workers and core for Lead.
 
-   Prune `pi_read`, `pi_edit`, and `pi_write` on ACP, plus `pi_contact_supervisor` on non-subagent parents. Keep `pi_bash`, `pi_grep`, core panel tools and optional `pi_schedule_message` eager. Verify each role's core declarations pass through unchanged.
+   Prune `pi_read`, `pi_edit`, and `pi_write` on ACP, plus `pi_contact_supervisor` on non-subagent parents. Keep `pi_bash`, `pi_grep`, and core panel tools eager. Verify each role's core declarations pass through unchanged.
 
    Coordinate host changes to the wrapper, proxy, static MCP config and hooks. Start fresh Codex and ACP sessions when validating a YAAT release cutover. Codex 0.172.0 reloads feature defaults on resume, so YAAT sends the same apps and sleep overrides on both RPCs. Historical calls to retired actions remain expandable generic tool cards with shorter summary previews. Retain the default agy agent and system prompts.
 

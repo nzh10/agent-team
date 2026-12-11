@@ -23,7 +23,7 @@ export function scheduleMessageTool(
   invoke: (action: ScheduleAction, args: ScheduleActionArgs) => string | Promise<string>,
 ): PanelTool {
   return {
-    tier: "core",
+    tier: "deferred",
     access: "write",
     name: "schedule_message",
     description:

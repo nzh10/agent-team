@@ -21,7 +21,10 @@ it("adds no prompt or tool by default and grants all actions only in the calling
     ...baseline.tools.map(({ name }) => name),
     "schedule_message",
   ]);
-  expect(panelToolset(1, set).tools.at(-1)?.schema).toMatchObject({ additionalProperties: false });
+  expect(panelToolset(1, set).tools.at(-1)).toMatchObject({
+    tier: "deferred",
+    schema: { additionalProperties: false },
+  });
   const call = (params: unknown, signal = new AbortController().signal) =>
     dispatchPanelTool(set, { kind: "call", name: "schedule_message", callId: "1", params }, signal);
   const runAt = Date.now() + 60_000;
