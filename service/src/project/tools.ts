@@ -588,7 +588,9 @@ function historyTools(api: PanelApi, id: string, restrictToProject = false): Pro
       "search_history",
       "Grep the project's recorded sessions, newest first: a hit is an entry with its matching lines and the ids for read_entry and read_session. Without words or a pattern it lists entries.",
       {
-        query: textField('Words all in the entry, any case; "a phrase" keeps its spaces'),
+        query: textField(
+          'Words all in the entry, any case; "a phrase" keeps its spaces; uppercase OR joins alternatives',
+        ),
         regex: textField("JavaScript, any case unless case_sensitive; ^ and $ at lines"),
         in: optional(
           z.array(z.enum(ENTRY_KINDS)),

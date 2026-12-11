@@ -4,7 +4,11 @@ import * as path from "path";
 import { Worker } from "worker_threads";
 import {
   answer,
+  bestLineTermMatch,
   HistoryIndex,
+  matchesNameToken,
+  parseQueryClauses,
+  queryClauses,
   querySql,
   type EntryInfo,
   type EntryText,
@@ -37,6 +41,7 @@ export class HistoryService {
   >();
   private nextId = 0;
   private notifyTimer: NodeJS.Timeout | null = null;
+  private pendingChanged: Set<string> | "all" | null = null;
   private readonly workerFile = path.join(__dirname, "history-worker.js");
 
   constructor(
@@ -45,16 +50,32 @@ export class HistoryService {
   ) {}
 
   // The history changed on disk.
-  changed(): void {
+  changed(sessionId?: string): void {
     if (!fs.existsSync(this.workerFile)) {
-      this.local?.markDirty();
+      this.local?.markDirty(sessionId);
       return;
+    }
+    if (sessionId === undefined) {
+      this.pendingChanged = "all";
+    } else if (this.pendingChanged !== "all") {
+      if (!this.pendingChanged) this.pendingChanged = new Set();
+      this.pendingChanged.add(sessionId);
     }
     if (this.notifyTimer) return;
     this.notifyTimer = setTimeout(() => {
-      this.notifyTimer = null;
-      this.ensureWorker().postMessage({ changed: true });
+      this.flushChanged(this.ensureWorker());
     }, 1000);
+  }
+
+  private flushChanged(worker: Worker): void {
+    if (this.notifyTimer) {
+      clearTimeout(this.notifyTimer);
+      this.notifyTimer = null;
+    }
+    if (this.pendingChanged === null) return;
+    const sessions = this.pendingChanged === "all" ? undefined : [...this.pendingChanged];
+    this.pendingChanged = null;
+    worker.postMessage({ changed: true, ...(sessions && { sessions }) });
   }
 
   search(query: SearchQuery): Promise<SearchResult> {
@@ -70,19 +91,23 @@ export class HistoryService {
   ): Promise<SearchResult> {
     if (sessions.length === 0) return { hits: [], more: false, pending: 0 };
     const limit = (query.offset ?? 0) + query.limit;
-    const groups = new Map<string, { terms: string[]; sessions: string[] }>();
+    const baseClauses = queryClauses(query);
+    const groups = new Map<string, { clauses: string[][]; sessions: string[] }>();
     for (const s of sessions) {
-      const name = s.name.toLowerCase();
-      const rest = query.terms.filter((t) => !name.includes(t.toLowerCase()));
-      const terms = rest.length ? rest : query.terms;
-      const key = terms.join("\n");
+      const stripped = baseClauses.map((clause) => {
+        const rest = clause.filter((t) => !matchesNameToken(s.name, t));
+        return rest.length ? rest : clause;
+      });
+      const key = JSON.stringify(stripped);
       let g = groups.get(key);
-      if (!g) groups.set(key, (g = { terms, sessions: [] }));
+      if (!g) groups.set(key, (g = { clauses: stripped, sessions: [] }));
       g.sessions.push(s.id);
     }
     const queries: SearchQuery[] = [...groups.values()].map((g) => ({
       ...query,
-      ...g,
+      terms: g.clauses.length === 1 ? g.clauses[0] : [],
+      clauses: g.clauses.length > 1 ? g.clauses : undefined,
+      sessions: g.sessions,
       limit,
       offset: 0,
       hints: false,
@@ -93,7 +118,7 @@ export class HistoryService {
     })) as SearchResult[];
     const hits: Hit[] = results
       .flatMap((r) => r.hits)
-      .sort((a, b) => b.ts - a.ts || b.entry - a.entry);
+      .sort((a, b) => (a.tier ?? 0) - (b.tier ?? 0) || b.ts - a.ts || b.entry - a.entry);
     return {
       hits: hits.slice(query.offset ?? 0, limit),
       more: hits.length > limit || results.some((r) => r.more),
@@ -166,6 +191,7 @@ export class HistoryService {
   async close(): Promise<void> {
     if (this.notifyTimer) clearTimeout(this.notifyTimer);
     this.notifyTimer = null;
+    this.pendingChanged = null;
     this.local?.close();
     this.local = null;
     const worker = this.worker;
@@ -185,11 +211,7 @@ export class HistoryService {
     }
     const worker = this.ensureWorker();
     // A change not passed on yet goes first, so the answer includes it.
-    if (this.notifyTimer) {
-      clearTimeout(this.notifyTimer);
-      this.notifyTimer = null;
-      worker.postMessage({ changed: true });
-    }
+    this.flushChanged(worker);
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -261,20 +283,25 @@ export async function sidebarHits(
   sessions: NamedSession[],
   limit: number,
 ): Promise<SearchHit[]> {
-  const terms = query.trim().split(/\s+/).filter(Boolean);
-  if (terms.length === 0) return [];
+  const clauses = parseQueryClauses(query);
+  if (clauses.length === 0) return [];
+  const allTerms = clauses.flat();
   const names = new Map(sessions.map((s) => [s.id, s.name]));
   const { hits } = await history.searchNamed(
-    { terms, kinds: ["said"], depth: "main", limit, lines: 1 },
+    {
+      terms: clauses.length === 1 ? clauses[0] : [],
+      ...(clauses.length > 1 && { clauses }),
+      kinds: ["said"],
+      depth: "main",
+      limit,
+      lines: 1,
+      rank: "relevance",
+    },
     sessions,
   );
   return hits.map((h) => {
     const line = h.lines[0]?.text ?? "";
-    const lower = line.toLowerCase();
-    const at = Math.min(
-      ...terms.map((t) => lower.indexOf(t.toLowerCase())).filter((i) => i >= 0),
-      line.length,
-    );
+    const at = h.snippetAt ?? bestLineTermMatch(line, allTerms)?.at ?? line.length;
     const start = Math.max(0, at - SNIPPET_BEFORE);
     const end = Math.min(line.length, at + SNIPPET_AFTER);
     return {

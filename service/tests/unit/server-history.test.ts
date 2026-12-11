@@ -451,25 +451,45 @@ describe("a real server saving histories", () => {
     expect(initialAgent((await connectClient(port)).frames, "ws-a")).toEqual(cleared.agent);
   });
 
-  it("drops stale search replies when a newer search arrives from the same client", async () => {
+  it("coalesces superseded searches and drops stale replies for the same client", async () => {
     await using running = await start(
       seed([ws("ws-a", [msg("m1", "alpha first", 1000), msg("m2", "beta second", 2000)])]),
     );
     const { HistoryService } = await import("../../src/workspace/history-service");
     const first = deferred<Awaited<ReturnType<typeof HistoryService.prototype.searchNamed>>>();
-    vi.spyOn(HistoryService.prototype, "searchNamed").mockReturnValueOnce(first.promise);
+    const spy = vi
+      .spyOn(HistoryService.prototype, "searchNamed")
+      .mockReturnValueOnce(first.promise);
 
     const before = running.frames.length;
     running.send({ type: "search", query: "alpha" });
+    running.send({ type: "search", query: "intermediate" });
     running.send({ type: "search", query: "beta" });
+    running.send({ type: "ping" });
+    await running.wait((f) => f.type === "pong", before);
+    // At most one search is in flight per client; intermediate queries are coalesced.
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    first.resolve({ hits: [], more: false, pending: 0 });
     const latest = await running.wait((f) => f.type === "search_results", before);
     expect(latest.query).toBe("beta");
     expect(latest.hits).toMatchObject([{ workspaceId: "ws-a", messageId: "m2" }]);
-    first.resolve({ hits: [], more: false, pending: 0 });
-    running.send({ type: "ping" });
-    // The released promise settles before the server handles the next socket message.
-    await running.wait((f) => f.type === "pong", before);
+    expect(spy).toHaveBeenCalledTimes(2);
     const replies = running.frames.slice(before).filter((f) => f.type === "search_results");
     expect(replies.map((f) => f.query)).toEqual(["beta"]);
+
+    // Clearing with an empty query cancels any queued coalesced search immediately.
+    const second = deferred<Awaited<ReturnType<typeof HistoryService.prototype.searchNamed>>>();
+    spy.mockReturnValueOnce(second.promise);
+    const afterFirst = running.frames.length;
+    running.send({ type: "search", query: "alpha" });
+    running.send({ type: "search", query: "beta" });
+    running.send({ type: "search", query: "" });
+    const cleared = await running.wait((f) => f.type === "search_results", afterFirst);
+    expect(cleared).toEqual({ type: "search_results", query: "", hits: [] });
+    second.resolve({ hits: [], more: false, pending: 0 });
+    running.send({ type: "ping" });
+    await running.wait((f) => f.type === "pong", afterFirst);
+    expect(spy).toHaveBeenCalledTimes(3); // queued "beta" was cancelled, never dispatched
   });
 });

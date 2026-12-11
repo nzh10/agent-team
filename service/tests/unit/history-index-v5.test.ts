@@ -45,12 +45,21 @@ describe("history index version 5", () => {
     expect(hits("stale-v4-only-marker")).toEqual([]);
 
     using check = new DatabaseSync(indexFile, { readOnly: true });
-    expect(check.prepare("pragma user_version").get()).toEqual({ user_version: 5 });
+    expect(check.prepare("pragma user_version").get()).toEqual({ user_version: 6 });
     expect(
       (check.prepare("pragma table_info(entries)").all() as Array<{ name: string }>).map(
         (column) => column.name,
       ),
     ).toContain("subagent_task_id");
+    expect(
+      (
+        check
+          .prepare(
+            "select name from sqlite_schema where name in ('said', 'said_fts') order by name",
+          )
+          .all() as Array<{ name: string }>
+      ).map((r) => r.name),
+    ).toEqual(["said", "said_fts"]);
   });
 
   it("attributes text, thought, calls, outputs, errors, and nested subagents to their child", () => {

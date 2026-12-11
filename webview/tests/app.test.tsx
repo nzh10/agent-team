@@ -451,6 +451,7 @@ describe("search jumps", () => {
     fireEvent.click(screen.getByText(rows[0].content, { selector: ".search-result-snippet" }));
     expect(localStorage.getItem("activeWsId")).toBe("w2");
     typeSearch("   ");
+    expect(sock.frames("search").at(-1)).toEqual({ type: "search", query: "" });
     receive(sock, reply); // A result already in flight cannot reopen search.
     expect(document.querySelector(".search-results")).toBeNull();
     selectWorkspace("w2");

@@ -228,8 +228,12 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
   // Defer server search until IME composition settles so preedit letters do not stall the worker.
   useEffect(() => {
     if (searchComposing) return;
-    if (!trimmedSearch) searchStarted.current = false;
-    if (!trimmedSearch || !connected) return;
+    if (!trimmedSearch) {
+      if (searchStarted.current && connected) onSearch("");
+      searchStarted.current = false;
+      return;
+    }
+    if (!connected) return;
     const t = setTimeout(() => {
       if (onSearch(trimmedSearch) && !searchStarted.current) {
         searchStarted.current = true;

@@ -4,12 +4,13 @@ import { QUOTA_STALE_AFTER, type QuotaState } from "../../../shared/quota";
 import { gitStatus, gitWorktrees } from "../repo/git";
 import { normalizeAcpNamedItems } from "../session/acp/adapter";
 import { ACP } from "../session/acp/auth";
-import type {
-  EntryInfo,
-  EntryKind,
-  EntryText,
-  SessionRow,
-  SqlValue,
+import {
+  parseQueryClauses,
+  type EntryInfo,
+  type EntryKind,
+  type EntryText,
+  type SessionRow,
+  type SqlValue,
 } from "../workspace/history-index";
 import type { HistoryService } from "../workspace/history-service";
 import { originLabel, type Workspace } from "../workspace/workspace";
@@ -225,14 +226,15 @@ export function projectQueries(deps: ProjectQueryDeps): QueryTools {
       const kinds: EntryKind[] =
         requestedKinds ??
         (search.call ? ["tool_output"] : search.tool ? ["tool_call", "tool_output"] : ["said"]);
-      const terms = queryTerms(query ?? "");
+      const clauses = parseQueryClauses(query ?? "");
       const result = await host.history.search({
         ...search,
-        terms,
+        terms: clauses.length === 1 ? clauses[0] : [],
+        ...(clauses.length > 1 && { clauses }),
         kinds,
         sessions: sessions.map((w) => w.id),
       });
-      const listed = terms.length === 0 && !search.regex;
+      const listed = clauses.length === 0 && !search.regex;
       const out = result.hits.map((h) => {
         const call = h.call ? ` · output of #${h.call.entry}: ${oneLine(h.call.head, 100)}` : "";
         const lines = [`- ${entryHeader(h, names.get(h.session))}${call}`];
@@ -254,6 +256,8 @@ export function projectQueries(deps: ProjectQueryDeps): QueryTools {
           out.push(
             `(it does in ${elsewhere.map(([k, n]) => `${n} ${k}`).join(", ")} entries: ask with in)`,
           );
+        } else if (result.elsewhereSkipped) {
+          out.push("(other kinds were not scanned without a 3+ char search term: retry with in)");
         }
         if (result.tools) out.push(`(the tools used there: ${result.tools.join(", ") || "none"})`);
       }
@@ -529,9 +533,4 @@ async function folderSize(dir: string): Promise<{ files: number; bytes: number }
     }
   }
   return out;
-}
-
-// Words, and "quoted phrases" kept whole.
-function queryTerms(query: string): string[] {
-  return [...query.matchAll(/"([^"]+)"|(\S+)/g)].map((m) => m[1] ?? m[2]);
 }

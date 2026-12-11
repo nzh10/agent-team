@@ -121,7 +121,7 @@ describe("what a word or a pattern matches", () => {
     expect(await find(history, { terms: ["partial"], regex: "Lexer\\.Other$" })).toEqual(["multi"]);
   });
 
-  it("matches short sidebar terms with Unicode folding and upgrades v5 in place", async () => {
+  it("matches short sidebar terms with Unicode folding and uses the v6 said index", async () => {
     const { history, save, base } = setup();
     save("w", [
       msg("m1", "搜索速度有点卡", 1, {
@@ -161,27 +161,22 @@ describe("what a word or a pattern matches", () => {
     });
     expect(withHints.elsewhere).toEqual({ tool_output: 1 });
 
-    // Dropping the new index simulates a pre-existing v5 history-index.db; reopening adds it in place.
     await history.close();
     const idxFile = historyIndexFile(base);
-    using check = new DatabaseSync(idxFile);
-    // Keep the old connection open so a destructive rebuild cannot masquerade as a migration.
-    expect(check.prepare("pragma user_version").get()?.user_version).toBe(5);
-    check.exec("drop index entries_main_said_ts");
-    expect(await find(history, { ...sidebar, terms: ["回溯历史"] })).toEqual(["m2"]);
+    using check = new DatabaseSync(idxFile, { readOnly: true });
+    expect(check.prepare("pragma user_version").get()?.user_version).toBe(6);
     expect(
-      check.prepare("select name from sqlite_schema where name = ?").get("entries_main_said_ts"),
-    ).toEqual({ name: "entries_main_said_ts" });
-    check.function("fold", { deterministic: true }, (value) => String(value).toLowerCase());
+      check.prepare("select name from sqlite_schema where name = ?").get("said_main_ts"),
+    ).toEqual({ name: "said_main_ts" });
     const plan = check
       .prepare(
-        `explain query plan select e.* from entries e
-         where e.kind = ? and e.depth = 0 and instr(fold(e.text), ?) > 0
+        `explain query plan select e.* from said e
+         where e.depth = 0 and instr(e.text, ?) > 0
          order by e.ts desc, e.id desc limit ? offset ?`,
       )
-      .all("said", "搜索", 51, 0)
+      .all("搜索", 51, 0)
       .map((r) => String(r.detail));
-    expect(plan).toContain("SCAN e USING INDEX entries_main_said_ts");
+    expect(plan).toContain("SCAN e USING INDEX said_main_ts");
     expect(plan.some((line) => line.includes("TEMP B-TREE"))).toBe(false);
   });
 });

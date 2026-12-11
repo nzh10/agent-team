@@ -30,19 +30,26 @@ if (parentPort) {
     pumping = true;
     setImmediate(pump);
   };
-  port.on("message", (msg: { changed: true } | { id: number; req: IndexRequest }) => {
-    if ("changed" in msg) {
-      index.markDirty();
+  port.on(
+    "message",
+    (msg: { changed: true; sessions?: string[] } | { id: number; req: IndexRequest }) => {
+      if ("changed" in msg) {
+        if (msg.sessions?.length) {
+          for (const sessionId of msg.sessions) index.markDirty(sessionId);
+        } else {
+          index.markDirty();
+        }
+        wake();
+        return;
+      }
+      try {
+        port.postMessage({ id: msg.id, result: answer(index, msg.req, 50) });
+      } catch (e) {
+        port.postMessage({ id: msg.id, error: e instanceof Error ? e.message : String(e) });
+      }
       wake();
-      return;
-    }
-    try {
-      port.postMessage({ id: msg.id, result: answer(index, msg.req, 50) });
-    } catch (e) {
-      port.postMessage({ id: msg.id, error: e instanceof Error ? e.message : String(e) });
-    }
-    wake();
-  });
+    },
+  );
   wake();
 } else {
   let input = "";

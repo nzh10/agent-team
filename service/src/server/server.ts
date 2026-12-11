@@ -428,6 +428,7 @@ export class Server {
 
   private onConnect(ws: WebSocket): void {
     this.wsHub.attach(ws, (client, msg) => this.wsRouter.handleMessage(client, msg));
+    ws.on("close", () => this.transcript.clearSearch(ws));
     this.projects.showAllAwaiting();
     this.wsHub.sendJson(
       ws,

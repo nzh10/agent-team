@@ -101,8 +101,14 @@ export function messageDetailsFrame(workspaceId: string, message: Message) {
   } as const;
 }
 
+interface ClientSearchState {
+  seq: number;
+  inFlight: boolean;
+  pending?: { seq: number; query: string; reply: (frame: unknown) => void };
+}
+
 export class TranscriptWire {
-  private readonly searchSeq = new WeakMap<object, number>();
+  private readonly searchState = new WeakMap<object, ClientSearchState>();
 
   constructor(
     private readonly baseDir: string,
@@ -190,8 +196,43 @@ export class TranscriptWire {
   }
 
   search(client: object, query: string, reply: (frame: unknown) => void): void {
-    const seq = (this.searchSeq.get(client) ?? 0) + 1;
-    this.searchSeq.set(client, seq);
+    let state = this.searchState.get(client);
+    if (!state) {
+      state = { seq: 0, inFlight: false };
+      this.searchState.set(client, state);
+    }
+    const seq = ++state.seq;
+    if (!query.trim()) {
+      state.pending = undefined;
+      if (!state.inFlight) this.searchState.delete(client);
+      try {
+        reply({ type: "search_results", query, hits: [] });
+      } catch {}
+      return;
+    }
+    if (state.inFlight) {
+      state.pending = { seq, query, reply };
+      return;
+    }
+    this.runSearch(client, state, seq, query, reply);
+  }
+
+  clearSearch(client: object): void {
+    const state = this.searchState.get(client);
+    if (!state) return;
+    state.seq++;
+    state.pending = undefined;
+    this.searchState.delete(client);
+  }
+
+  private runSearch(
+    client: object,
+    state: ClientSearchState,
+    seq: number,
+    query: string,
+    reply: (frame: unknown) => void,
+  ): void {
+    state.inFlight = true;
     const sessions = [...this.registry.roots()].map(({ id, name }) => ({ id, name }));
     void sidebarHits(this.residency.searchIndex, query, sessions, 50)
       .catch((error: unknown) => {
@@ -199,8 +240,20 @@ export class TranscriptWire {
         return [];
       })
       .then((hits) => {
-        if (this.searchSeq.get(client) === seq) reply({ type: "search_results", query, hits });
+        if (state.seq === seq) reply({ type: "search_results", query, hits });
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        const next = state.pending;
+        state.pending = undefined;
+        if (next && state.seq === next.seq) {
+          this.runSearch(client, state, next.seq, next.query, next.reply);
+        } else {
+          state.inFlight = false;
+          if (!state.pending && this.searchState.get(client) === state) {
+            this.searchState.delete(client);
+          }
+        }
+      });
   }
 }

@@ -60,7 +60,7 @@ export class HistoryResidency {
   removeState(id: string): void {
     this.unavailableIds.delete(id);
     deleteWorkspaceState(this.baseDir, id);
-    this.searchIndex.changed();
+    this.searchIndex.changed(id);
   }
 
   async close(): Promise<void> {
@@ -116,7 +116,7 @@ export class HistoryResidency {
     const changed = ws.takeChanged();
     try {
       if (saveWorkspace(this.baseDir, ws.getState(), all ? "all" : changed))
-        this.searchIndex.changed();
+        this.searchIndex.changed(id);
     } catch (error) {
       ws.touch(changed);
       throw error;
