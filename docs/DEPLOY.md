@@ -50,21 +50,21 @@ After building, you can diagnose an instance even if the service did not start:
 
 YAAT does not install a missing ACP runtime on startup, first prompt, or quota refresh. Other configured providers remain usable.
 
-YAAT runs Antigravity through Pi (`pi-antigravity-acp-provider`). Set `[pi.acp].binary` to the operator-installed `yaat-agy-acp` wrapper, or supply its path through `AGY_ACP_BIN`. YAAT checks only the configured executable. The wrapper requires Linux and `agy >= 1.5.26`. Its default overlay also requires a writable tmpfs at `/dev/shm` and working user and mount namespaces. Missing prerequisites stop the proxy with a diagnostic.
+YAAT runs Antigravity through Pi using its bundled ACP provider extension (`<checkout>/dist/pi-antigravity-acp.mjs`), automatically stripping any ambient host `pi-antigravity-acp-provider` package from YAAT's managed Pi home. Set `[pi.acp].binary` to the operator-installed `yaat-agy-acp` wrapper, or supply its path through `AGY_ACP_BIN`. YAAT checks only the configured executable. The wrapper requires Linux and `agy >= 1.5.26`. Its default overlay also requires a writable tmpfs at `/dev/shm` and working user and mount namespaces. Missing prerequisites stop the proxy with a diagnostic.
 
 #### For operators (human-friendly guide)
 
 When running official Go `agy acp` on Linux, requests pass through a small operator-provided host wrapper and proxy between Pi and `agy` (not shipped inside the YAAT repository):
 
 ```text
-YAAT / Pi (pi-antigravity-acp-provider)
+YAAT / Pi (bundled dist/pi-antigravity-acp.mjs)
   → ~/.local/bin/yaat-agy-acp            (thin #!/bin/sh entry on Linux)
   → ~/.local/bin/yaat-agy-acp-proxy.mjs  (local JSON-RPC & MCP adapter)
   → agy acp                              (official Go Antigravity CLI; Linux 1.5.26+ in a private mount namespace)
   → YAAT ccpa-proxy                      (loopback telemetry & retry proxy)
 ```
 
-In plain terms, the host proxy bridges `agy acp` so YAAT sessions work identically to native Pi: it advertises MCP support so `pi_*` panel tools load, bridges YAAT's local HTTP `pi-bridge` with role-scoped folding (`pi_panel_tool`) and >180s tool timeouts, answers sidebar `/usage` quota refreshes using `agy usage --json`, and keeps file-based OAuth + CCPA proxy flags aligned. Runtime tool blocking (`run_command`, `ask_question`, `schedule`, `run_workflow`, `swarm`) is enforced by `agy`'s own `hooks.json`.
+In plain terms, the host proxy bridges `agy acp` so YAAT sessions work identically to native Pi: it advertises MCP support so `pi_*` panel tools load, bridges YAAT's local HTTP `pi-bridge` with role-scoped folding (`pi_panel_tool`) and >180s tool timeouts, and keeps file-based OAuth + CCPA proxy flags aligned, while YAAT's server queries account quota directly via `agy usage --json`. Runtime tool blocking (`run_command`, `ask_question`, `schedule`, `run_workflow`, `swarm`) is enforced by `agy`'s own `hooks.json`.
 
 The proxy mounts a read-only config for each `agy acp` process. This gives the session bridge its own tool deadline (default 1,800 seconds) instead of the 180-second dynamic HTTP deadline. Other static MCP servers are preserved. The proxy has no automatic transport fallback.
 
@@ -154,20 +154,20 @@ Follow these steps as the YAAT service user:
 
 5. **Point `[pi.acp]` in `~/.yaat/config.toml` at the wrapper and set `permissions = "auto_edit"`.** See `[pi.acp]` in [config.example.toml](../config.example.toml) for the full stanza: set `binary = "/absolute/path/to/yaat-agy-acp"`, `permissions = "auto_edit"`, and `runtime_updates = "manual"`.
 
-   - `permissions = "auto_edit"` is required with `agy acp`: `agy acp` advertises `default | accept-edits | auto | plan` (no `yolo`), so leaving `permissions = "yolo"` causes `pi-antigravity-acp-provider` to reject prompts, while `auto_edit` maps cleanly to `accept-edits`.
+   - `permissions = "auto_edit"` is required with `agy acp`: `agy acp` advertises `default | accept-edits | auto | plan` (no `yolo`), so leaving `permissions = "yolo"` causes the ACP provider to reject prompts, while `auto_edit` maps cleanly to `accept-edits`.
    - YAAT's ACP usage reader accepts `gen_metadata` rows written with `size = 0` by `agy acp 1.5.25+` while keeping the `MAX_METADATA_BYTES` cap.
    - Idle ACP bindings expire after 600 seconds by default (`PI_ANTIGRAVITY_BINDING_IDLE_MS` in the Pi process environment overrides this).
    - **Operational note:** after usage sync, YAAT removes a conversation DB and its WAL, SHM and metadata files only when the ledger identifies one owning workspace, its archive and files are older than 30 days, the UUID is absent from both the managed registry and any shared host registry, and SQLite grants exclusive access with every usage row present in the ledger. This also applies to the standard shared host-login directory. Windows retains the entire file set for offline maintenance because SQLite denies deletion while holding the verification lock. Unowned DBs also require offline maintenance. YAAT preserves every registry entry and Pi JSONL history; on unarchive the provider can start a new ACP session from Pi history when it has no saved binding.
 
 6. **Verify in a fresh ACP session.**
-   Run `./scripts/yaat-service.sh doctor --json` to confirm the custom runtime path resolves and smoke-test `initialize` and `"/usage"` against the wrapper. Changes to the proxy and static MCP configuration are picked up by newly spawned proxies without a YAAT service restart. If you changed `[pi.acp]` in YAAT's `config.toml`, apply that change with a separately authorized service restart or staged deployment (`./scripts/yaat-service.sh deploy-deferred --when-idle --timeout 600`). Open a fresh `antigravity-acp` session to verify eager `pi-bridge` tools and sidebar quota refresh.
+   Run `./scripts/yaat-service.sh doctor --json` to confirm the custom runtime path resolves, smoke-test `initialize` against the wrapper, and run `agy usage --json` directly to verify account usage output. Changes to the proxy and static MCP configuration are picked up by newly spawned proxies without a YAAT service restart. If you changed `[pi.acp]` in YAAT's `config.toml`, apply that change with a separately authorized service restart or staged deployment (`./scripts/yaat-service.sh deploy-deferred --when-idle --timeout 600`). Open a fresh `antigravity-acp` session to verify eager `pi-bridge` tools and sidebar quota refresh.
 
 #### For agents and proxy implementers (wire contract)
 
 A bare `exec agy acp ...` does not satisfy the Pi integration contract. Any compliant wrapper + proxy implementation must satisfy these exact invariants:
 
 1. **Shebang outer wrapper (`yaat-agy-acp`):**
-   - Must begin with `#!/bin/sh` (`pi-antigravity-acp-provider`'s `directOrWrapper` check skips appending `--uid=` when the configured binary starts with `#!`).
+   - Must begin with `#!/bin/sh` (the bundled ACP provider's `directOrWrapper` check skips appending `--uid=` when the configured binary starts with `#!`).
    - Must `exec "$NODE_BIN"` on the proxy script forwarding `"$@"`.
 2. **Child spawn & environment:**
    - Resolve `GEMINI_DIR` from `GEMINI_HOME`, else `${PI_CODING_AGENT_DIR:-$HOME/.yaat/state/pi-home}/antigravity-acp-provider/gemini`.
@@ -177,12 +177,11 @@ A bare `exec agy acp ...` does not satisfy the Pi integration contract. Any comp
    - Set child env `GEMINI_HOME=<GEMINI_DIR>` and `AGY_ACP_FORCE_FILE_STORAGE=1`.
 3. **JSON-RPC stdio interception:**
 
-   | Method / direction                                        | Required proxy behavior                                                                                                                                                                                                                                                                                                                                                      |
-   | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | `initialize` (response)                                   | Inject `result.agentCapabilities.mcpCapabilities.http = true` (the provider checks this capability before exposing `pi_*` tools with `AGY_ACP_BIN`).                                                                                                                                                                                                                         |
-   | `session/new`, `session/load`, `session/resume` (request) | Bind the supplied HTTP `pi-bridge` URL/headers and remove only that server from `params.mcpServers`. In explicit debug bypass, forward all descriptors unchanged.                                                                                                                                                                                                            |
-   | MCP `tools/list` (bridge response)                        | Fold the role-specific entries below behind `pi_panel_tool` (actions `describe` and `call`). Keep unlisted panel tools eager.                                                                                                                                                                                                                                                |
-   | `session/prompt` (request, bare `"/usage"`)               | Intercept single-block `"/usage"` prompts, execute `agy usage --json` with `GEMINI_HOME` unset (unless `YAAT_AGY_USAGE_KEEP_GEMINI_HOME=1`), skip epoch-zero (`1970-01-01T00:00:00Z`) reset timestamps, emit `### Quota Limits` Markdown via `session/update`, and finish with `stopReason: "end_turn"`. Abort the in-flight `agy usage` child on matching `session/cancel`. |
+   | Method / direction                                        | Required proxy behavior                                                                                                                                           |
+   | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `initialize` (response)                                   | Inject `result.agentCapabilities.mcpCapabilities.http = true` (the provider checks this capability before exposing `pi_*` tools with `AGY_ACP_BIN`).              |
+   | `session/new`, `session/load`, `session/resume` (request) | Bind the supplied HTTP `pi-bridge` URL/headers and remove only that server from `params.mcpServers`. In explicit debug bypass, forward all descriptors unchanged. |
+   | MCP `tools/list` (bridge response)                        | Fold the role-specific entries below behind `pi_panel_tool` (actions `describe` and `call`). Keep unlisted panel tools eager.                                     |
 
    **Private overlay:** check `agy --version`, then perform the actual mount sequence once. If it fails, exit without launching `agy`; do not retry on another transport. In a private `0700` directory under `/dev/shm`, write a `0600` config that preserves all external servers and replaces only `pi-bridge` with a loopback `serverUrl`, per-proxy random Bearer token, `timeoutSeconds` and eager tool declarations. Reject corrupt input; if the shared config does not exist, atomically publish an empty `0600` mount target without overwriting concurrent creations. In a private user/mount namespace bind-mount the file, remount it read-only, unlink it, then exec `agy acp` in a nested user namespace mapped back to the caller's UID/GID. Exempt loopback from HTTP proxies.
 
@@ -225,7 +224,7 @@ Catalog probes use Pi's offline mode. If ACP is loaded but its configured execut
 
 YAAT manages `permissions` and `runtimeUpdates` in its own `state/pi-home/antigravity-acp-provider/config.json`, not the host profile. Defaults are `yolo` and `manual` (no automatic runtime upgrades); set `permissions = "auto_edit"` for the Go CLI. To request confirmation, set `[pi.acp].permissions = "default"`. With a custom runtime, diagnostics report enforcement as **unverified**. Configure outbound proxies in `[server.proxy]`; see `config.example.toml`. Restart the service after changing these ACP or proxy settings.
 
-With `pi-antigravity-acp-provider` 0.1.25 or later, YAAT also adds `run_command` to the managed profile's `disabledTools` (for `agy acp`, enforce this with `<gemini-dir>/config/hooks.json` above). Commands can use Pi's Bash tool when the session exposes it; YAAT does not grant Bash to other roles. For an older or unknown provider version, YAAT leaves `disabledTools` unchanged. This policy does not affect standalone Pi.
+YAAT also adds `run_command` to the managed profile's `disabledTools` (for `agy acp`, enforce this with `<gemini-dir>/config/hooks.json` above). Commands can use Pi's Bash tool when the session exposes it; YAAT does not grant Bash to other roles. This policy does not affect standalone Pi.
 
 For Google OAuth, run `/login antigravity-acp` in standalone host Pi as the service user, then start a new YAAT Pi session. YAAT links only `antigravity-acp-provider/gemini` from the host Pi profile when the managed path is absent or an empty directory. An existing link to the host stays in place; re-login updates are available without redeploying. Without a host directory, YAAT leaves an existing local directory alone. If separate directories exist and the managed one is nonempty, YAAT disables ACP for the new session without modifying either store, even if their files look identical or the managed store contains only runtime subdirectories. Stop sessions using the managed copy, choose the login to keep, and move the managed `gemini` aside before trying again. Diagnostics show both paths and the next step. The ACP profile and `sessions.json` remain managed by YAAT.
 

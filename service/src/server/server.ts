@@ -137,7 +137,7 @@ export class Server {
                 ),
           ),
       modelsChanged: (previous, current) => {
-        this.quotaService.geminiPools.setModels(current);
+        this.quotaService.onModelsChanged(previous, current);
         this.workspaceHub.modelsChanged(previous, current);
       },
       codexQuotaChanged: (wasConfigured, notify) =>
@@ -147,6 +147,7 @@ export class Server {
     this.quotaService = new ServerQuotaService({
       geminiPriority: () => this.config.pi?.gemini_pool_priority,
       hasCodexQuota: () => this.catalog.hasCodexQuota,
+      hasAcpQuota: () => this.catalog.models.some((m) => m.id.startsWith("antigravity-acp/")),
       dispatchAllowed: () => this.dispatchAllowed,
       isClosing: () => this.closing,
       hasClients: () => this.wsHub.size > 0,
@@ -326,7 +327,6 @@ export class Server {
     });
     this.wss.on("connection", (ws) => this.onConnect(ws));
     this.wsHub.startHeartbeat();
-    this.quotaService.checkAcpReadiness();
 
     this.restoring = this.startRuntime().finally(() => {
       this.restored = true;
@@ -340,7 +340,7 @@ export class Server {
     // The search index catches up with the history in the background.
     this.residency.searchIndex.changed();
     this.statusTimer = setInterval(() => {
-      this.quotaService.checkAcpReadiness();
+      this.quotaService.geminiPools.expire(Date.now());
       this.broadcastSystemStatus();
     }, 3000);
     this.branchTimer = setInterval(() => {

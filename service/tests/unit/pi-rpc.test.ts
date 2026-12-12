@@ -11,7 +11,13 @@ import * as fs from "node:fs";
 import { piFrame, piFrames } from "../snap/pi-wire";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { discoverLocalPiPackages, type PiPackageEntry } from "../../src/session/pi-agent-home";
+import {
+  DEFAULT_PI_SUBAGENTS_CONFIG,
+  DEFAULT_SUBAGENT_TOOL_DESCRIPTION,
+  discoverLocalPiPackages,
+  resolveBundledAcpEntry,
+  type PiPackageEntry,
+} from "../../src/session/pi-agent-home";
 import { LfJsonLineDecoder, MAX_FRAME_BYTES, PiRpcClient } from "../../src/session/pi-rpc";
 import { PiSession } from "../../src/session/pi";
 import {
@@ -505,19 +511,28 @@ describe("prepareControlledPiAgentHome", () => {
     const root = testDirectory("pi-agent-source-");
     const sourceAgentDir = path.join(root, "agent");
     const provider = path.join(sourceAgentDir, "npm/node_modules", providerSource.slice(4));
-    const entry = writeExtension(provider, providerEntry);
-    writeExtension(
-      path.join(sourceAgentDir, "npm/node_modules", subagentsSource.slice(4)),
-      "extensions/index.ts",
-    );
+    writeExtension(provider, providerEntry);
+    const subagents = path.join(sourceAgentDir, "npm/node_modules", subagentsSource.slice(4));
+    writeExtension(subagents, "extensions/index.ts");
     writePackages(sourceAgentDir, subagentsSource, providerSource);
+    const entry = resolveBundledAcpEntry()!;
     const runtime = (options?: Partial<PrepareControlledPiAgentHomeOptions>) =>
       prepareControlledPiAgentHome({ mode: "runtime", sourceAgentDir, dataDir: root, ...options });
-    return { root, sourceAgentDir, provider, entry, runtime };
+    return { root, sourceAgentDir, provider, subagents, entry, runtime };
   }
 
-  it("resolves a renamed provider by manifest identity and honors package and entry exclusions", () => {
-    const { root, provider, sourceAgentDir, runtime } = source();
+  it("strips ambient and renamed host ACP providers, loads the bundled entry, and honors package and entry exclusions", () => {
+    const { root, provider, subagents, entry, sourceAgentDir, runtime } = source();
+    const hostSettingsBefore = fs.readFileSync(path.join(sourceAgentDir, "settings.json"), "utf8");
+    const first = runtime();
+    expect(first.resolvedPackages.piAntigravityEntryPath).toBe(entry);
+    expect(JSON.parse(fs.readFileSync(first.settingsPath, "utf8"))).toMatchObject({
+      packages: [fs.realpathSync.native(subagents)],
+    });
+    expect(fs.readFileSync(path.join(sourceAgentDir, "settings.json"), "utf8")).toBe(
+      hostSettingsBefore,
+    );
+
     const alias = path.join(root, "provider-alias");
     fs.renameSync(provider, alias);
     fs.writeFileSync(
@@ -527,33 +542,46 @@ describe("prepareControlledPiAgentHome", () => {
         pi: { extensions: ["extensions/*.ts"] },
       }),
     );
-    const entry = fs.realpathSync.native(path.join(alias, providerEntry));
-    writePackages(sourceAgentDir, alias);
-    expect(runtime().resolvedPackages.piAntigravityEntryPath).toBe(entry);
+    writePackages(sourceAgentDir, subagentsSource, alias, { source: alias });
+    const aliased = runtime();
+    expect(aliased.resolvedPackages.piAntigravityEntryPath).toBe(entry);
+    expect(JSON.parse(fs.readFileSync(aliased.settingsPath, "utf8"))).toMatchObject({
+      packages: [fs.realpathSync.native(subagents)],
+    });
     expect(
       runtime({ excludePackages: ["pi-antigravity-acp-provider"] }).resolvedPackages
         .piAntigravityEntryPath,
     ).toBeUndefined();
+    expect(
+      runtime({ excludePackages: ["npm:pi-antigravity-acp-provider"] }).resolvedPackages
+        .piAntigravityEntryPath,
+    ).toBeUndefined();
+
+    const subagentsReal = fs.realpathSync.native(subagents);
+    const subagentsEntry = fs.realpathSync.native(path.join(subagents, "extensions/index.ts"));
     for (const [extensions, accepted] of [
       [["extensions/*.ts"], true],
       [["extensions/*.ts", "!index.ts"], false],
       [["!index.ts", "+./extensions/index.ts"], true],
       [["extensions"], false],
       [["extensions/**"], true],
-      [["+./extensions/index.ts", `-${entry}`], false],
+      [["+./extensions/index.ts", `-${subagentsEntry}`], false],
       [[], false],
     ] as const) {
-      writePackages(sourceAgentDir, alias, { source: alias, extensions: [...extensions] });
-      expect(discoverLocalPiPackages(sourceAgentDir).piAntigravityEntryPath).toBe(
-        accepted ? entry : undefined,
+      writePackages(sourceAgentDir, subagentsReal, {
+        source: subagentsReal,
+        extensions: [...extensions],
+      });
+      expect(discoverLocalPiPackages(sourceAgentDir).piSubagentsRoot).toBe(
+        accepted ? subagentsReal : undefined,
       );
     }
     writePackages(sourceAgentDir, {
-      source: alias,
+      source: subagentsReal,
       autoload: false,
       extensions: ["+extensions/index.ts", "!index.ts"],
     });
-    expect(discoverLocalPiPackages(sourceAgentDir).piAntigravityEntryPath).toBeUndefined();
+    expect(discoverLocalPiPackages(sourceAgentDir).piSubagentsRoot).toBeUndefined();
     writePackages(sourceAgentDir, { source: subagentsSource, extensions: [] });
     expect(runtime().resolvedPackages.piSubagentsRoot).toBeUndefined();
   });
@@ -585,42 +613,49 @@ describe("prepareControlledPiAgentHome", () => {
     expect(discoverLocalPiPackages(sourceAgentDir).piSubagentsRoot).toBeUndefined();
   });
 
-  it("gates the managed native command policy on the selected provider manifest", () => {
-    const { provider, runtime } = source();
-    for (const [enabled, versions] of [
-      [
-        false,
-        [
-          undefined,
-          25,
-          "0.1",
-          "0.01.25",
-          "0.1.26-alpha.01",
-          "0.1.26+",
-          "0.0.99",
-          "0.1.23",
-          "0.1.24",
-          "0.1.25-alpha.1",
-        ],
-      ],
-      [
-        true,
-        ["0.1.25", "0.1.25+build.01", "0.1.26-alpha.1", "0.1.26", "0.1.100", "0.2.0", "1.0.0"],
-      ],
-    ] as const) {
-      for (const version of versions) {
-        fs.writeFileSync(path.join(provider, "package.json"), JSON.stringify({ version }));
-        const file = path.join(runtime().piAgentDir, acpProfile);
-        const value = JSON.parse(fs.readFileSync(file, "utf8")) as { disabledTools?: string[] };
-        expect(value.disabledTools, String(version)).toEqual(enabled ? ["run_command"] : undefined);
-        fs.unlinkSync(file);
-      }
+  it("seeds zero-config pi-subagents defaults, shallow-merges host overrides without mutating host symlinks, and seeds fallback tool descriptions", () => {
+    const { sourceAgentDir, runtime } = source();
+    const initial = runtime();
+    const managedSubagentCfg = path.join(initial.piAgentDir, "extensions/subagent/config.json");
+    const managedToolDesc = path.join(initial.piAgentDir, "subagent-tool-description.md");
+
+    expect(fs.lstatSync(managedSubagentCfg).isFile()).toBe(true);
+    expect(JSON.parse(fs.readFileSync(managedSubagentCfg, "utf8"))).toEqual(
+      DEFAULT_PI_SUBAGENTS_CONFIG,
+    );
+    expect(fs.lstatSync(managedToolDesc).isFile()).toBe(true);
+    expect(fs.readFileSync(managedToolDesc, "utf8")).toBe(DEFAULT_SUBAGENT_TOOL_DESCRIPTION);
+
+    const hostSubagentCfg = path.join(sourceAgentDir, "extensions/subagent/config.json");
+    fs.mkdirSync(path.dirname(hostSubagentCfg), { recursive: true });
+    const hostConfigText = JSON.stringify({ asyncByDefault: false, waitTool: true });
+    fs.writeFileSync(hostSubagentCfg, hostConfigText);
+    if (process.platform !== "win32") {
+      fs.unlinkSync(managedSubagentCfg);
+      fs.symlinkSync(hostSubagentCfg, managedSubagentCfg);
     }
+
+    const hostToolDesc = path.join(sourceAgentDir, "subagent-tool-description.md");
+    fs.writeFileSync(hostToolDesc, "Custom host subagent policy\n");
+
+    runtime();
+    expect(fs.lstatSync(managedSubagentCfg).isSymbolicLink()).toBe(false);
+    expect(fs.lstatSync(managedSubagentCfg).isFile()).toBe(true);
+    expect(JSON.parse(fs.readFileSync(managedSubagentCfg, "utf8"))).toEqual({
+      ...DEFAULT_PI_SUBAGENTS_CONFIG,
+      asyncByDefault: false,
+      waitTool: true,
+    });
+    expect(fs.readFileSync(hostSubagentCfg, "utf8")).toBe(hostConfigText);
+
+    if (process.platform !== "win32") {
+      expect(fs.lstatSync(managedToolDesc).isSymbolicLink()).toBe(true);
+    }
+    expect(fs.readFileSync(managedToolDesc, "utf8")).toBe("Custom host subagent policy\n");
   });
 
-  it("merges valid native tool IDs once, repairs malformed lists, and leaves downgrades alone", () => {
-    const { provider, runtime } = source();
-    const manifest = path.join(provider, "package.json");
+  it("merges valid native tool IDs once, repairs malformed lists, and avoids redundant rewrites", () => {
+    const { runtime } = source();
     const { piAgentDir } = runtime();
     const file = path.join(piAgentDir, acpProfile);
     const profile = (disabledTools: unknown) => ({
@@ -643,11 +678,7 @@ describe("prepareControlledPiAgentHome", () => {
     ] as const) {
       const old = JSON.stringify(profile(before));
       fs.writeFileSync(file, old);
-      fs.writeFileSync(manifest, '{"version":"0.1.23"}');
-      runtime();
-      expect(fs.readFileSync(file, "utf8")).toBe(old);
-      fs.writeFileSync(manifest, '{"version":"0.1.25"}');
-      expect(inspectPiAcpProfile(piAgentDir, undefined, true).status).toBe("valid");
+      expect(inspectPiAcpProfile(piAgentDir).status).toBe("valid");
       expect(fs.readFileSync(file, "utf8")).toBe(old);
       runtime();
       expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(profile(after));

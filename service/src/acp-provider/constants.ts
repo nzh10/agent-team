@@ -1,0 +1,9 @@
+export const PACKAGE_VERSION = "0.1.26";
+export const ACP_SDK_VERSION = "2.12.1";
+export const ACP_PROTOCOL_VERSION = 1;
+export const MANAGED_AUTH_MARKER = "pi-antigravity-acp:managed-by-antigravity";
+export const PERMISSION_TOOL_NAME = "antigravity_acp_permission";
+export const PERMISSION_RESULT_KIND = "pi-antigravity-acp-permission-v1";
+export const ERROR_DIAGNOSTIC_TYPE = "antigravity-acp:error";
+export const DEFAULT_MAX_BINDINGS = 4;
+export const DEFAULT_BINDING_IDLE_MS = 5 * 60_000;

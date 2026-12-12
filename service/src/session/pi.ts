@@ -26,11 +26,7 @@ import {
 } from "./acp/adapter";
 import { ACP, inspectAcpRuntime } from "./acp/auth";
 import type { AcpProcessTarget } from "./acp/process-exit";
-import {
-  discoverLocalPiPackages,
-  packageSource,
-  prepareControlledPiAgentHome,
-} from "./pi-agent-home";
+import { discoverLocalPiPackages, prepareControlledPiAgentHome } from "./pi-agent-home";
 import { PiExtensionUi } from "./pi-extension-ui";
 import { PiRpcClient, PiRpcResponseError, type PiRpcSpawnOptions, type Command } from "./pi-rpc";
 import { encodePrompt } from "./pi-recovery";
@@ -511,12 +507,13 @@ export class PiSession extends HostSessionBase {
       env.PI_ANTIGRAVITY_BINDING_IDLE_MS ??= "600000";
       this.acpQuestionCapMs = acpQuestionTimeoutCapMs(env);
       const extraArgs = options.piArgs ?? c.piArgs ?? [];
-      const providerEntry = c.piAntigravityEntryPath ?? packages.piAntigravityEntryPath;
-      const acpBoundarySteer =
-        !!providerEntry &&
-        providerEntry === packages.piAntigravityEntryPath &&
-        packages.acpProfile?.supportsPiToolBoundaries === true &&
-        !extraArgs.some((arg) => arg === "--no-extensions" || arg === "-ne");
+      const extensionsDisabled = extraArgs.some(
+        (arg) => arg === "--no-extensions" || arg === "-ne",
+      );
+      const providerEntry = extensionsDisabled
+        ? undefined
+        : (c.piAntigravityEntryPath ?? packages.piAntigravityEntryPath);
+      const acpBoundarySteer = !!providerEntry;
       env.YAAT_PI_ACP_BOUNDARY_STEER = acpBoundarySteer ? "1" : undefined;
       this.provider.bind(
         env,
@@ -540,8 +537,8 @@ export class PiSession extends HostSessionBase {
       if (!extension) throw new Error("Standalone Pi extension not found");
 
       const acpProviderDir =
-        providerEntry === packages.piAntigravityEntryPath && packages.acpProfile
-          ? packageSource(packages.acpProfile.entry)
+        providerEntry === packages.piAntigravityEntryPath
+          ? providerEntry && path.dirname(providerEntry)
           : providerEntry
             ? resolvePackageRoot(providerEntry)
             : undefined;
@@ -570,7 +567,9 @@ export class PiSession extends HostSessionBase {
       } else {
         effectiveExtraArgs.push(...extraArgs);
       }
-      args.push("-e", extension, ...effectiveExtraArgs);
+      args.push("-e", extension);
+      if (providerEntry) args.push("-e", providerEntry);
+      args.push(...effectiveExtraArgs);
       if (this.routed && c.model) {
         args.push("--model", c.model);
         if (c.effort) args.push("--thinking", c.effort);

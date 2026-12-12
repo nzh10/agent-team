@@ -100,7 +100,7 @@ type = "local"
 # Omit `packages` (or leave empty) to auto-discover YAAT-managed allowlisted packages
 # from `~/.pi/agent/settings.json`. Setting explicit `packages` overrides auto-discovery
 # and cannot be combined with `exclude_packages`.
-# packages = ["npm:pi-subagents", "npm:pi-antigravity-acp-provider"]
+# packages = ["npm:pi-subagents"]
 # Package names or paths to exclude from auto-discovery (e.g. interactive-only plugins).
 # exclude_packages = []
 # Gemini pool priority: list both provider IDs once; the first is preferred.

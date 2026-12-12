@@ -6,8 +6,8 @@ lead starts **workers** in the repository or a git worktree, and every one of
 them is a conversation you can open and join — from a browser, or from a phone
 where the panel installs as a home-screen app.
 
-The panel runs Pi (including optional Antigravity ACP through
-`pi-antigravity-acp-provider`) and Codex (through `codex app-server`). The panel
+The panel runs Pi (including optional Antigravity ACP through YAAT's bundled
+ACP provider extension) and Codex (through `codex app-server`). The panel
 provides the orchestration and UI, not a model of its own.
 
 ## Quick Deploy & Quick Update
@@ -133,9 +133,9 @@ Switching sessions keeps the reader at the same message, or follows the latest r
 
 ### Account quota
 
-The sidebar keeps the last-observed account limits visible in a compact summary. Open a quota row to see observation time and the manual Refresh button. CPU and memory are under Debug tools. Refresh reads native Codex limits and asks one connected Pi session for its registered providers. Antigravity ACP uses the provider’s `/usage` event; Pi OAuth logins for `openai-codex` and `kimi-coding` use their respective read-only account usage endpoints. None starts a model turn. An unconfigured backend is neutral, not a quota failure. While Pi or ACP is getting ready, the sidebar shows what it is waiting for. Installing the ACP runtime triggers a new read from a connected Pi session. A transient read failure retries that provider at most twice; last-known values retain their original observation time. Pi providers without a verified quota reader report unsupported.
+The sidebar keeps the last-observed account limits visible in a compact summary. Open a quota row to see observation time and the manual Refresh button. CPU and memory are under Debug tools. Refresh reads native Codex limits, queries Antigravity ACP usage directly via `agy usage --json`, and asks one connected Pi session for its registered OAuth providers. Pi OAuth logins for `openai-codex` and `kimi-coding` use their respective read-only account usage endpoints. None starts a model turn. An unconfigured backend is neutral, not a quota failure. While Pi or ACP is getting ready, the sidebar shows what it is waiting for. A transient read failure retries that provider at most twice; last-known values retain their original observation time. Pi providers without a verified quota reader report unsupported.
 
-Pi sessions load `/quota` automatically. To use the same command in standalone Pi, run `pi -e /path/to/release/pi-extension.mjs` from an installed checkout. `/quota` checks all registered providers regardless of the current model. Enable `pi-antigravity-acp-provider` for ACP readings. OAuth quota comes from Pi’s credential resolver, not from the native Codex login. No account pooling or credential switching is performed.
+Pi sessions load `/quota` automatically. To use the same command in standalone Pi, run `pi -e /path/to/release/pi-extension.mjs` from an installed checkout. `/quota` checks registered Pi OAuth providers regardless of the current model. OAuth quota comes from Pi’s credential resolver, not from the native Codex login. No account pooling or credential switching is performed.
 
 ## Requirements
 

@@ -251,8 +251,7 @@ unixSuite("deployment scripts", shellTest, () => {
     expect(run("setup-prereqs", ["--check", "--strict"]).status).toBe(1);
     const agent = join(home, ".pi/agent");
     const auth = seedFile(join(agent, "auth.json"), '{"test":{"token":"dummy-auth-token"}}');
-    for (const extension of ["pi-subagents", "pi-antigravity-acp-provider"])
-      seedFile(join(agent, "npm/node_modules", extension, "package.json"), "{}");
+    seedFile(join(agent, "npm/node_modules/pi-subagents/package.json"), "{}");
     expect(ok("setup-prereqs", ["--check", "--strict"])).not.toContain("dummy-auth-token");
     expect(read(auth)).toContain("dummy-auth-token");
 
@@ -537,7 +536,7 @@ printf '%s/%s\\n' ${shellQuote(target)} "$2"`,
       `echo "$*" >> "$TRACE"
 echo "noisy npm build stdout"
 if [[ \${2:-} == build ]]; then
-  cd "$YAAT_BUILD_OUT_DIR"; mkdir -p webview; touch instance-layout-v1 server.js history-worker.js webview/index.html
+  cd "$YAAT_BUILD_OUT_DIR"; mkdir -p webview; touch instance-layout-v1 server.js history-worker.js pi-extension.mjs pi-antigravity-acp.mjs agy-acp-supervisor.mjs webview/index.html
   printf '{"v":"new"}' > webview/manifest.webmanifest
 fi`,
     );

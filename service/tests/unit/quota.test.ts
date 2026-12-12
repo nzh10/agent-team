@@ -2,7 +2,13 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { expect, it, vi, afterEach } from "vitest";
 import { ACP } from "../../src/session/acp/auth";
-import { antigravityAdapter } from "../../src/session/acp/adapter";
+import {
+  AcpQuotaSource,
+  AgyUnauthenticatedError,
+  parseAgyUsageQuota,
+  readAgyUsage,
+  resolveAgyCliBinary,
+} from "../../src/server/acp-quota-source";
 
 import {
   NATIVE_CODEX,
@@ -36,10 +42,72 @@ function monitor() {
   );
 }
 
-type AcpQuotaRequest = { reply: (raw: unknown) => void };
-function acpReply(displayName = "A", remainingFraction = 0.2) {
-  const buckets = [{ window: "5h", remainingFraction }];
-  return { ok: true, quota: { at: Date.now(), groups: [{ displayName, buckets }] } };
+// Recorded real `agy usage --json` output shape from agy 1.5.29 (`>= 1.5.28`).
+function recordedAgyUsageJson(
+  groups: Array<{
+    name: string;
+    buckets: Array<{
+      id?: string;
+      name?: string;
+      window: string;
+      remaining_fraction: number;
+      reset_time?: string;
+    }>;
+  }> = [
+    {
+      name: "Gemini Models",
+      buckets: [
+        {
+          id: "gemini-weekly",
+          name: "Weekly Limit Remaining",
+          window: "weekly",
+          remaining_fraction: 0.053215865045785904,
+          reset_time: "2026-12-13T00:32:57Z",
+        },
+        {
+          id: "gemini-5h",
+          name: "Five Hour Limit Remaining",
+          window: "5h",
+          remaining_fraction: 0.8877576589584351,
+          reset_time: "2026-12-12T06:54:52Z",
+        },
+      ],
+    },
+    {
+      name: "Claude and GPT models",
+      buckets: [
+        {
+          id: "3p-weekly",
+          name: "Weekly Limit Remaining",
+          window: "weekly",
+          remaining_fraction: 0.28585776686668396,
+          reset_time: "2026-12-15T05:21:47Z",
+        },
+        {
+          id: "3p-5h",
+          name: "Five Hour Limit Remaining",
+          window: "5h",
+          remaining_fraction: 1,
+        },
+      ],
+    },
+  ],
+) {
+  return {
+    conversation_id: "00000000-0000-0000-0000-000000000000",
+    status: "SUCCESS" as const,
+    response: "",
+    duration_seconds: 0.41,
+    num_turns: 0,
+    usage: {},
+    command: {
+      name: "usage" as const,
+      data: {
+        description: "Account usage summary",
+        groups,
+      },
+    },
+  };
 }
 
 const writeAcpStub = (file: string) => fs.writeFileSync(file, "not run", { mode: 0o700 });
@@ -50,57 +118,149 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it("reads structured ACP quota through the shared registry, deduplicates pending reads and retries after setup", async () => {
-  const registry = new QuotaAdapterRegistry([antigravityAdapter], 250);
-  const raw = deferred<unknown>();
-  const emit = vi.fn((_event: string, req: AcpQuotaRequest): void => {
-    void raw.promise.then(req.reply);
-  });
-  const ctx = {
-    events: { emit },
-    modelRegistry: { getProvider: () => true },
-  } as unknown as Parameters<typeof antigravityAdapter.fetchQuota>[0];
-  const runtime = path.join(testDirectory("quota-runtime-"), "later");
+it("reads direct agy usage --json quota through AcpQuotaSource, deduplicates pending reads and handles unconfigured/unauthenticated states", async () => {
+  let hasAcpModels = false;
+  const runtimeDir = testDirectory("quota-runtime-");
+  const runtime = path.join(runtimeDir, "later");
+  const agyCli = path.join(runtimeDir, "agy");
   vi.stubEnv("AGY_ACP_BIN", runtime);
-  expect((await registry.read(ACP, ctx)).availability).toBe("unavailable");
-  expect(emit).not.toHaveBeenCalled();
+  vi.stubEnv("YAAT_AGY_BIN", agyCli);
+  expect(resolveAgyCliBinary()).toBeUndefined();
+
+  const source = new AcpQuotaSource(() => hasAcpModels);
+  const registry = new QuotaAdapterRegistry([source], 250);
+  const raw = deferred<unknown>();
+  const readSpy = vi
+    .spyOn(AcpQuotaSource.prototype, "readUsage")
+    .mockImplementation(() => raw.promise);
+
+  // When no ACP models are configured, reason is "not configured" and agy is never spawned.
+  expect(await registry.read(ACP, undefined)).toMatchObject({
+    availability: "unavailable",
+    reason: "not configured",
+  });
+  expect(readSpy).not.toHaveBeenCalled();
+
+  // When ACP models are configured but runtime / agy CLI is missing, reason is "waiting for ACP setup".
+  hasAcpModels = true;
+  expect(await registry.read(ACP, undefined)).toMatchObject({
+    availability: "unavailable",
+    reason: "waiting for ACP setup",
+  });
+  expect(readSpy).not.toHaveBeenCalled();
+
+  // Once both runtime and agy CLI exist, concurrent reads coalesce and normalize real agy usage --json groups.
   writeAcpStub(runtime);
-  const both = Promise.all([registry.read(ACP, ctx), registry.read(ACP, ctx)]);
-  raw.resolve(acpReply());
+  writeAcpStub(agyCli);
+  expect(resolveAgyCliBinary()).toBe(agyCli);
+  const both = Promise.all([registry.read(ACP, undefined), registry.read(ACP, undefined)]);
+  raw.resolve(recordedAgyUsageJson());
   const [a, b] = await both;
   expect(a).toEqual(b);
-  expect(emit).toHaveBeenCalledOnce();
-  expect(a.groups).toEqual([{ name: "A", windows: [{ label: "5h", usedPct: 80 }] }]);
-  const acpGroups = (...names: string[]) => ({
-    ok: true,
-    quota: {
-      at: Date.now(),
-      groups: names.map((displayName) => ({
-        displayName,
-        buckets: [{ window: "5h", remainingFraction: 0.6 }],
-      })),
+  expect(readSpy).toHaveBeenCalledOnce();
+  expect(a.groups).toEqual([
+    {
+      name: "Gemini Models",
+      windows: [
+        { label: "weekly", usedPct: 95, resetsAt: Date.parse("2026-12-13T00:32:57Z") },
+        { label: "5h", usedPct: 11, resetsAt: Date.parse("2026-12-12T06:54:52Z") },
+      ],
     },
-  });
-  emit.mockImplementation((_event, req) => req.reply(acpGroups("Claude and GPT models", "Gemini")));
+    {
+      name: "Claude",
+      windows: [
+        { label: "weekly", usedPct: 71, resetsAt: Date.parse("2026-12-15T05:21:47Z") },
+        { label: "5h", usedPct: 0 },
+      ],
+    },
+  ]);
+
+  // Preserves distinct colliding "Claude" group names without merging them.
+  readSpy.mockResolvedValueOnce(
+    recordedAgyUsageJson([
+      { name: "Claude and GPT models", buckets: [{ window: "5h", remaining_fraction: 0.6 }] },
+      { name: "Claude", buckets: [{ window: "5h", remaining_fraction: 0.4 }] },
+    ]),
+  );
   expect(
-    (await registry.read(ACP, ctx, undefined, { force: true })).groups.map((g) => g.name),
-  ).toEqual(["Claude", "Gemini"]);
-  emit.mockImplementation((_event, req) => req.reply(acpGroups("Claude and GPT models", "Claude")));
-  expect(
-    (await registry.read(ACP, ctx, undefined, { force: true })).groups.map((g) => g.name),
+    (await registry.read(ACP, undefined, undefined, { force: true })).groups.map((g) => g.name),
   ).toEqual(["Claude and GPT models", "Claude"]);
-  for (const [remaining, usedPct] of [
+
+  // Rounding keeps non-zero remainder below 100%.
+  for (const [remaining_fraction, usedPct] of [
     [0.004, 99],
     [0, 100],
   ] as const) {
-    emit.mockImplementation((_event, req) => req.reply(acpReply("A", remaining)));
-    expect((await registry.read(ACP, ctx)).groups[0].windows[0].usedPct).toBe(usedPct);
+    expect(
+      parseAgyUsageQuota(
+        recordedAgyUsageJson([{ name: "A", buckets: [{ window: "5h", remaining_fraction }] }]),
+      ).groups[0].windows[0].usedPct,
+    ).toBe(usedPct);
   }
-  emit.mockImplementation((_event, req) => req.reply(acpReply("private", -1)));
-  expect(await registry.read(ACP, ctx)).toMatchObject({ availability: "unavailable", groups: [] });
-  emit.mockImplementation(() => {});
-  expect((await registry.read(ACP, ctx)).availability).toBe("unavailable");
-  expect((await registry.read("other", ctx)).availability).toBe("unsupported");
+
+  // Out-of-range payload fails closed; unauthenticated agy stderr downgrades to "not configured".
+  expect(
+    parseAgyUsageQuota(
+      recordedAgyUsageJson([{ name: "bad", buckets: [{ window: "5h", remaining_fraction: -1 }] }]),
+    ),
+  ).toMatchObject({ availability: "unavailable", groups: [] });
+  readSpy.mockRejectedValueOnce(
+    new AgyUnauthenticatedError("Please sign in to view account usage."),
+  );
+  expect(await registry.read(ACP, undefined, undefined, { force: true })).toMatchObject({
+    availability: "unavailable",
+    reason: "not configured",
+  });
+  await expect(readAgyUsage(process.env, AbortSignal.abort())).resolves.toBeNull();
+  expect((await registry.read("other", undefined)).availability).toBe("unsupported");
+});
+
+it("spawns agy usage --json from a path with spaces while clearing GEMINI_HOME unless opted in", async () => {
+  const spacedDir = testDirectory("agy quota space ");
+  const isWin = process.platform === "win32";
+  const scriptJs = path.join(spacedDir, "probe.js");
+  fs.writeFileSync(
+    scriptJs,
+    `process.stdout.write(JSON.stringify({ args: process.argv.slice(2), geminiHome: process.env.GEMINI_HOME ?? null }));\n`,
+  );
+  const cli = path.join(spacedDir, isWin ? "agy.cmd" : "agy");
+  if (isWin) {
+    fs.writeFileSync(cli, `@echo off\r\n"${process.execPath}" "${scriptJs}" %*\r\n`);
+  } else {
+    fs.writeFileSync(cli, `#!${process.execPath}\nrequire(${JSON.stringify(scriptJs)});\n`, {
+      mode: 0o755,
+    });
+  }
+
+  expect(
+    await readAgyUsage({
+      ...process.env,
+      YAAT_AGY_BIN: cli,
+      GEMINI_HOME: "/tmp/isolated-acp-store",
+      YAAT_AGY_USAGE_KEEP_GEMINI_HOME: undefined,
+    }),
+  ).toEqual({ args: ["usage", "--json"], geminiHome: null });
+
+  expect(
+    await readAgyUsage({
+      ...process.env,
+      YAAT_AGY_BIN: cli,
+      GEMINI_HOME: "/tmp/isolated-acp-store",
+      YAAT_AGY_USAGE_KEEP_GEMINI_HOME: "1",
+    }),
+  ).toEqual({ args: ["usage", "--json"], geminiHome: "/tmp/isolated-acp-store" });
+
+  // Epoch-zero reset_time is omitted rather than surfaced as 1970.
+  expect(
+    parseAgyUsageQuota(
+      recordedAgyUsageJson([
+        {
+          name: "Gemini Models",
+          buckets: [{ window: "5h", remaining_fraction: 0.5, reset_time: "1970-01-01T00:00:00Z" }],
+        },
+      ]),
+    ).groups[0].windows[0],
+  ).toEqual({ label: "5h", usedPct: 50 });
 });
 
 function codexLimits(usedPercent: number, resetsAt: number | null = null, limitId = "codex") {

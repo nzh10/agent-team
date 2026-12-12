@@ -1,10 +1,7 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { bypassLoopbackProxy } from "../../config/runtime";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
-import { z } from "zod";
-import { label, observedAt, roundedUsedPct, type QuotaSnapshot } from "../../quota/schema";
 import { ACP, ACP_PREPARE_STEP, inspectAcpRuntime, login } from "./auth";
 import type { CcpaObservation, CcpaOperation, ProxyFailure } from "../../acp-proxy/limit-evidence";
 import type { CcpaProxy } from "../../acp-proxy/proxy";
@@ -328,17 +325,6 @@ export class PiProviderAdapter {
   }
 }
 
-const bucket = z.object({
-  window: label,
-  remainingFraction: z.number().min(0).max(1),
-  resetTime: z.string().max(48).optional(),
-});
-const group = z.object({ displayName: label, buckets: z.array(bucket).max(16) });
-const reply = z.object({
-  ok: z.literal(true),
-  quota: z.object({ at: observedAt, groups: z.array(group).min(1).max(32) }),
-});
-
 const CLAUDE_AND_GPT_MODELS = /^claude\s+and\s+gpt(?:\s+models)?$/i;
 
 export const normalizeAcpGroupName = (name: string): string =>
@@ -353,30 +339,3 @@ export function normalizeAcpNamedItems<T extends { name: string }>(items: readon
     return { ...item, name };
   });
 }
-
-type AcpQuotaContext = Pick<ExtensionContext, "modelRegistry"> & Pick<ExtensionAPI, "events">;
-
-export const antigravityAdapter = {
-  id: ACP,
-  isConfigured: (ctx: AcpQuotaContext) => Boolean(ctx.modelRegistry.getProvider(ACP)),
-  async fetchQuota(ctx: AcpQuotaContext): Promise<QuotaSnapshot> {
-    if (!inspectAcpRuntime().ready) throw new Error(ACP_PREPARE_STEP);
-    const raw = await new Promise<unknown>((resolve) =>
-      ctx.events.emit(`${ACP}:quota:request`, { reply: resolve }),
-    );
-    const { at, groups } = reply.parse(raw).quota;
-    const samples = normalizeAcpNamedItems(
-      groups
-        .filter((g) => g.buckets.length)
-        .map(({ displayName: name, buckets }) => ({
-          name,
-          windows: buckets.map(({ window: label, remainingFraction, resetTime }) => ({
-            label,
-            usedPct: roundedUsedPct(1 - remainingFraction, remainingFraction <= 0),
-            ...(resetTime && { resetsAt: Date.parse(resetTime) }),
-          })),
-        })),
-    );
-    return { provider: ACP, observedAt: at, availability: "available", groups: samples };
-  },
-};

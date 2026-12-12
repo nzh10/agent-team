@@ -219,7 +219,8 @@ function hardenTree(file: string, skip?: (file: string) => boolean): void {
 
 export function restrictPiHome(dir: string): void {
   for (const [parent, names] of [
-    [dir, ["auth.json", "settings.json", "models-store.json"]],
+    [dir, ["auth.json", "settings.json", "models-store.json", "subagent-tool-description.md"]],
+    [path.join(dir, "extensions", "subagent"), ["config.json"]],
     [acpProfileDir(dir), ["config.json", "sessions.json"]],
   ] as const) {
     if (!statOf(dir)?.isDirectory() || !statOf(parent)?.isDirectory()) continue;

@@ -18,6 +18,12 @@ const ARTIFACTS =
   "instance-layout-v1 server.js history-worker.js webview/index.html webview/manifest.webmanifest".split(
     " ",
   );
+const RELEASE_ARTIFACTS = [
+  ...ARTIFACTS,
+  "pi-extension.mjs",
+  "pi-antigravity-acp.mjs",
+  "agy-acp-supervisor.mjs",
+];
 
 export type DeployPhase =
   | "queued"
@@ -162,7 +168,8 @@ function checkInterrupted(
 }
 
 function assertArtifacts(dir: string, label: string): void {
-  const missing = ARTIFACTS.find((file) => !fs.existsSync(path.join(dir, file)));
+  const required = label === "release" ? RELEASE_ARTIFACTS : ARTIFACTS;
+  const missing = required.find((file) => !fs.existsSync(path.join(dir, file)));
   if (missing) throw new Error(`Missing ${label} artifact: ${missing}`);
 }
 

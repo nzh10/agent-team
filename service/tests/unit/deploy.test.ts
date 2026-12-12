@@ -26,7 +26,15 @@ const enoent = () => Promise.reject(Object.assign(new Error("ENOENT"), { code: "
 const noProcs = () => Promise.resolve("");
 
 function seedRelease(targetDir: string) {
-  for (const file of ["instance-layout-v1", "server.js", "history-worker.js", "webview/index.html"])
+  for (const file of [
+    "instance-layout-v1",
+    "server.js",
+    "history-worker.js",
+    "pi-extension.mjs",
+    "pi-antigravity-acp.mjs",
+    "agy-acp-supervisor.mjs",
+    "webview/index.html",
+  ])
     write(path.join(targetDir, file), "new");
   write(path.join(targetDir, "webview/manifest.webmanifest"), '{"v":"new"}');
   return Promise.resolve();

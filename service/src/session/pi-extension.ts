@@ -32,8 +32,7 @@ import { futureReset, headerReset, notRecoverable } from "../quota/reset";
 import * as recovery from "./pi-recovery";
 import { GOOGLE_AI_ULTRA, piUltraLimit } from "./pi-ultra-limit";
 
-type QuotaContext = OAuthQuotaContext &
-  Parameters<typeof provider.antigravityAdapter.isConfigured>[0];
+type QuotaContext = OAuthQuotaContext;
 type Tool = Parameters<ExtensionAPI["registerTool"]>[0];
 const bus = "subagents:rpc:v1";
 const resetLabel = ({ resetsAt }: QuotaWindow) =>
@@ -90,13 +89,8 @@ async function registerChildExtensions(root: string, sessionId: string, acpEntry
 export default function piExtension(pi: ExtensionAPI) {
   piBashTimeout(pi);
   piTransientRetry(pi);
-  const registry = new QuotaAdapterRegistry<QuotaContext>([
-    provider.antigravityAdapter,
-    ...oauthAdapters(),
-  ]);
+  const registry = new QuotaAdapterRegistry<QuotaContext>(oauthAdapters());
   const quota = ({ modelRegistry }: ExtensionContext): QuotaContext => ({
-    modelRegistry,
-    events: pi.events,
     hasOAuth: (id) =>
       modelRegistry.getProviderAuthStatus(id).source === "stored" &&
       modelRegistry.getAll().some((m) => m.provider === id && modelRegistry.isUsingOAuth(m)),

@@ -50,7 +50,7 @@ setup_os=${YAAT_SETUP_OS:-$(uname -s)}
 setup_arch=${YAAT_SETUP_ARCH:-$(uname -m)}
 pi_agent_dir=${YAAT_PI_AGENT_DIR:-"$HOME/.pi/agent"}
 pi_cli_package=@earendil-works/pi-coding-agent
-pi_extensions=(pi-subagents pi-antigravity-acp-provider)
+pi_extensions=(pi-subagents)
 case "$setup_os" in
   Darwin|Linux) ;;
   *) printf '[action] Unsupported platform: %s/%s (expected macOS or Linux).\n' "$setup_os" "$setup_arch" >&2; exit 1 ;;

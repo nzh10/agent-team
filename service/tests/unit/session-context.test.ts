@@ -1532,7 +1532,7 @@ describe("Security boundaries, ByteBudget, read-only SQLite & worker isolation",
       const mBase = testDirectory("ctx-managed-");
       const mLayout = yaatLayout(mBase);
       mkdirSync(mLayout.piHomeDir, { recursive: true });
-      inspectPiAcpProfile(mLayout.piHomeDir, undefined, false, hostPaths().piAgent);
+      inspectPiAcpProfile(mLayout.piHomeDir, undefined, hostPaths().piAgent);
       writeFileSync(
         mLayout.acpSessionRegistry,
         J([{ piSessionId: PI_SID, acpSessionId: ACP_SID }]),

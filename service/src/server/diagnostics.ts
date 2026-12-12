@@ -122,11 +122,7 @@ export function serviceReport(
       nextStep: "Check host Pi settings and the package paths in config.toml.",
     });
   }
-  const profile = inspectPiAcpProfile(
-    managedHome,
-    settings,
-    packages?.acpProfile?.supportsPiToolBoundaries,
-  );
+  const profile = inspectPiAcpProfile(managedHome, settings);
   report.facts.acpProfile = { value: profile.status, source: profile.path };
   if (profile.status === "invalid" && !acpExcluded) {
     report.issues.push({
@@ -139,7 +135,7 @@ export function serviceReport(
     });
   }
 
-  const acpEnabled = !!packages?.piAntigravityEntryPath;
+  const acpEnabled = !acpExcluded && !!packages?.piAntigravityEntryPath;
   if (acpEnabled) {
     const auth = inspectPiAcpLocalAuth(hostHome, managedHome, env);
     report.facts.acpLocalAuth = {
@@ -155,16 +151,6 @@ export function serviceReport(
         impact: "ACP may not be usable. Other configured providers are not blocked.",
         nextStep: auth.nextStep,
       });
-  } else if (settings && !acpExcluded) {
-    report.issues.push({
-      stage: "acp-local-auth",
-      code: "acp_provider_unavailable",
-      value: "no enabled local ACP provider extension found",
-      source: hostHome,
-      impact: "ACP cannot use the configured profile without the provider extension.",
-      nextStep:
-        "Check that the service user's Pi has pi-antigravity-acp-provider installed and enabled.",
-    });
   }
 
   for (const [key, value] of Object.entries(config.server.proxy ?? {}))

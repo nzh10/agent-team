@@ -101,6 +101,7 @@ it("keeps a configured project default and named worker preset valid when only t
 it("publishes the same Ultra availability, reset and active pool to a live sidebar and reconnecting client", async () => {
   const base = testDirectory("gemini-quota-");
   fs.writeFileSync(path.join(base, "config.toml"), "[pi]\n[pi.acp.proxy]\nenabled = false\n");
+  vi.stubEnv("YAAT_AGY_BIN", "");
   vi.spyOn(LocalHost.prototype, "discoverPiModels").mockResolvedValue(models);
   vi.spyOn(codex, "probeCodexAuth").mockResolvedValue({
     cliAvailable: false,

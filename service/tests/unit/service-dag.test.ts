@@ -11,7 +11,7 @@ it("keeps service files acyclic and imports strictly below their subsystem", () 
   const root = resolve(__dirname, "../../src");
   const layers = [
     ["quota", "storage"],
-    ["repo", "config", "acp-proxy"],
+    ["repo", "config", "acp-proxy", "acp-provider"],
     ["session"],
     ["workspace"],
     ["project", "usage", "push"],

@@ -27,7 +27,7 @@ const WINDOWS_SNAPSHOT_COMMAND =
   "ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CommandLine)";
 
 const PROVIDER_SUPERVISOR_FALLBACK = new RegExp(
-  `(?:^|[/\\\\])${PI_ACP_PACKAGE}[/\\\\](?:.+[/\\\\])?supervisor\\.mjs$`,
+  `(?:^|[/\\\\])(?:agy-acp-supervisor\\.mjs|${PI_ACP_PACKAGE}[/\\\\](?:.+[/\\\\])?supervisor\\.mjs)$`,
   "i",
 );
 const MAX_UNQUOTED_PATH_SPACES = 16;

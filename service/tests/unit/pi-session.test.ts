@@ -385,30 +385,25 @@ describe("Pi boundary steering", { tags: ["fast"] }, () => {
   );
 
   it.each([
-    ["0.1.25", true],
-    ["0.1.26", true],
-    ["0.2.0", true],
-    ["0.1.24", false],
-    ["0.1.25-alpha.1", false],
-    ["invalid", false],
-    ["unreadable", false],
-    [undefined, false],
-    ["0.1.25", false, "--no-extensions"],
-    ["0.1.25", false, "-ne"],
+    ["bundled-default", true, false, undefined],
+    ["excluded-package", false, true, undefined],
+    ["no-extensions-long", false, false, "--no-extensions"],
+    ["no-extensions-short", false, false, "-ne"],
   ] as const)(
-    "gates ACP boundary steering with installed manifest %s (enabled=%s, flag=%s)",
-    async (version, enabled, flag?: "--no-extensions" | "-ne") => {
-      const root = path.join(temp(), "pi-antigravity-acp-provider");
-      fs.mkdirSync(path.join(root, "extensions"), { recursive: true });
-      fs.writeFileSync(path.join(root, "extensions/index.ts"), "");
-      if (version !== undefined)
-        fs.writeFileSync(
-          path.join(root, "package.json"),
-          version === "unreadable" ? "{" : JSON.stringify({ name: path.basename(root), version }),
-        );
+    "enables ACP boundary steering with the bundled provider unless excluded or disabled (%s)",
+    async (_case, enabled, excluded, flag?: "--no-extensions" | "-ne") => {
+      const staleHostProvider = path.join(temp(), "pi-antigravity-acp-provider");
+      fs.mkdirSync(path.join(staleHostProvider, "extensions"), { recursive: true });
+      fs.writeFileSync(path.join(staleHostProvider, "extensions/index.ts"), "");
+      fs.writeFileSync(path.join(staleHostProvider, "package.json"), "{");
       const model = { provider: "antigravity-acp", id: "test" };
       const h = await setup({
-        config: { piAgentDir: undefined, dataDir: temp(), piPackages: [root] },
+        config: {
+          piAgentDir: undefined,
+          dataDir: temp(),
+          piPackages: [staleHostProvider],
+          piExcludePackages: excluded ? ["pi-antigravity-acp-provider"] : undefined,
+        },
         startupModel: model,
         models: [model],
         options: {

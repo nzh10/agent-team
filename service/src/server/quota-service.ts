@@ -23,16 +23,17 @@ import {
 import { normalizeAcpGroupName, normalizeAcpNamedItems } from "../session/acp/adapter";
 import { ACP, ACP_PREPARE_STEP, inspectAcpRuntime } from "../session/acp/auth";
 import type { HostRegistry, LocalHost } from "../session/host";
+import { AcpQuotaSource } from "./acp-quota-source";
 import { CodexQuotaSource } from "./native-codex-quota";
 
 export interface QuotaReadContext {
   reader: QuotaReader | undefined;
-  acpReady: boolean;
 }
 
 export interface ServerQuotaServiceDeps {
   geminiPriority: () => readonly GeminiPool[] | undefined;
   hasCodexQuota: () => boolean;
+  hasAcpQuota?: () => boolean;
   dispatchAllowed: () => boolean;
   isClosing: () => boolean;
   hasClients: () => boolean;
@@ -40,10 +41,13 @@ export interface ServerQuotaServiceDeps {
   broadcastQuota: (quota: ReturnType<ServerQuotaService["state"]>) => void;
 }
 
+const hasAcpModel = (models: readonly { id: string }[]) =>
+  models.some((m) => m.id.startsWith(`${ACP}/`));
+
 export class ServerQuotaService {
   private readonly codexQuota: CodexQuotaSource;
+  private readonly acpQuota: AcpQuotaSource;
   readonly monitor: QuotaMonitor<QuotaReadContext>;
-  private acpQuotaReady?: boolean;
   readonly geminiPools: GeminiPoolRouter;
 
   constructor(private readonly deps: ServerQuotaServiceDeps) {
@@ -54,29 +58,23 @@ export class ServerQuotaService {
       changed: () => deps.broadcastQuota(this.state()),
     });
     this.codexQuota = new CodexQuotaSource(deps.hasCodexQuota);
+    this.acpQuota = new AcpQuotaSource(deps.hasAcpQuota ?? (() => false));
     this.monitor = new QuotaMonitor(
       (quota) => deps.broadcastQuota(this.state(quota)),
       new QuotaAdapterRegistry<QuotaReadContext>(
         [
           this.codexQuota,
-          ...[ACP, ...oauthAdapters().map((a) => a.id)].map((id) => ({
-            id,
-            isConfigured: ({ reader, acpReady }: QuotaReadContext) =>
-              (id !== ACP || acpReady) && !!reader?.configured.includes(id),
-            unconfiguredReason: ({ reader, acpReady }: QuotaReadContext) =>
-              id === ACP && !acpReady && reader?.configured.includes(ACP)
-                ? ("waiting for ACP setup" as const)
-                : reader
-                  ? ("not configured" as const)
-                  : ("waiting for Pi session" as const),
-            fetchQuota: async (
+          this.acpQuota,
+          ...oauthAdapters().map((a) => ({
+            id: a.id,
+            isConfigured: ({ reader }: QuotaReadContext) => !!reader?.configured.includes(a.id),
+            unconfiguredReason: ({ reader }: QuotaReadContext) =>
+              reader ? ("not configured" as const) : ("waiting for Pi session" as const),
+            fetchQuota: (
               { reader }: QuotaReadContext,
               _signal: AbortSignal,
               options?: QuotaReadOptions,
-            ) =>
-              id === ACP && !inspectAcpRuntime().ready
-                ? { ...unavailable(id), reason: "waiting for ACP setup" as const }
-                : normalizeAcpSnapshot(await reader!.read(id, options)),
+            ) => reader!.read(a.id, options),
           })),
         ],
         55_000,
@@ -124,32 +122,34 @@ export class ServerQuotaService {
       .filter((row) => row.provider !== "google-ai-ultra")
       .map((row) => {
         if (row.provider !== ACP) return row;
-        if ((geminiAgyRow(row) || !row.name) && this.geminiPools.acpActive)
-          return { ...row, active: true };
         const name = normalizeAcpGroupName(row.name);
-        if (name === row.name || seenAcp.has(name)) return row;
-        seenAcp.add(name);
-        return { ...row, name };
+        const normalized =
+          name !== row.name && !seenAcp.has(name) ? (seenAcp.add(name), { ...row, name }) : row;
+        return (geminiAgyRow(normalized) || !normalized.name) && this.geminiPools.acpActive
+          ? { ...normalized, active: true }
+          : normalized;
       });
     rows.push(this.geminiPools.ultraRow());
     return { ...quota, rows, acpPrepareStep: ACP_PREPARE_STEP };
   }
 
-  checkAcpReadiness(): void {
-    if (this.deps.isClosing()) return;
-    this.geminiPools.expire(Date.now());
-    const ready = inspectAcpRuntime().ready;
-    if (ready === this.acpQuotaReady) return;
-    this.acpQuotaReady = ready;
-    this.refresh({ providers: [ACP], newlyReadable: ready ? [ACP] : [] });
+  onModelsChanged(
+    previous: readonly { id: string; backend?: string }[],
+    current: readonly { id: string; backend?: string }[],
+  ): void {
+    this.geminiPools.setModels(current);
+    const wasConfigured = hasAcpModel(previous);
+    const nowConfigured = hasAcpModel(current);
+    if (!nowConfigured && wasConfigured) {
+      this.monitor.accept({ ...unavailable(ACP, Date.now()), reason: "not configured" });
+    } else if (nowConfigured && !wasConfigured && this.deps.hasClients()) {
+      this.refresh({ providers: [ACP], newlyReadable: [ACP] });
+    }
   }
 
   refresh(options?: QuotaRefreshOptions): void {
     if (!this.deps.isClosing())
-      void this.monitor.refresh(
-        () => ({ reader: this.piQuotaReader(), acpReady: inspectAcpRuntime().ready }),
-        options,
-      );
+      void this.monitor.refresh(() => ({ reader: this.piQuotaReader() }), options);
   }
 
   providerForModel(model: string): string | undefined {

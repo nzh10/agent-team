@@ -10,6 +10,7 @@ import {
   watchClient,
 } from "./helpers/seeded-server";
 import * as ccpaProxy from "../../src/acp-proxy/proxy";
+import { AcpQuotaSource } from "../../src/server/acp-quota-source";
 import { DeployControl } from "../../src/server/deploy-control";
 import * as path from "path";
 import WebSocket from "ws";
@@ -1430,22 +1431,41 @@ describe("server quota and retry wiring", () => {
     );
   });
 
-  it("gates live ACP quota, forwards scoped refresh, and refreshes only the settled turn's provider", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
-    const { base, start } = seed();
+  it("gates live ACP quota via AcpQuotaSource, forwards scoped refresh, and refreshes only the settled turn's provider", async () => {
+    const { base, writeConfig, start } = seed();
+    writeConfig("[pi]\n[pi.acp.proxy]\nenabled = false\n");
     const provider = ACP;
     const runtime = path.join(base, "yaat-agy-acp");
+    const agyCli = path.join(base, "agy");
     vi.stubEnv("AGY_ACP_BIN", runtime);
-    const read = vi.fn((provider: string) =>
+    vi.stubEnv("YAAT_AGY_BIN", agyCli);
+    vi.spyOn(LocalHost.prototype, "discoverPiModels").mockResolvedValue([
+      { provider, id: `${provider}/gemini-4-neon`, modelId: "gemini-4-neon" },
+    ]);
+    const agyUsageSpy = vi.spyOn(AcpQuotaSource.prototype, "readUsage").mockResolvedValue({
+      status: "SUCCESS",
+      command: {
+        name: "usage",
+        data: {
+          groups: [
+            {
+              name: "Gemini Models",
+              buckets: [{ window: "weekly", remaining_fraction: 0.58 }],
+            },
+          ],
+        },
+      },
+    });
+    const read = vi.fn((id: string) =>
       Promise.resolve({
-        provider,
+        provider: id,
         observedAt: Date.now(),
         availability: "available" as const,
         groups: [{ name: "Plan", windows: [{ label: "weekly", usedPct: 42 }] }],
       }),
     );
     vi.spyOn(LocalHost.prototype, "quotaReader").mockReturnValue({
-      configured: [provider, "kimi-coding"],
+      configured: ["kimi-coding"],
       read,
     });
     const { server, init, frames, send, prompt } = await start();
@@ -1453,7 +1473,10 @@ describe("server quota and retry wiring", () => {
     const latest = () =>
       (frames.filter(frameOfType("quota_snapshot")).at(-1)?.quota ?? init.quota) as QuotaState;
     expect((init.quota as QuotaState).acpPrepareStep).toBe(ACP_PREPARE_STEP);
-    expect(row(latest())?.reason).toBe("waiting for ACP setup");
+    await until(
+      () => row(latest())?.reason === "waiting for ACP setup",
+      "ACP models discovered before runtime setup",
+    );
     const refresh = vi.spyOn(server["quota"], "refresh");
     send({ type: "refresh_quota", force: true, providers: [provider] });
     await until(
@@ -1464,13 +1487,21 @@ describe("server quota and retry wiring", () => {
       force: true,
       providers: [provider],
     });
+    expect(agyUsageSpy).not.toHaveBeenCalled();
     expect(read.mock.calls.flat()).not.toContain(provider);
+
     fs.writeFileSync(runtime, "", { mode: 0o755 });
-    await vi.advanceTimersByTimeAsync(3000);
+    fs.writeFileSync(agyCli, "", { mode: 0o755 });
+    send({ type: "refresh_quota", force: true, providers: [provider] });
     await until(() => row(latest())?.availability === "available", "installed ACP quota");
-    expect(read.mock.calls.flat().filter((value) => value === provider)).toEqual([provider]);
+    expect(agyUsageSpy).toHaveBeenCalledOnce();
+    expect(row(latest())).toMatchObject({
+      name: "Gemini Models",
+      windows: [{ label: "weekly", usedPct: 42 }],
+    });
+
     fs.unlinkSync(runtime);
-    await vi.advanceTimersByTimeAsync(3000);
+    send({ type: "refresh_quota", force: true, providers: [provider] });
     await until(() => row(latest())?.reason === "waiting for ACP setup", "removed ACP runtime");
 
     refresh.mockClear();

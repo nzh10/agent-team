@@ -145,22 +145,23 @@ it("distinguishes ACP auth states without changing local profiles", () => {
 });
 
 it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-  "checks the selected provider's upgrade on a read-only profile without writing it",
+  "checks a read-only ACP profile for missing run_command disabling without writing it",
   () => {
-    const { dir, pkg } = seedAcpProvider();
+    const { dir } = seedAcpProvider();
     const profile = join(dir, "state/pi-home/antigravity-acp-provider");
-    const old = '{"permissions":"yolo","runtimeUpdates":"manual"}';
-    const file = seedFile(join(profile, "config.json"), old);
+    const incomplete = '{"permissions":"yolo","runtimeUpdates":"manual"}';
+    const complete =
+      '{"permissions":"yolo","runtimeUpdates":"manual","disabledTools":["run_command"]}';
+    const file = seedFile(join(profile, "config.json"), incomplete);
     chmodSync(profile, 0o500);
     try {
-      for (const [version, status] of [
-        ["0.1.24", "valid"],
-        ["0.1.25", "invalid"],
-      ]) {
-        seedFile(join(pkg, "package.json"), JSON.stringify({ version }));
-        expect(doctor(dir).report.facts.acpProfile.value).toBe(status);
-        expect(read(file)).toBe(old);
-      }
+      expect(doctor(dir).report.facts.acpProfile.value).toBe("invalid");
+      expect(read(file)).toBe(incomplete);
+      chmodSync(profile, 0o700);
+      seedFile(file, complete);
+      chmodSync(profile, 0o500);
+      expect(doctor(dir).report.facts.acpProfile.value).toBe("valid");
+      expect(read(file)).toBe(complete);
     } finally {
       chmodSync(profile, 0o700);
     }

@@ -106,19 +106,6 @@ export function inspectPiAcpLocalAuth(host: string, managed: string, env: NodeJS
   }
 }
 
-// 0.1.25 introduced disabledTools and Pi-tool-boundary steering. Build metadata does not affect precedence.
-function supportsPiToolBoundaries(version: unknown): boolean {
-  if (typeof version !== "string") return false;
-  const parts =
-    /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([a-z\d-]+(?:\.[a-z\d-]+)*))?(?:\+[a-z\d-]+(?:\.[a-z\d-]+)*)?$/i.exec(
-      version,
-    );
-  if (!parts) return false;
-  const [, major, minor, patch, pre] = parts;
-  if (pre?.split(".").some((id) => /^0\d+$/.test(id))) return false;
-  return +major > 0 || +minor > 1 || (+minor === 1 && (+patch > 25 || (+patch === 25 && !pre)));
-}
-
 function withRunCommand(tools: unknown): string[] {
   const valid =
     Array.isArray(tools) && tools.every((t): t is string => typeof t === "string" && !!t.trim());
@@ -126,12 +113,7 @@ function withRunCommand(tools: unknown): string[] {
 }
 
 // Omit `source` for read-only doctor checks; passing `source` provisions the junction and config.json.
-export function inspectPiAcpProfile(
-  agentDir: string,
-  config?: Policy,
-  disableRunCommand = false,
-  source?: string,
-) {
+export function inspectPiAcpProfile(agentDir: string, config?: Policy, source?: string) {
   const dir = acpProfileLayout(agentDir).acpProfileDir,
     file = path.join(dir, "config.json");
   try {
@@ -149,11 +131,11 @@ export function inspectPiAcpProfile(
     const permissions = config?.permissions ?? "yolo",
       runtimeUpdates = config?.runtime_updates ?? "manual";
     const tools = old?.disabledTools;
-    const disabledTools = disableRunCommand ? withRunCommand(tools) : undefined;
+    const disabledTools = withRunCommand(tools);
     const changed =
       current?.permissions !== permissions ||
       current?.runtime_updates !== runtimeUpdates ||
-      (disabledTools !== undefined && !isDeepStrictEqual(tools, disabledTools));
+      !isDeepStrictEqual(tools, disabledTools);
     if (source !== undefined) {
       ensurePrivateDir(dir, agentDir);
       mapping(source, agentDir, true);
@@ -162,7 +144,7 @@ export function inspectPiAcpProfile(
           ...old,
           permissions,
           runtimeUpdates,
-          ...(disabledTools && { disabledTools }),
+          disabledTools,
         });
     } else if (changed && fs.existsSync(dir)) fs.accessSync(dir, fs.constants.W_OK);
     return { path: file, status: old ? "valid" : "missing" };
@@ -174,6 +156,5 @@ export function inspectPiAcpProfile(
 
 export const providerProfile = {
   name: PI_ACP_PACKAGE,
-  supportsPiToolBoundaries,
   prepare: inspectPiAcpProfile,
 };
