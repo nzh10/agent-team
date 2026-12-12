@@ -266,7 +266,7 @@ it(
                 },
             );
         const [first, toolContinuation] = projected();
-        expect(first.bashSource).toBe(process.platform === "linux" ? bundle : "builtin:bash");
+        expect(first.bashSource).toBe(bundle);
         expect(first.users).toEqual([
           "human request",
           expect.stringMatching(/Offline panel tools[\s\S]*worker context$/),
