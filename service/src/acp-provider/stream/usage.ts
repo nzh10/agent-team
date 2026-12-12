@@ -52,25 +52,18 @@ function resolveInputAndOutput(
   const outputIncludesThoughts = reasoning === undefined || rawOutput >= reasoning;
   if (rawTotal !== undefined) {
     const candidates: Array<{ input: number; output: number }> = [];
-    // 1. ACP 1.5.0+: input excludes cache counters, output already includes thoughtTokens.
+    // Net input, output already includes thoughtTokens.
     if (outputIncludesThoughts) {
       candidates.push({ input: rawInput, output: rawOutput });
     }
-    // 2. Legacy ACP (e.g. 1.4.3): input includes cacheRead (and possibly cacheWrite), output excludes thoughts.
-    if (rawInput >= cacheRead) {
-      if (cacheWrite > 0 && rawInput >= cacheRead + cacheWrite) {
-        candidates.push({ input: rawInput - cacheRead - cacheWrite, output: rawOutput + thoughts });
-      }
-      candidates.push({ input: rawInput - cacheRead, output: rawOutput + thoughts });
-    }
-    // 3. Gross input + inclusive output (totalTokens === inputTokens + outputTokens).
+    // Gross input + inclusive output (totalTokens === inputTokens + outputTokens).
     if (outputIncludesThoughts && rawInput >= cacheRead) {
       if (cacheWrite > 0 && rawInput >= cacheRead + cacheWrite) {
         candidates.push({ input: rawInput - cacheRead - cacheWrite, output: rawOutput });
       }
       candidates.push({ input: rawInput - cacheRead, output: rawOutput });
     }
-    // 4. Net input + exclusive output.
+    // Net input + exclusive output.
     if (thoughts > 0) {
       candidates.push({ input: rawInput, output: rawOutput + thoughts });
     }

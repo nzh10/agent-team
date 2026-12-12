@@ -8,7 +8,6 @@ import {
   isPermissionMode,
   isToolActivityMode,
   permissionModeLabel,
-  savePermissionMode,
   saveToolActivityMode,
   type PermissionMode,
 } from "./config";
@@ -126,7 +125,6 @@ export function registerAntigravityAcp(
         const mode: PermissionMode = requested;
         await runtime.setPermissionMode(mode);
         syncHelperTools(ctx.model?.provider);
-        savePermissionMode(mode);
         ctx.ui.notify(
           mode === "yolo"
             ? "Antigravity permission mode: yolo. Commands and edits may run without confirmation."

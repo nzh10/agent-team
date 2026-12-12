@@ -19,7 +19,7 @@ const AGY_USAGE_MAX_BYTES = 1024 * 1024;
 
 const agyUsageBucketSchema = z.object({
   window: label,
-  remaining_fraction: z.number().min(0).max(1),
+  remaining_fraction: z.number().min(0).max(1).optional(),
   reset_time: z.string().max(48).optional(),
 });
 
@@ -98,10 +98,10 @@ export function parseAgyUsageQuota(raw: unknown, at = Date.now()): QuotaSnapshot
   if (!parsed.success) return unavailable(ACP, at);
   const groups = normalizeAcpNamedItems(
     parsed.data.command.data.groups
-      .filter((g) => g.buckets.length > 0)
       .map(({ name, buckets }) => ({
         name,
-        windows: buckets.map(({ window: windowLabel, remaining_fraction, reset_time }) => {
+        windows: buckets.flatMap(({ window: windowLabel, remaining_fraction, reset_time }) => {
+          if (remaining_fraction === undefined) return [];
           const resetMs = reset_time !== undefined ? Date.parse(reset_time) : Number.NaN;
           return {
             label: windowLabel,
@@ -109,7 +109,8 @@ export function parseAgyUsageQuota(raw: unknown, at = Date.now()): QuotaSnapshot
             ...(Number.isFinite(resetMs) && resetMs > 0 ? { resetsAt: Math.trunc(resetMs) } : {}),
           };
         }),
-      })),
+      }))
+      .filter(({ windows }) => windows.length > 0),
   );
   const validated = snapshotSchema.safeParse({
     provider: ACP,

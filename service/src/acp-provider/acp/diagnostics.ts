@@ -15,7 +15,6 @@ type LogState =
   { kind: "disabled" } | { kind: "open"; fd: number; bytes: number } | { kind: "closed" };
 export type AcpOperation =
   | "initialize"
-  | "authenticate"
   | "session/new"
   | "session/load"
   | "session/resume"

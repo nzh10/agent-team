@@ -1,6 +1,6 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
-import { piUsage } from "../session/usage-observation";
+import { piUsage, piUsageEntry } from "../session/usage-observation";
 import { insertObservation } from "./ledger";
 import { piSessionHeaderId } from "./workspace-bindings";
 import type { UsagePricingConfig } from "../config/config";
@@ -18,7 +18,8 @@ export function importPiFile(
   try {
     const stat = fstatSync(fd, { bigint: true });
     if (!stat.isFile()) return false;
-    const identity = `${stat.dev}:${stat.ino}`;
+    // Revisit files scanned by the message-only importer once. Stable ledger IDs dedupe replay.
+    const identity = `v2:${stat.dev}:${stat.ino}`;
     const fileSize = Number(stat.size);
 
     const cursor = db
@@ -71,6 +72,9 @@ export function importPiFile(
         } else if (!row || typeof row.id !== "string") partial = true;
         else if (row.type === "message" && row.message && typeof row.message === "object") {
           const fact = piUsage(sessionId, row.message as Record<string, unknown>, row.id);
+          if (fact) insertObservation(db, fact, prices);
+        } else if (row.type === "usage") {
+          const fact = piUsageEntry(sessionId, row, row.id);
           if (fact) insertObservation(db, fact, prices);
         }
 

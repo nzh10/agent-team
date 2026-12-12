@@ -44,9 +44,10 @@ describe("codex model presets", () => {
     expect(unlocked.some((m) => m.id === "openai-codex/gpt-5.4" && m.backend === "pi")).toBe(true);
   });
 
-  it("offers only the four curated long-context codex options when its CLI is available", () => {
+  it("offers only the curated long-context codex options when its CLI is available", () => {
     const picker = [
       ["gpt-6.2-sol[1m]", "GPT-6.2-Sol (1M)"],
+      ["gpt-6.3-astra[1m]", "GPT-6.3-Astra (1M)"],
       ["gpt-6.2-astra[1m]", "GPT-6.2-Astra (1M)"],
       ["gpt-6.1-terra[1m]", "GPT-6.1 Terra (1M)"],
       ["gpt-6-luna[1m]", "GPT-6-Luna (1M)"],
@@ -59,6 +60,7 @@ describe("codex model presets", () => {
 
   it("keeps exact metadata and wire options for picker and saved session IDs", () => {
     const catalog = [
+      ["gpt-6.3-astra", 272_000, "low"],
       ["gpt-6.2-sol", 500_000, "low"],
       ["gpt-6.2-astra", 272_000, "low"],
       ["gpt-6.1-terra", 500_000, "low"],

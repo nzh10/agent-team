@@ -41,7 +41,7 @@
     "vite": "^8.4.1"
   },
   "overrides": {
-    "@earendil-works/pi-coding-agent@1.8.0": {
+    "@earendil-works/pi-coding-agent@1.10.0": {
       "minimatch": "^11.0.11"
     }
   }

@@ -6,16 +6,11 @@ import { spawn } from "node:child_process";
 // before this supervisor is spawned; the supervisor passes its environment
 // through to the agent unchanged.
 
-const forwarded = process.argv.slice(2);
-const genericCommand = forwarded[0] === "--command";
-if (genericCommand) forwarded.shift();
-const [entryOrCommand, ...forwardedArgs] = forwarded;
-if (!entryOrCommand) {
+const [flag, agentCommand, ...agentArgs] = process.argv.slice(2);
+if (flag !== "--command" || !agentCommand) {
   process.stderr.write("Antigravity ACP supervisor: missing agent command\n");
   process.exit(64);
 }
-const agentCommand = genericCommand ? entryOrCommand : process.execPath;
-const agentArgs = genericCommand ? forwardedArgs : [entryOrCommand, ...forwardedArgs];
 
 const parentPid = process.ppid;
 const agent = spawn(agentCommand, agentArgs, {

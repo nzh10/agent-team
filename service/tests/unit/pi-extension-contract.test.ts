@@ -589,6 +589,9 @@ it("applies standalone instructions to native Pi and ACP with the session questi
   expect(options.selectedTools).toEqual(["read", "ask_questions"]);
   expect(options.sections.agent_team_panel).toBe(set.instructions);
   expect(options.sections.provider_panel).toContain("MUST NOT call `ask_question`");
+  expect(options.sections.provider_panel).toMatch(
+    /`subagent`.*`pi_subagent`.*`mcp_pi-bridge_pi_subagent`.*`pi_panel_tool`.*instead of native `invoke_subagent`/,
+  );
   expect(options.sections.provider_panel).toContain("pi_ask_questions on the pi-bridge MCP server");
   expect(
     await dispatchPanelTool(

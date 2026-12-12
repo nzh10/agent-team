@@ -90,12 +90,8 @@ function parseToolNames(value: unknown): string[] {
   ];
 }
 
-export function savePermissionMode(mode: PermissionMode, file = resolveConfigPath()): void {
-  writeAtomicJson(file, { ...readConfig(file), ...loadConfig(file), permissions: mode });
-}
-
 export function saveToolActivityMode(mode: ToolActivityMode, file = resolveConfigPath()): void {
-  writeAtomicJson(file, { ...readConfig(file), ...loadConfig(file), toolActivity: mode });
+  writeAtomicJson(file, { ...readConfig(file), toolActivity: mode });
 }
 
 export function isPermissionMode(value: unknown): value is PermissionMode {

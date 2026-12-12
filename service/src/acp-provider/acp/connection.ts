@@ -4,9 +4,7 @@ import {
   PROTOCOL_VERSION,
   type ClientConnection,
   RequestError,
-  type AuthenticateRequest,
   type InitializeResponse,
-  type McpServer,
   type PromptRequest,
   type PromptResponse,
   type RequestPermissionRequest,
@@ -31,8 +29,6 @@ import {
   type SessionState,
 } from "./session-state";
 
-const DEFAULT_OPERATION_TIMEOUT_MS = 120_000;
-
 export interface AntigravityConnectionHandlers {
   onUpdate?: (notification: SessionNotification) => void | Promise<void>;
   onPermission?: (request: RequestPermissionRequest) => Promise<RequestPermissionResponse>;
@@ -40,16 +36,8 @@ export interface AntigravityConnectionHandlers {
 
 export interface AntigravityConnectionOptions extends AntigravityProcessOptions {
   handlers?: AntigravityConnectionHandlers;
-  nativeWorkflows?: boolean;
   /** Fresh checkpoint sessions do not need native tools or a bridge. */
   checkpoint?: boolean;
-  initializeTimeoutMs?: number;
-  operationTimeoutMs?: number;
-  /** No inbound progress while the model is idle (default 10 minutes). */
-  promptIdleTimeoutMs?: number;
-  /** No inbound progress while a tool/permission is outstanding (default 60 minutes). */
-  promptWorkIdleTimeoutMs?: number;
-  maxFrameBytes?: number;
 }
 
 export class AntigravityAcpConnection {
@@ -60,9 +48,7 @@ export class AntigravityAcpConnection {
     antigravity: { enabledTools?: string[]; disabledTools: string[] };
   };
   private readonly diagnostics: AcpDiagnostics;
-  private readonly operationTimeoutMs: number;
-  private readonly promptIdleTimeoutMs: number;
-  private readonly promptWorkIdleTimeoutMs: number;
+  private readonly operationTimeoutMs = 120_000;
   private readonly watchdogs = new Map<string, PromptWatchdog>();
   private readonly exhaustion = new Map<string, ResourceExhaustionTracker>();
   private readonly protocolFailure: Promise<never>;
@@ -76,7 +62,7 @@ export class AntigravityAcpConnection {
     const { nativeWorkflows, enabledTools, disabledTools } = loadConfig();
     const disabled = new Set(disabledTools);
     // Suppress the built-in workflow skill unless opted in; a user deny always wins.
-    if (!(options.nativeWorkflows ?? nativeWorkflows)) disabled.add("run_workflow");
+    if (!nativeWorkflows) disabled.add("run_workflow");
     this.sessionToolMetadata = {
       antigravity: {
         ...(options.checkpoint
@@ -87,15 +73,6 @@ export class AntigravityAcpConnection {
         disabledTools: [...disabled],
       },
     };
-    this.operationTimeoutMs = options.operationTimeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS;
-    this.promptIdleTimeoutMs = options.promptIdleTimeoutMs ?? 10 * 60_000;
-    this.promptWorkIdleTimeoutMs = options.promptWorkIdleTimeoutMs ?? 60 * 60_000;
-    // Validate before spawning a process, including programmatic timeout overrides.
-    new PromptWatchdog(
-      this.promptIdleTimeoutMs,
-      this.promptWorkIdleTimeoutMs,
-      () => undefined,
-    ).dispose();
     this.diagnostics = new AcpDiagnostics();
     try {
       this.process = new AntigravityProcess(options);
@@ -128,7 +105,6 @@ export class AntigravityAcpConnection {
     // operations race against the original rejecting promise below.
     void this.processFailure.catch(() => undefined);
     const stream = boundedNdjsonStream(this.process.output, this.process.input, {
-      ...(options.maxFrameBytes === undefined ? {} : { maxFrameBytes: options.maxFrameBytes }),
       onCompatibilityNoise: () => this.process.recordCompatibilityNoise(),
       onProtocolError: (error) => {
         rejectProtocolFailure(error);
@@ -192,7 +168,7 @@ export class AntigravityAcpConnection {
           version: PACKAGE_VERSION,
         },
       }),
-      options.initializeTimeoutMs ?? 30_000,
+      30_000,
       "initialize",
     ).then((response) => {
       this.diagnostics.identity(response.agentInfo);
@@ -218,33 +194,13 @@ export class AntigravityAcpConnection {
     return response;
   }
 
-  async authenticate(
-    request: AuthenticateRequest,
-    signal?: AbortSignal,
-    timeoutMs = 180_000,
-  ): Promise<void> {
-    await this.initialize();
-    await this.withAbort(
-      this.withDeadline(
-        this.connection.agent.request(methods.agent.authenticate, request),
-        timeoutMs,
-        "authenticate",
-      ),
-      signal,
-    );
-  }
-
-  async newSession(
-    cwd: string,
-    signal?: AbortSignal,
-    mcpServers: McpServer[] = [],
-  ): Promise<AcpNewSessionResponse> {
+  async newSession(cwd: string, signal?: AbortSignal): Promise<AcpNewSessionResponse> {
     await this.initialize();
     const response = await this.withAbort(
       this.withDeadline(
         this.connection.agent.request(methods.agent.session.new, {
           cwd,
-          mcpServers,
+          mcpServers: [],
           _meta: this.sessionToolMetadata,
         }),
         this.operationTimeoutMs,
@@ -264,19 +220,14 @@ export class AntigravityAcpConnection {
     return session;
   }
 
-  async loadSession(
-    sessionId: string,
-    cwd: string,
-    mcpServers: McpServer[] = [],
-    signal?: AbortSignal,
-  ): Promise<SessionState> {
+  async loadSession(sessionId: string, cwd: string, signal?: AbortSignal): Promise<SessionState> {
     await this.initialize();
     const response = await this.withAbort(
       this.withDeadline(
         this.connection.agent.request(methods.agent.session.load, {
           sessionId,
           cwd,
-          mcpServers,
+          mcpServers: [],
           _meta: this.sessionToolMetadata,
         }),
         this.operationTimeoutMs,
@@ -287,19 +238,14 @@ export class AntigravityAcpConnection {
     return this.updateSessionState(sessionId, response);
   }
 
-  async resumeSession(
-    sessionId: string,
-    cwd: string,
-    mcpServers: McpServer[] = [],
-    signal?: AbortSignal,
-  ): Promise<SessionState> {
+  async resumeSession(sessionId: string, cwd: string, signal?: AbortSignal): Promise<SessionState> {
     await this.initialize();
     const response = await this.withAbort(
       this.withDeadline(
         this.connection.agent.request(methods.agent.session.resume, {
           sessionId,
           cwd,
-          mcpServers,
+          mcpServers: [],
           _meta: this.sessionToolMetadata,
         }),
         this.operationTimeoutMs,
@@ -519,20 +465,16 @@ export class AntigravityAcpConnection {
     const stalled = new Promise<never>((_resolve, reject) => {
       rejectStall = reject;
     });
-    const watchdog = new PromptWatchdog(
-      this.promptIdleTimeoutMs,
-      this.promptWorkIdleTimeoutMs,
-      (busy, ms) => {
-        const detail = this.process.stderrTail.trim() ? `: ${this.process.stderrTail.trim()}` : "";
-        rejectStall(
-          new AntigravityAcpError(
-            "timeout",
-            `Antigravity ACP session/prompt timed out: no ${busy ? "tool/permission " : ""}progress for ${ms}ms${detail}`,
-          ),
-        );
-        void this.close().catch(() => undefined);
-      },
-    );
+    const watchdog = new PromptWatchdog(10 * 60_000, 60 * 60_000, (busy, ms) => {
+      const detail = this.process.stderrTail.trim() ? `: ${this.process.stderrTail.trim()}` : "";
+      rejectStall(
+        new AntigravityAcpError(
+          "timeout",
+          `Antigravity ACP session/prompt timed out: no ${busy ? "tool/permission " : ""}progress for ${ms}ms${detail}`,
+        ),
+      );
+      void this.close().catch(() => undefined);
+    });
     // agy retries a 429 without updating or answering; fail the prompt before the idle watchdog.
     const exhaustion = new ResourceExhaustionTracker((message) => {
       const nextRetryMs = exhaustion.nextRetryDelayMs;

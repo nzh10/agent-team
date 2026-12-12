@@ -55,6 +55,79 @@ it("joins live and persisted Pi evidence once, resuming after an incomplete line
   expect(queryUsage(base)).toHaveLength(3);
 });
 
+const usageEntry = {
+  type: "usage",
+  id: "f6a7b8c9",
+  parentId: "e5f6a7b8",
+  timestamp: "2024-12-03T14:08:00.000Z",
+  kind: "cache_warm",
+  provider: "anthropic",
+  model: "claude-sonnet-4-5",
+  usage: {
+    input: 0,
+    output: 0,
+    cacheRead: 50000,
+    cacheWrite: 0,
+    totalTokens: 50000,
+    cost: { input: 0, output: 0, cacheRead: 0.015, cacheWrite: 0, total: 0.015 },
+  },
+};
+
+it("imports Pi UsageEntry records of any kind once per native entry, even on cursor replay", () => {
+  const base = testDirectory("pi-usage-entry-");
+  const id = "00000000-0000-4000-9000-111111111111";
+  const dir = join(base, "logs", "pi-sessions", "workspace");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `sample_${id}.jsonl`);
+  const later = JSON.stringify({
+    ...usageEntry,
+    id: "f6a7b8c0",
+    parentId: usageEntry.id,
+    kind: "extension-defined",
+  });
+  writeFileSync(
+    file,
+    JSON.stringify({ type: "session", version: 3, id }) +
+      "\n" +
+      JSON.stringify(usageEntry) +
+      "\n" +
+      later,
+  );
+
+  // An older importer advanced past the first complete UsageEntry without recording it.
+  const stat = statSync(file, { bigint: true });
+  withLedger(base, (db) =>
+    db
+      .prepare("INSERT INTO pi_cursor VALUES(?,?,?,0)")
+      .run(id, `${stat.dev}:${stat.ino}`, Number(stat.size) - Buffer.byteLength(later)),
+  );
+  expect(syncPi(base)).toBe(0);
+  expect(queryUsage(base)).toHaveLength(1); // The trailing entry has no newline yet.
+  appendFileSync(file, "\n{broken-json\n");
+  expect(syncPi(base)).toBe(1);
+  expect(syncPi(base)).toBe(1); // Partial coverage latches after a corrupt complete line.
+  expect(queryUsage(base)).toHaveLength(2);
+  withLedger(base, (db) => db.prepare("DELETE FROM pi_cursor WHERE session=?").run(id));
+  expect(syncPi(base)).toBe(1);
+
+  expect(queryUsage(base)).toEqual(
+    [usageEntry.id, "f6a7b8c0"].map((entryId) => ({
+      id: JSON.stringify(["entry", id, entryId]),
+      source: "pi",
+      sessionId: id,
+      unit: "inference",
+      timestamp: Date.parse(usageEntry.timestamp),
+      model: usageEntry.model,
+      channel: usageEntry.provider,
+      input: 0,
+      output: 0,
+      cacheRead: 50000,
+      cacheWrite: 0,
+      price: { kind: "api-equivalent", usd: 0.015 },
+    })),
+  );
+});
+
 it("imports fresh subagent usage with lineage, but not copied forks or symlinked runs", () => {
   const base = testDirectory("pi-subagent-usage-");
   const parent = join(
@@ -125,10 +198,11 @@ function branchedParentAndFork(base: string) {
           usage: { input: 1, output: 2, cacheRead: 4, cacheWrite: 3, cost: { total: 0.01 } },
         },
       }) +
+      line({ ...usageEntry, parentId: "a1" }) +
       line({
         type: "compaction",
         id: "c1",
-        parentId: "a1",
+        parentId: usageEntry.id,
         timestamp: "2026-01-01T00:00:00.000Z",
         firstKeptEntryId: "u1",
         summary: "summary",
@@ -154,7 +228,10 @@ it("counts a fork's inherited parent usage once, then its own turn", () => {
 
   expect(syncPi(base)).toBe(0);
   const parentOnly = queryUsage(base);
-  expect(parentOnly).toMatchObject([{ source: "pi", sessionId: parentId, input: 1, output: 2 }]);
+  expect(parentOnly).toMatchObject([
+    { source: "pi", sessionId: parentId, input: 1, output: 2 },
+    { source: "pi", sessionId: parentId, cacheRead: 50000 },
+  ]);
   expect(parentOnly.filter((o) => o.sessionId === fork.id)).toEqual([]);
 
   appendFileSync(
@@ -176,7 +253,7 @@ it("counts a fork's inherited parent usage once, then its own turn", () => {
   );
   expect(syncPi(base)).toBe(0);
   const withForkTurn = queryUsage(base);
-  expect(withForkTurn).toHaveLength(2);
+  expect(withForkTurn).toHaveLength(3);
   expect(withForkTurn.filter((o) => o.sessionId === fork.id)).toMatchObject([
     { input: 10, output: 20 },
   ]);
@@ -188,7 +265,7 @@ it("counts a fork's inherited parent usage once, then its own turn", () => {
   copyFileSync(fork.file, join(freshDir, basename(fork.file)));
   expect(syncPi(fresh)).toBe(0);
   const replayed = queryUsage(fresh);
-  expect(replayed.filter((o) => o.sessionId === parentId)).toHaveLength(1);
+  expect(replayed.filter((o) => o.sessionId === parentId)).toHaveLength(2);
   expect(replayed.filter((o) => o.sessionId === fork.id)).toMatchObject([
     { input: 10, output: 20 },
   ]);
@@ -217,7 +294,7 @@ it("keeps a truncated fork cursor at zero until the inherited boundary is seen",
   });
   expect(result).toEqual({ imported: false, offset: 0, observations: 0 });
 
-  // Append the remaining inherited entries (a1 plus the c1 boundary) and a
+  // Append the remaining inherited entries (a1, usage, and the c1 boundary) and a
   // valid fork assistant turn to the same file (same inode). The byte-0
   // rescan must clear `partial`, consume the whole file, and import only
   // the fork's own observation (inherited usage stays skipped).

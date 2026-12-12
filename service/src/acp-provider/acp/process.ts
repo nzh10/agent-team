@@ -15,11 +15,8 @@ let nextGeneration = 1;
 
 export interface AntigravityProcessOptions {
   cwd: string;
-  entryPath?: string;
-  command?: string;
-  nativeCli?: { command: string; args: string[] };
-  args?: string[];
-  env?: NodeJS.ProcessEnv;
+  nativeCli: { command: string; args: string[] };
+  env: NodeJS.ProcessEnv;
 }
 
 export interface ProcessExit {
@@ -38,14 +35,10 @@ export function resolveSupervisorEntry(): string {
   throw new Error("Bundled Antigravity ACP supervisor (agy-acp-supervisor.mjs) not found");
 }
 
-export function resolveNodeBinary(
-  explicit?: string,
-  env: NodeJS.ProcessEnv = process.env,
-  isExecutable: (filePath: string) => boolean = isExecutableFile,
-): string {
+export function resolveNodeBinary(env: NodeJS.ProcessEnv = process.env): string {
   // An override may be a wrapper with any filename; use the same environment
   // that will be passed to the supervisor when resolving it.
-  const override = explicit || env.NODE;
+  const override = env.NODE;
   if (override) return override;
   const candidate = process.execPath;
   const base = (candidate.split(/[\\/]/).pop() ?? "").toLowerCase();
@@ -60,7 +53,7 @@ export function resolveNodeBinary(
       ? ["node.exe", "nodejs.exe"]
       : ["node", "nodejs"]) {
       const binary = path.join(directory, name);
-      if (isExecutable(binary)) return binary;
+      if (isExecutableFile(binary)) return binary;
     }
   }
   throw new Error(
@@ -132,26 +125,15 @@ export class AntigravityProcess {
   private closing?: Promise<void>;
 
   constructor(options: AntigravityProcessOptions) {
-    let command: string;
-    let args: string[];
-    if (options.command) {
-      command = options.command;
-      args = options.args ?? [];
-    } else {
-      const nodeBinary = resolveNodeBinary(options.env?.NODE, options.env ?? process.env);
-      const launch = options.entryPath
-        ? { command: nodeBinary, args: [options.entryPath, ...(options.args ?? [])] }
-        : options.nativeCli;
-      if (!launch) throw new Error("Missing native agy launch configuration");
-      command = nodeBinary;
-      args = [resolveSupervisorEntry(), "--command", launch.command, ...launch.args];
-    }
+    const command = resolveNodeBinary(options.env);
+    const { nativeCli } = options;
+    const args = [resolveSupervisorEntry(), "--command", nativeCli.command, ...nativeCli.args];
     let resolveExit!: (exit: ProcessExit) => void;
     this.exited = new Promise((resolve) => {
       resolveExit = resolve;
     });
 
-    const env = applyDefaultTlsEnvironment(applyAcpProxyEnvironment(options.env ?? process.env));
+    const env = applyDefaultTlsEnvironment(applyAcpProxyEnvironment(options.env));
     const child = spawn(command, args, {
       cwd: path.resolve(options.cwd),
       env,

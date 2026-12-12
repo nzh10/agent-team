@@ -1,8 +1,6 @@
 import { execFileSync } from "node:child_process";
 
-/** Keep authenticated loopback MCP traffic local. The official macOS Python
- * runtime may otherwise select a system SOCKS proxy without python-socks.
- * Inspired by xztsummer/omp-antigravity-acp-provider's child-only proxy adapter. */
+/** Keep loopback bridge traffic local while applying HTTP proxy settings to agy only. */
 export function applyAcpProxyEnvironment(
   env: NodeJS.ProcessEnv,
   platform = process.platform,
@@ -21,9 +19,7 @@ export function applyAcpProxyEnvironment(
       if (!["http:", "https:"].includes(url.protocol) || !url.hostname) throw new Error();
     } catch {
       // Never echo proxy URLs: they may contain credentials.
-      throw new Error(
-        "PI_ANTIGRAVITY_ACP_PROXY must be an absolute HTTP or HTTPS proxy URL; SOCKS is not supported by the bundled runtime",
-      );
+      throw new Error("PI_ANTIGRAVITY_ACP_PROXY must be an absolute HTTP or HTTPS proxy URL");
     }
     setProxy(result, explicit);
   } else if (platform === "darwin" && !PROXY_KEYS.some((key) => env[key])) {

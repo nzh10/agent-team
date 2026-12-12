@@ -50,8 +50,8 @@ const CODEX_CONTEXT = 272_000;
 const CODEX_CONTEXT_1M = 872_000;
 const CODEX_FAST = "priority";
 
-// 0.172.0 model/list, with the default and maximum context windows from
-// its refreshed models_cache.json. [1m] is a YAAT override, not a wire slug.
+// Native catalog defaults and maximum context windows (including 0.177.3's
+// embedded GPT-6.3-Astra). [1m] is a YAAT override, not a wire slug.
 function codexPair(
   id: string,
   label: string,
@@ -76,6 +76,7 @@ function codexPair(
 
 const PICKER_FAMILIES = [
   codexPair("gpt-6.2-sol", "GPT-6.2-Sol", "low", 500_000),
+  codexPair("gpt-6.3-astra", "GPT-6.3-Astra", "low"),
   codexPair("gpt-6.2-astra", "GPT-6.2-Astra", "low"),
   codexPair("gpt-6.1-terra", "GPT-6.1 Terra", "low", 500_000),
   codexPair("gpt-6-luna", "GPT-6-Luna", "medium", CODEX_CONTEXT, CODEX_EFFORT_MAX),

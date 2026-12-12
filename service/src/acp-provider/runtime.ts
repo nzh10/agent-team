@@ -1010,18 +1010,11 @@ export class AntigravityRuntime {
         if (binding.contextUsed !== undefined) {
           // Pi checks input + cacheRead for silent overflow, not totalTokens. For multiple inferences,
           // only the latest context size is known, not its cache split; metrics above keep billed totals.
-          // Legacy agy can count cache reads twice in `used`; ACP 1.5.0 does not. Correct only
-          // a single inference whose reconciled prompt total proves that exact discrepancy.
-          // Never subtract aggregate cache reads from a multi-inference context update.
-          const contextUsed =
-            binding.inferences === 1 && binding.contextUsed === usage.totalTokens + usage.cacheRead
-              ? usage.totalTokens
-              : binding.contextUsed;
           activeWriter.message.usage = {
             ...usage,
             input: binding.inferences > 1 ? binding.contextUsed : usage.input,
             cacheRead: binding.inferences > 1 ? 0 : usage.cacheRead,
-            totalTokens: contextUsed,
+            totalTokens: binding.contextUsed,
           };
         } else activeWriter.message.usage = usage;
         activeWriter.message.rawStopReason = response.stopReason;
@@ -1258,7 +1251,7 @@ export class AntigravityRuntime {
     const epoch = this.bindingEpoch;
     const sessionEpoch = this.sessionEpoch(key);
     const { credentialId } = credential;
-    const nativeMode = this.permissionMode;
+    const mode = this.permissionMode;
     let connection: AntigravityAcpConnection | undefined;
     try {
       const omittedTools = planToolProjection(tools);
@@ -1282,7 +1275,7 @@ export class AntigravityRuntime {
           },
         },
         credential,
-        nativeMode,
+        mode,
         bridgeEnv,
       );
       const initialize = await connection.initialize(signal);
@@ -1300,7 +1293,7 @@ export class AntigravityRuntime {
       ) {
         if (initialize.agentCapabilities?.sessionCapabilities?.resume) {
           try {
-            const resumed = await connection.resumeSession(saved.acpSessionId, cwd, [], signal);
+            const resumed = await connection.resumeSession(saved.acpSessionId, cwd, signal);
             session = { sessionId: saved.acpSessionId, ...resumed };
             restored = true;
           } catch {
@@ -1309,7 +1302,7 @@ export class AntigravityRuntime {
         }
         if (!session && initialize.agentCapabilities?.loadSession === true) {
           try {
-            const loaded = await connection.loadSession(saved.acpSessionId, cwd, [], signal);
+            const loaded = await connection.loadSession(saved.acpSessionId, cwd, signal);
             session = { sessionId: saved.acpSessionId, ...loaded };
             restored = true;
           } catch {
@@ -1324,7 +1317,6 @@ export class AntigravityRuntime {
         );
       session ??= await connection.newSession(cwd, signal);
       this.assertSessionEpoch(key, epoch, sessionEpoch);
-      const mode = nativeMode;
       const acpPolicy = this.acpPermissionPolicy(mode);
       const modeId = permissionModeId(session, acpPolicy);
       if (modeId === undefined) {
@@ -1726,7 +1718,7 @@ export class AntigravityRuntime {
   }
 
   private createConnection(
-    options: AntigravityConnectionOptions,
+    options: Omit<AntigravityConnectionOptions, "nativeCli" | "env">,
     credential: AgySession,
     mode: PermissionMode = "default",
     bridge?: NodeJS.ProcessEnv,

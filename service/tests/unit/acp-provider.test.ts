@@ -1,6 +1,9 @@
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { testDirectory } from "./helpers/temp-directory";
+import { saveToolActivityMode } from "../../src/acp-provider/config";
 import { resolveSupervisorEntry } from "../../src/acp-provider/acp/process";
 import {
   contextOverflow,
@@ -20,6 +23,25 @@ afterEach(() => {
 });
 
 describe("absorbed ACP provider", () => {
+  it("requires an explicit native command at the supervisor boundary", () => {
+    const result = spawnSync(
+      process.execPath,
+      [path.resolve("src/acp-provider/acp/supervisor.mjs"), "unused.mjs"],
+      { timeout: 5000 },
+    );
+    expect(result.status).toBe(64);
+  });
+
+  it("saves tool activity without copying service permissions into the profile", () => {
+    const file = path.join(testDirectory("acp-profile-"), "config.json");
+    fs.writeFileSync(file, JSON.stringify({ nativeWorkflows: true }));
+    saveToolActivityMode("full", file);
+    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({
+      nativeWorkflows: true,
+      toolActivity: "full",
+    });
+  });
+
   it("resolves the bundled agy-acp-supervisor.mjs artifact and matches ACP process-tree isolation", () => {
     const supervisor = resolveSupervisorEntry();
     expect(path.basename(supervisor)).toBe("agy-acp-supervisor.mjs");

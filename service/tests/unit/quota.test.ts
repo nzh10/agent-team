@@ -51,7 +51,7 @@ function recordedAgyUsageJson(
       id?: string;
       name?: string;
       window: string;
-      remaining_fraction: number;
+      remaining_fraction?: number;
       reset_time?: string;
     }>;
   }> = [
@@ -110,6 +110,22 @@ function recordedAgyUsageJson(
     },
   };
 }
+
+it("skips agy buckets without a fraction and drops empty groups, preserving explicit zero", () => {
+  const raw = recordedAgyUsageJson([
+    { name: "A", buckets: [{ window: "weekly" }, { window: "5h", remaining_fraction: 0 }] },
+    { name: "B", buckets: [{ window: "weekly" }] },
+  ]);
+  expect(parseAgyUsageQuota(raw)).toMatchObject({
+    availability: "available",
+    groups: [{ name: "A", windows: [{ label: "5h", usedPct: 100 }] }],
+  });
+});
+
+it("reports unavailable when agy omits every fraction", () => {
+  const raw = recordedAgyUsageJson([{ name: "A", buckets: [{ window: "weekly" }] }]);
+  expect(parseAgyUsageQuota(raw)).toMatchObject({ availability: "unavailable", groups: [] });
+});
 
 afterEach(() => {
   vi.useRealTimers();
