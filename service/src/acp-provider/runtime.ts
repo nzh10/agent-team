@@ -64,6 +64,7 @@ import {
 import { canonicalJson } from "./stream/json";
 import { PiEventWriter } from "./stream/pi-events";
 import { usageFromPrompt } from "./stream/usage";
+import { SliceUsage } from "./stream/slice-usage";
 import { RuntimeMetrics } from "./status";
 
 const PERMISSION_TIMEOUT_MS = 120_000;
@@ -122,9 +123,7 @@ interface Binding {
   writer: PiEventWriter | undefined;
   permission: PendingPermission | undefined;
   pendingTools: Map<string, PendingPiTool>;
-  /** Latest `usage_update.used` and the inference count of the running ACP prompt. */
-  contextUsed: number | undefined;
-  inferences: number;
+  slices?: SliceUsage;
   toolBatchTimer: ReturnType<typeof setTimeout> | undefined;
   bridge: PiMcpBridge | undefined;
   mcpHttp: boolean;
@@ -960,8 +959,7 @@ export class AntigravityRuntime {
         binding.pendingHistoryCount = promptHistory.length;
         binding.pendingHistoryFingerprint = messagesFingerprint(promptHistory);
         binding.checkpointEligible &&= !parts.historyTruncated;
-        binding.contextUsed = undefined;
-        binding.inferences = 0;
+        binding.slices = new SliceUsage(credential.home, binding.session.sessionId, model);
         binding.turnCompletion = new Promise<"returned" | "failed">((resolve) => {
           completeTurn = resolve;
         });
@@ -1007,16 +1005,7 @@ export class AntigravityRuntime {
         }
         const overflow = rejected ? contextOverflow(reply) : undefined;
         if (overflow) throw new AntigravityAcpError("overflow", overflow);
-        if (binding.contextUsed !== undefined) {
-          // Pi checks input + cacheRead for silent overflow, not totalTokens. For multiple inferences,
-          // only the latest context size is known, not its cache split; metrics above keep billed totals.
-          activeWriter.message.usage = {
-            ...usage,
-            input: binding.inferences > 1 ? binding.contextUsed : usage.input,
-            cacheRead: binding.inferences > 1 ? 0 : usage.cacheRead,
-            totalTokens: binding.contextUsed,
-          };
-        } else activeWriter.message.usage = usage;
+        activeWriter.message.usage = binding.slices.terminal(usage);
         activeWriter.message.rawStopReason = response.stopReason;
         binding.messageCount = binding.pendingContextCount || parts.messageCount;
         binding.historyFingerprint = binding.pendingContextFingerprint;
@@ -1370,8 +1359,6 @@ export class AntigravityRuntime {
         writer,
         permission: undefined,
         pendingTools: new Map(),
-        contextUsed: undefined,
-        inferences: 0,
         toolBatchTimer: undefined,
         bridge,
         mcpHttp: !!bridgeEnv,
@@ -1491,6 +1478,8 @@ export class AntigravityRuntime {
         if (binding.toolBatchTimer) clearTimeout(binding.toolBatchTimer);
         const batchTimer = setTimeout(() => {
           if (binding.toolBatchTimer === batchTimer) binding.toolBatchTimer = undefined;
+          if (!batchWriter.finished && binding.slices)
+            batchWriter.message.usage = binding.slices.tool();
           batchWriter.done("toolUse");
         }, TOOL_BATCH_MS);
         binding.toolBatchTimer = batchTimer;
@@ -1536,6 +1525,7 @@ export class AntigravityRuntime {
         // This ends the slice, including any Pi tool calls still in the batching window.
         if (binding.toolBatchTimer) clearTimeout(binding.toolBatchTimer);
         binding.toolBatchTimer = undefined;
+        if (binding.slices && binding.writer) binding.writer.message.usage = binding.slices.tool();
         binding.writer?.done("toolUse");
       } catch {
         clearTimeout(timer);
@@ -1585,8 +1575,7 @@ export class AntigravityRuntime {
           binding.writer.thinking(activity.compactText);
         }
       } else if (activity.type === "usage") {
-        binding.contextUsed = activity.used;
-        binding.inferences += 1;
+        binding.slices?.observe(activity.used);
         if (!binding.writer.finished) binding.writer.message.usage.totalTokens = activity.used;
       }
     }

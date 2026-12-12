@@ -1,0 +1,102 @@
+{
+  "source": "Passive 2026-12-12 agy 1.5.29 transcript.jsonl and matching Pi assistant entries before attribution. Selected fields only, not RPC frames. Separate warm checkpoint tail with prompt prefix only.",
+  "turn": [
+    { "step_index": 160, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE" },
+    {
+      "step_index": 161,
+      "source": "MODEL",
+      "type": "PLANNER_RESPONSE",
+      "status": "DONE",
+      "input_tokens": 2564,
+      "cache_read_tokens": 251674,
+      "output_tokens": 740
+    },
+    { "step_index": 162, "source": "MODEL", "type": "GENERIC", "status": "DONE" },
+    {
+      "step_index": 163,
+      "source": "MODEL",
+      "type": "PLANNER_RESPONSE",
+      "status": "DONE",
+      "input_tokens": 2589,
+      "cache_read_tokens": 253922,
+      "output_tokens": 961
+    },
+    { "step_index": 164, "source": "MODEL", "type": "GENERIC", "status": "DONE" },
+    {
+      "step_index": 165,
+      "source": "MODEL",
+      "type": "PLANNER_RESPONSE",
+      "status": "DONE",
+      "input_tokens": 2568,
+      "cache_read_tokens": 254979,
+      "output_tokens": 220
+    }
+  ],
+  "checkpoint": [
+    {
+      "step_index": 182,
+      "source": "USER_EXPLICIT",
+      "type": "USER_INPUT",
+      "status": "DONE",
+      "content": "<USER_REQUEST>\nWrite only a concise Markdown conversation checkpoint (at most 2,000 words)."
+    },
+    {
+      "step_index": 183,
+      "source": "MODEL",
+      "type": "PLANNER_RESPONSE",
+      "status": "DONE",
+      "input_tokens": 422801,
+      "cache_read_tokens": 0,
+      "output_tokens": 3662
+    }
+  ],
+  "assistant": [
+    {
+      "role": "assistant",
+      "api": "antigravity-acp",
+      "usage": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": 254978,
+        "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 }
+      },
+      "stopReason": "toolUse"
+    },
+    {
+      "role": "assistant",
+      "api": "antigravity-acp",
+      "usage": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": 257472,
+        "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 }
+      },
+      "stopReason": "toolUse"
+    },
+    {
+      "role": "assistant",
+      "api": "antigravity-acp",
+      "usage": {
+        "input": 257767,
+        "output": 1921,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": 257767,
+        "cost": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "total": 0,
+          "totalFromProvider": false
+        },
+        "reasoning": 1160
+      },
+      "stopReason": "stop"
+    }
+  ]
+}

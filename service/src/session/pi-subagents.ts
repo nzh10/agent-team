@@ -265,9 +265,9 @@ export class PiSubagents {
     const counts = [
       observed(childTokens(usage), usage.turns == null || complete(data) || complete(activity)),
       observed(data.tokens, !!background || complete(data)),
-      count(row(data.tokens).total),
+      observed(row(data.tokens).total, !live || complete(data)),
       observed(activity.tokens, complete(activity)),
-      trace?.tokens,
+      observed(trace?.tokens, !live),
     ].filter((n): n is number => n != null);
     const reported = counts.length
       ? Math.max(...counts)

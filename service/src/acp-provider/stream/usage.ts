@@ -78,7 +78,7 @@ function resolveInputAndOutput(
   };
 }
 
-function token(value: unknown): number | undefined {
+export function token(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 

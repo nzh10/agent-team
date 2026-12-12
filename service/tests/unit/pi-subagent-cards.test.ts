@@ -5,6 +5,7 @@ import { PiSubagents } from "../../src/session/pi-subagents";
 import { childCompletion } from "../../src/session/panel-dispatch";
 import type { StreamEvent } from "../../src/session/types";
 import { testDirectory } from "./helpers/temp-directory";
+import { assistant as acpMessages } from "../snap/agy-slices.json";
 
 const dir = () => testDirectory("pi-card-test-");
 const writeStatus = (dir: string, value: object) =>
@@ -279,6 +280,42 @@ describe("Pi child cards", () => {
       false,
     );
     expect(events.at(-1)?.subagent?.usage?.totalTokens).toBe(0);
+  });
+
+  it("omits running ACP placeholders and projects the same live count on recovery", async () => {
+    const { owner, sessionFile, root } = ownedTranscript({
+      type: "message",
+      message: acpMessages[0],
+    });
+    const asyncDir = path.join(root, "run");
+    fs.mkdirSync(asyncDir);
+    const targets = [{ asyncDir, runId: "run", taskId: "pi:run/step%3A0" }];
+    const live = harness(targets, owner);
+    for (const total of [0, 3304, 6854]) {
+      writeStatus(asyncDir, {
+        mode: "single",
+        runId: "run",
+        sessionId: owner,
+        steps: [
+          {
+            status: "running",
+            context: "fresh",
+            sessionFile,
+            toolCount: 1,
+            tokens: { total },
+          },
+        ],
+      });
+      const fresh = harness(targets, owner);
+      for (const client of [live, fresh]) {
+        client.request.mockResolvedValue(statusReply([progress], "single"));
+        if (client === live) await client.cards.refresh();
+        else await client.cards.recover(owner);
+        const usage = client.events.at(-1)?.subagent?.usage;
+        expect(usage?.toolUses).toBe(1);
+        expect(usage?.totalTokens).toBe(total || undefined);
+      }
+    }
   });
 
   it("reports only measured foreground usage and retains its high-water mark", () => {
