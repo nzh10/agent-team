@@ -118,7 +118,7 @@ class Turn {
 
 type Life =
   | { phase: "idle" }
-  | { phase: "starting"; boot: Promise<void> }
+  | { phase: "starting"; boot: Promise<void>; cancel?: () => Promise<void> }
   | { phase: "ready"; engine: Engine }
   | { phase: "running" | "compacting"; engine: Engine; turn: Turn }
   | { phase: "closing"; closed: Promise<void>; isolating?: boolean };
@@ -480,6 +480,12 @@ export class PiSession extends HostSessionBase {
     });
 
     let rpc: PiRpcClient | undefined;
+    let shutdown: Promise<void> | undefined;
+    // Closing can race either the panel handshake or a later catalog RPC.
+    const cancel = () => {
+      this.bridge.unregisterSession(key);
+      return (shutdown ??= rpc?.shutdown() ?? Promise.resolve());
+    };
     try {
       const env = applyNonInteractiveGitEnv({
         ...process.env,
@@ -572,6 +578,7 @@ export class PiSession extends HostSessionBase {
       const spawnOptions = { binary, cwd, env, args };
       rpc = rpcFactory ? rpcFactory(spawnOptions) : PiRpcClient.spawn(spawnOptions);
       const engine = { rpc, key, token, acpBoundarySteer, acpTarget };
+      if (this.life.phase === "starting") this.life.cancel = cancel;
 
       // Pi creates the session JSONL file lazily on the first persisted message; harden it once it appears.
       let hardened = !!c.piSessionDir;
@@ -589,7 +596,8 @@ export class PiSession extends HostSessionBase {
       });
 
       const timeoutMs = options.readyTimeoutMs ?? 15_000;
-      const query = <C extends Command>(command: C) => rpc!.call(command, undefined, { timeoutMs });
+      const query = <C extends Command>(command: C) =>
+        engine.rpc.call(command, undefined, { timeoutMs });
       const [state, ready, { models }, { commands }, levels] = await Promise.all([
         query("get_state"),
         this.bridge.waitForReady(key, timeoutMs),
@@ -624,8 +632,7 @@ export class PiSession extends HostSessionBase {
       this.emit("thinking_levels");
       if (this.childRoot || this.children.targets.length) void reconcile();
     } catch (e) {
-      this.bridge.unregisterSession(key);
-      await rpc?.shutdown();
+      await cancel();
       if (generation === this.generation) this.provider.dispose();
       throw e;
     }
@@ -1288,8 +1295,18 @@ export class PiSession extends HostSessionBase {
     signal.throwIfAborted();
   }
 
+  private async cancelStartup(starting: Extract<Life, { phase: "starting" }>) {
+    try {
+      await starting.cancel?.();
+    } finally {
+      // The boot caller owns its rejection. Close still reports any shutdown failure.
+      await starting.boot.catch(() => undefined);
+    }
+  }
+
   private async close(reason: string, isolate = false) {
     if (this.life.phase === "closing") return this.life.closed;
+    const starting = this.life.phase === "starting" ? this.life : undefined;
     const engine = this.engine,
       turn = this.turn;
     this.children.endForeground();
@@ -1316,9 +1333,10 @@ export class PiSession extends HostSessionBase {
     this.emit("extension_ui", { ...this.identity(), change: { kind: "reset" } });
     this.provider.dispose();
     if (engine) this.bridge.unregisterSession(engine.key);
-    const closed =
-      (isolate ? engine?.rpc.isolateAcp(engine.acpTarget) : engine?.rpc.shutdown()) ??
-      Promise.resolve();
+    const closed = starting
+      ? this.cancelStartup(starting)
+      : ((isolate ? engine?.rpc.isolateAcp(engine.acpTarget) : engine?.rpc.shutdown()) ??
+        Promise.resolve());
     this.set({ phase: "closing", closed, isolating: isolate });
     try {
       await closed;

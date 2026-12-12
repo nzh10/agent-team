@@ -2,21 +2,23 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { onTestFinished, vi } from "vitest";
 import * as agy from "../src/acp-provider/agy";
+import { localCredentialId } from "../src/acp-provider/auth";
+import { login } from "../src/acp-provider/constants";
 
 const inspectAcpRuntime = agy.inspectAcpRuntime;
 const stubPaths = new Set<string>();
 const stubVersion = "1.5.28";
 
 /** An offline fixture for agy's CLI version probe; it never launches a backend. */
-export function agyStubEnv(dir: string) {
+export function agyStubEnv(dir: string, mockVersion = process.platform === "win32") {
   const binary = join(dir, process.platform === "win32" ? "agy.exe" : "agy");
   // Windows cannot exec a text fixture as a native binary. Keep the real missing-file check.
-  if (process.platform === "win32") {
+  if (mockVersion) {
     const inspect = vi.spyOn(agy, "inspectAcpRuntime").mockImplementation((env = process.env) => {
       const value = agy.resolveAgyCliBinary(env);
-      if (!value || !stubPaths.has(value) || !env.GEMINI_API_KEY?.trim())
-        return inspectAcpRuntime(env);
-      return { ready: true, value, source: "agy CLI", error: undefined };
+      if (!value || !stubPaths.has(value)) return inspectAcpRuntime(env);
+      const error = localCredentialId(env) ? undefined : login;
+      return { ready: !error, value, source: "agy CLI", error };
     });
     stubPaths.add(binary);
     onTestFinished(() => {

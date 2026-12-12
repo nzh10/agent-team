@@ -13,7 +13,17 @@ export type AntigravityAcpErrorCode =
 /** Machine-readable facts about an error, published in the assistant message's `diagnostics`. */
 export type AntigravityAcpErrorDetails = Record<string, string | number>;
 
+// The Pi extension and the native SDK bundle each have their own class constructor.
+const acpError = Symbol.for("yaat.AntigravityAcpError");
 export class AntigravityAcpError extends Error {
+  readonly [acpError] = true;
+
+  static override [Symbol.hasInstance](value: unknown): boolean {
+    return this === AntigravityAcpError
+      ? value instanceof Error && acpError in value
+      : super[Symbol.hasInstance](value);
+  }
+
   readonly details: AntigravityAcpErrorDetails | undefined;
 
   constructor(

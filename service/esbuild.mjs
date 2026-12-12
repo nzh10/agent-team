@@ -12,7 +12,7 @@ const releaseMarker = (name) => ({
       if (errors.length) built.delete(name);
       else built.add(name);
       // Both the server and standalone ESM bundles must be present.
-      if (built.size === 2) fs.writeFileSync(path.join(outdir, "instance-layout-v1"), "");
+      if (built.size === 3) fs.writeFileSync(path.join(outdir, "instance-layout-v1"), "");
     });
   },
 });
@@ -79,16 +79,25 @@ const builds = [
       "pi-extension": "src/session/pi-extension.ts",
       "pi-bash-timeout": "src/session/pi-bash-timeout.ts",
       "pi-transient-retry": "src/session/pi-transient-retry.ts",
-      "pi-antigravity-acp": "src/acp-provider/extension.ts",
+      "pi-antigravity-acp-sdk": "src/acp-provider/sdk.ts",
       "agy-acp-supervisor": "src/acp-provider/acp/supervisor.mjs",
       "agy-mcp-stdio": "src/acp-provider/mcp/stdio.ts",
       "agy-hook": "src/acp-provider/acp/hook.ts",
     },
     format: "esm",
-    // Pi's extension loader resolves these against the running host, not the release directory.
     external: ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent"],
     outExtension: { ".js": ".mjs" },
     plugins: [releaseMarker("pi-extension")],
+  },
+  {
+    ...common,
+    entryPoints: { "pi-antigravity-acp": "src/acp-provider/extension.ts" },
+    format: "esm",
+    outExtension: { ".js": ".mjs" },
+    // Pi supplies TypeBox. Keep the source-only SDK fallback out of jiti's input.
+    external: ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "typebox", "./sdk"],
+    minifyWhitespace: true,
+    plugins: [releaseMarker("pi-antigravity-acp")],
   },
 ];
 

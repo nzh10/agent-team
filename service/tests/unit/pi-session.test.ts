@@ -233,6 +233,33 @@ describe("Pi question deadlines", { tags: ["fast"] }, () => {
   );
 });
 
+it("awaits startup RPC shutdown before disposal resolves", { tags: ["fast"] }, async () => {
+  const h = harness({ config: { effort: "high" }, holdCommand: "set_thinking_level" });
+  const boot = expect(h.session.ensureStarted()).rejects.toThrow();
+  await waitForWrite(h, "set_thinking_level");
+  const { rpc } = h.clients[0];
+  const shutdown = rpc.shutdown.bind(rpc);
+  const entered = deferred();
+  const release = deferred();
+  const stop = vi.spyOn(rpc, "shutdown").mockImplementation(async () => {
+    entered.resolve();
+    await release.promise;
+    await shutdown();
+  });
+  const disposed = vi.fn();
+  const closing = h.session.dispose().then(disposed);
+  try {
+    await Promise.race([entered.promise, closing]);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(disposed).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+  }
+  await closing;
+  await boot;
+  expect(stop).toHaveBeenCalledOnce();
+});
+
 describe("Pi deployment retirement", { tags: ["fast"] }, () => {
   it("holds a busy turn and can start a replacement after clean idle retirement", async () => {
     const active = harness({ retire: {} });

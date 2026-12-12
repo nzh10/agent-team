@@ -596,18 +596,23 @@ export default (pi) => {
           const pi = live.at(-1)!;
           const send = pi.send.bind(pi);
           vi.spyOn(pi, "send").mockImplementation(async (envelope, hooks) => {
-            const receipt = await send(envelope, hooks);
-            sawReceipt.resolve(receipt.disposition);
+            try {
+              const receipt = await send(envelope, hooks);
+              sawReceipt.resolve(receipt.disposition);
+            } catch (error) {
+              sawReceipt.reject(error as Error);
+              throw error;
+            }
             // Model loss of the Hub before it can record the real handled receipt.
             return new Promise(() => {});
           });
-          await running.drain();
-          expect(
-            await Promise.race([
-              sawReceipt.promise,
-              new Promise((resolve) => setTimeout(resolve, 5000, "receipt timed out").unref()),
-            ]),
-          ).toBe("handled");
+          const timer = setTimeout(() => sawReceipt.reject(new Error("receipt timed out")), 15_000);
+          try {
+            const [, disposition] = await Promise.all([running.drain(), sawReceipt.promise]);
+            expect(disposition).toBe("handled");
+          } finally {
+            clearTimeout(timer);
+          }
           expect(f.firstReport().leadDelivery.state).toBe("dispatching");
           expect(fs.readFileSync(count, "utf8")).toBe("handled\n");
           await pi.dispose();

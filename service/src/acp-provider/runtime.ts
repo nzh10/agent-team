@@ -19,8 +19,10 @@ import {
 } from "@earendil-works/pi-ai";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { compileFunction, constants } from "node:vm";
 
-import { AntigravityAcpConnection, type AntigravityConnectionOptions } from "./acp/connection";
+import type { AntigravityAcpConnection, AntigravityConnectionOptions } from "./acp/connection";
 import { abortError, AntigravityAcpError } from "./acp/errors";
 import { nativeAgyPermissionPolicy } from "./acp/native-cli";
 import { contextOverflow, quotaExhaustion } from "./acp/quota";
@@ -46,13 +48,7 @@ import {
 export { PERMISSION_RESULT_KIND, PERMISSION_TOOL_NAME } from "./constants";
 import { mapSessionUpdate } from "./acp/events";
 import { prepareAgy, agyLaunch, type AgySession } from "./home";
-import {
-  PiMcpBridge,
-  piToolFingerprint,
-  planToolProjection,
-  type ToolOmission,
-  type PiToolInvocation,
-} from "./mcp/bridge";
+import type { PiMcpBridge, ToolOmission, PiToolInvocation } from "./mcp/bridge";
 import { resolveUtilityCwd, type PermissionMode, type ToolActivityMode } from "./config";
 import { resolveAcpModelId } from "./models";
 import {
@@ -67,6 +63,24 @@ import { PiEventWriter } from "./stream/pi-events";
 import { usageFromPrompt } from "./stream/usage";
 import { SliceUsage } from "./stream/slice-usage";
 import { RuntimeMetrics } from "./status";
+
+type Sdk = typeof import("./sdk");
+let sdk: Promise<Sdk> | undefined;
+function loadSdk(): Promise<Sdk> {
+  if (sdk) return sdk;
+  // @ts-expect-error The service checks CommonJS types, but esbuild emits this entry as ESM.
+  const bundle = new URL("./pi-antigravity-acp-sdk.mjs", import.meta.url);
+  if (existsSync(bundle)) {
+    // jiti rewrites import expressions and runs extensions without a VM import callback.
+    const nativeImport = compileFunction("return import(url)", ["url"], {
+      importModuleDynamically: constants.USE_MAIN_CONTEXT_DEFAULT_LOADER,
+    }) as (url: string) => Promise<Sdk>;
+    sdk = nativeImport(bundle.href);
+  } else {
+    sdk = import("./sdk");
+  }
+  return sdk;
+}
 
 const PERMISSION_TIMEOUT_MS = 120_000;
 const TOOL_BATCH_MS = 100;
@@ -214,7 +228,7 @@ export class AntigravityRuntime {
   private idleCleanupTimer: ReturnType<typeof setInterval> | undefined;
   private usageSeq = 0;
 
-  private readonly connectionFactory: AntigravityConnectionFactory;
+  private readonly connectionFactory?: AntigravityConnectionFactory;
   private readonly sessionStore: AcpSessionStore | undefined;
   private readonly maxBindings: number;
   private readonly idleMs: number;
@@ -228,8 +242,7 @@ export class AntigravityRuntime {
     sessionStore?: AcpSessionStore,
     options?: AntigravityRuntimeOptions,
   ) {
-    this.connectionFactory =
-      connectionFactory ?? ((connectionOptions) => new AntigravityAcpConnection(connectionOptions));
+    this.connectionFactory = connectionFactory;
     const defaultStore = connectionFactory === undefined;
     this.permissionMode = permissionMode;
     this.toolActivityMode = options?.toolActivityMode ?? "compact";
@@ -291,7 +304,8 @@ export class AntigravityRuntime {
     if (signal?.aborted) throw abortError();
     this.assertEpoch(epoch);
     const cwd = resolveUtilityCwd();
-    const connection = this.createConnection({ cwd }, await prepareAgy(signal));
+    const credential = await prepareAgy(signal);
+    const connection = this.createConnection(await loadSdk(), { cwd }, credential);
     try {
       await connection.initialize(signal);
       this.assertEpoch(epoch);
@@ -739,6 +753,7 @@ export class AntigravityRuntime {
         undefined,
         context,
       );
+      const { piToolFingerprint } = await loadSdk();
       await this.modeChanges;
       this.assertSessionEpoch(key, epoch, sessionEpoch);
       // Check before continuation early returns as well as before fresh prompts.
@@ -1296,6 +1311,8 @@ export class AntigravityRuntime {
     let connection: AntigravityAcpConnection | undefined;
     let attemptingFork = false;
     try {
+      const sdk = await loadSdk();
+      const { PiMcpBridge, planToolProjection, piToolFingerprint } = sdk;
       const omittedTools = planToolProjection(tools);
       if (tools.length > 0) {
         bridge = new PiMcpBridge({
@@ -1308,6 +1325,7 @@ export class AntigravityRuntime {
       const bridgeEnv = await bridge?.start();
       this.assertSessionEpoch(key, epoch, sessionEpoch);
       connection = this.createConnection(
+        sdk,
         {
           cwd,
           ...(checkpoint && { checkpoint: true }),
@@ -1824,16 +1842,17 @@ export class AntigravityRuntime {
   }
 
   private createConnection(
+    sdk: Sdk,
     options: Omit<AntigravityConnectionOptions, "nativeCli" | "env">,
     credential: AgySession,
     mode: PermissionMode = "default",
     bridge?: NodeJS.ProcessEnv,
   ): AntigravityAcpConnection {
     this.assertActive();
-    const connection = this.connectionFactory({
-      ...options,
-      ...agyLaunch(credential, mode, bridge),
-    });
+    const config = { ...options, ...agyLaunch(credential, mode, bridge) };
+    const connection = this.connectionFactory
+      ? this.connectionFactory(config)
+      : new sdk.AntigravityAcpConnection(config);
     this.activeConnections.add(connection);
     void connection.process.exited
       .then(() => this.activeConnections.delete(connection))

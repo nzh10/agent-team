@@ -22,6 +22,7 @@ const RELEASE_ARTIFACTS = [
   ...ARTIFACTS,
   "pi-extension.mjs",
   "pi-antigravity-acp.mjs",
+  "pi-antigravity-acp-sdk.mjs",
   "agy-acp-supervisor.mjs",
   "agy-mcp-stdio.mjs",
   "agy-hook.mjs",

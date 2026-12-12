@@ -9,7 +9,8 @@ import { formatReport, serviceReport } from "../../src/server/diagnostics";
 import { applyRuntimeEnvironment } from "../../src/config/runtime";
 import { read, seedFile } from "./helpers/fs-test";
 import { testDirectory } from "./helpers/temp-directory";
-import { stubAgy } from "../agy-stub";
+import { agyStubEnv, installAgyStub, stubAgy } from "../agy-stub";
+import { inspectAcpRuntime } from "../../src/acp-provider/agy";
 
 function base(toml?: string) {
   const dir = testDirectory("yaat-doctor-");
@@ -109,6 +110,20 @@ it("warns about stale ACP binary config without exposing it or overriding agy", 
     acpReadiness: { value: "ready" },
   });
   redact(report);
+});
+
+it("mocks only the Windows version probe, preserving key and OAuth readiness", () => {
+  const dir = base("[pi]");
+  const env = { ...agyStubEnv(dir, true), HOME: dir, USERPROFILE: dir };
+  installAgyStub(env.YAAT_AGY_BIN);
+  expect(inspectAcpRuntime(env).ready).toBe(true);
+  const withoutKey = { ...env, GEMINI_API_KEY: undefined };
+  expect(inspectAcpRuntime(withoutKey)).toMatchObject({ ready: false, error: login });
+  seedFile(
+    join(dir, ".gemini/antigravity-cli/antigravity-oauth-token"),
+    JSON.stringify({ id_token_email: "offline@example.test", token: { refresh_token: "fixture" } }),
+  );
+  expect(inspectAcpRuntime(withoutKey).ready).toBe(true);
 });
 
 it("checks the agy version and local login without refreshing credentials or writing a Pi home", () => {

@@ -536,7 +536,7 @@ printf '%s/%s\\n' ${shellQuote(target)} "$2"`,
       `echo "$*" >> "$TRACE"
 echo "noisy npm build stdout"
 if [[ \${2:-} == build ]]; then
-  cd "$YAAT_BUILD_OUT_DIR"; mkdir -p webview; touch instance-layout-v1 server.js history-worker.js pi-extension.mjs pi-antigravity-acp.mjs agy-acp-supervisor.mjs agy-mcp-stdio.mjs agy-hook.mjs webview/index.html
+  cd "$YAAT_BUILD_OUT_DIR"; mkdir -p webview; touch instance-layout-v1 server.js history-worker.js pi-extension.mjs pi-antigravity-acp.mjs pi-antigravity-acp-sdk.mjs agy-acp-supervisor.mjs agy-mcp-stdio.mjs agy-hook.mjs webview/index.html
   printf '{"v":"new"}' > webview/manifest.webmanifest
 fi`,
     );

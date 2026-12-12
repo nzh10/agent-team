@@ -19,40 +19,46 @@ export interface SessionState {
 
 export type AcpNewSessionResponse = NewSessionResponse & SessionState;
 type SelectOption = Extract<SessionConfigOption, { type: "select" }>;
-const valueSchema = z.object({ value: z.string(), name: z.string() });
-const selectorBase = { id: z.string(), name: z.string(), category: z.string().nullish() };
-const stateSchema = z.object({
-  modes: z
-    .object({
-      currentModeId: z.string(),
-      availableModes: z.array(z.object({ id: z.string(), name: z.string() })),
-    })
-    .nullish(),
-  configOptions: z
-    .array(
-      z.discriminatedUnion("type", [
-        z.object({
-          ...selectorBase,
-          type: z.literal("select"),
-          currentValue: z.string(),
-          options: z.union([
-            z.array(valueSchema),
-            z.array(
-              z.object({ group: z.string(), name: z.string(), options: z.array(valueSchema) }),
-            ),
-          ]),
-        }),
-        z.object({ ...selectorBase, type: z.literal("boolean"), currentValue: z.boolean() }),
-      ]),
-    )
-    .nullish(),
-  models: z
-    .object({
-      currentModelId: z.string(),
-      availableModels: z.array(z.object({ modelId: z.string(), name: z.string() })),
-    })
-    .nullish(),
-});
+
+function createStateSchema() {
+  const valueSchema = z.object({ value: z.string(), name: z.string() });
+  const selectorBase = { id: z.string(), name: z.string(), category: z.string().nullish() };
+  return z.object({
+    modes: z
+      .object({
+        currentModeId: z.string(),
+        availableModes: z.array(z.object({ id: z.string(), name: z.string() })),
+      })
+      .nullish(),
+    configOptions: z
+      .array(
+        z.discriminatedUnion("type", [
+          z.object({
+            ...selectorBase,
+            type: z.literal("select"),
+            currentValue: z.string(),
+            options: z.union([
+              z.array(valueSchema),
+              z.array(
+                z.object({ group: z.string(), name: z.string(), options: z.array(valueSchema) }),
+              ),
+            ]),
+          }),
+          z.object({ ...selectorBase, type: z.literal("boolean"), currentValue: z.boolean() }),
+        ]),
+      )
+      .nullish(),
+    models: z
+      .object({
+        currentModelId: z.string(),
+        availableModels: z.array(z.object({ modelId: z.string(), name: z.string() })),
+      })
+      .nullish(),
+  });
+}
+
+// Only the connection decodes wire responses; selector helpers also run in the Pi entry.
+const stateSchema = /* @__PURE__ */ createStateSchema();
 
 /** Validate the state we use explicitly, preserving Antigravity's legacy model
  * metadata even when it is absent from the SDK's generated response types. */
