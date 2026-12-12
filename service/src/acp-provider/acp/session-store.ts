@@ -3,6 +3,7 @@ import { readJson, writeAtomicJson } from "../../storage/atomic-write";
 import { acpProfileLayout } from "../../storage/layout";
 import { resolvePiAgentDir } from "../config";
 import { withStoreLock } from "./store-lock";
+import { stepKey, type ForkAnchor } from "./fork";
 
 export interface SavedSessionRecord {
   piSessionId: string;
@@ -15,6 +16,8 @@ export interface SavedSessionRecord {
   /** Exact model-visible conversation prefix, excluding volatile system/tool declarations. */
   checkpointFingerprint?: string;
   expectedAssistantFingerprint?: string;
+  anchors?: ForkAnchor[];
+  inheritedThrough?: number;
   lastActive: number;
 }
 
@@ -32,6 +35,20 @@ export class AcpSessionStore {
     return this.read()
       .filter((record) => Date.now() - record.lastActive <= MAX_AGE_MS)
       .find((record) => record.piSessionId === piSessionId);
+  }
+
+  forkParent(piSessionId: string): SavedSessionRecord | undefined {
+    const records = this.read();
+    const matches = records.filter((r) => r.piSessionId === piSessionId);
+    const parent = matches[0];
+    if (
+      matches.length !== 1 ||
+      !parent ||
+      Date.now() - parent.lastActive > MAX_AGE_MS ||
+      records.some((r) => r !== parent && r.acpSessionId === parent.acpSessionId)
+    )
+      return;
+    return parent;
   }
 
   getAcpSessionId(piSessionId: string): string | undefined {
@@ -101,6 +118,19 @@ function validRecord(value: unknown): value is SavedSessionRecord {
       typeof record.checkpointFingerprint === "string") &&
     (record.expectedAssistantFingerprint === undefined ||
       typeof record.expectedAssistantFingerprint === "string") &&
+    (record.inheritedThrough === undefined ||
+      (Number.isSafeInteger(record.inheritedThrough) && record.inheritedThrough >= 0)) &&
+    (record.anchors === undefined ||
+      (Array.isArray(record.anchors) &&
+        record.anchors.every(
+          (a) =>
+            a &&
+            typeof a.entryId === "string" &&
+            typeof a.messageId === "string" &&
+            stepKey.test(a.messageId) &&
+            typeof a.prefix === "string" &&
+            typeof a.assistant === "string",
+        ))) &&
     typeof record.lastActive === "number" &&
     Number.isFinite(record.lastActive)
   );

@@ -83,6 +83,7 @@ export function buildPromptParts(
   fresh: boolean,
   unseenStart?: number,
   replayFrom?: number,
+  inheritedPrefix = 0,
 ): PromptParts {
   const checkpointIndex = context.messages.findIndex((message) => message.role !== "system");
   const checkpoint = context.messages[checkpointIndex];
@@ -121,7 +122,8 @@ export function buildPromptParts(
     );
   }
   const historyEnd = hasTrailingResults ? context.messages.length : latestIndex;
-  const historyStart = fresh ? 0 : (unseenStart ?? historyEnd);
+  // A fork needs the advisor's new instructions, but already owns the copied history.
+  const historyStart = fresh ? inheritedPrefix : (unseenStart ?? historyEnd);
   // Only a tool boundary makes adjacent user messages a steering batch.
   // In other contexts Pi can place historical summaries in user messages.
   let sinceAssistant = latestIndex;

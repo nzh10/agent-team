@@ -25,6 +25,7 @@ export function readAcpBindings(path: string, rootDir?: string) {
   if (!Array.isArray(registry)) return { status: "invalid-registry" } as const;
   const bindings = new Map<string, string>();
   const acpOwners = new Map<string, string>();
+  const inherited = new Map<string, number>();
   // An empty value marks a conflict, including if a later row repeats one owner.
   const bind = (map: Map<string, string>, key: string, value: string) => {
     const previous = map.get(key);
@@ -35,11 +36,17 @@ export function readAcpBindings(path: string, rootDir?: string) {
     const { piSessionId, acpSessionId } = entry as Record<string, unknown>;
     if (typeof piSessionId !== "string" || !UUID.test(piSessionId)) continue;
     if (typeof acpSessionId !== "string" || !UUID.test(acpSessionId)) continue;
+    if ("inheritedThrough" in entry) {
+      const tail: unknown = (entry as Record<string, unknown>).inheritedThrough;
+      if (typeof tail !== "number" || !Number.isSafeInteger(tail) || tail < 0)
+        return { status: "invalid-registry" } as const;
+      inherited.set(acpSessionId, tail);
+    }
     bind(bindings, piSessionId, acpSessionId);
     bind(acpOwners, acpSessionId.toLowerCase(), piSessionId);
   }
 
   for (const [pi, acp] of bindings)
     if (!acp || acpOwners.get(acp.toLowerCase()) !== pi) bindings.delete(pi);
-  return { status: "ok", bindings } as const;
+  return { status: "ok", bindings, inherited } as const;
 }

@@ -1020,6 +1020,15 @@ describe("Pi lifecycle timing & TPS", () => {
   });
 });
 describe("ACP native transcript, full-body & ledger fallback", () => {
+  it("keeps the first child transcript row even when the database has a copied inference prefix", () => {
+    const a = acpSession(acpRows().slice(0, 2), [
+      { piSessionId: PI_SID, acpSessionId: ACP_SID, inheritedThrough: 0 },
+    ]);
+    seedWs(a.base, "ws-fork", sess(PI_SID, null));
+    const result = ctx(a.base, "ws-fork");
+    expect(result.sourceKind).toBe("acp-transcript");
+    expect(result.timeline.steps.map((step) => step.promptTokens)).toEqual([1000]);
+  });
   it("native transcript: CHECKPOINT eviction, 2-part timing, transcript_full lazy items, acp:host fail-closed", () => {
     const a = acpSession();
     writeFileSync(a.fullFile, jl(acpRows(true)));

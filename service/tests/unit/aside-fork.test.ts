@@ -215,9 +215,11 @@ describe("Pi branched sessions for aside forks", () => {
     const { branched, records, cwd } = branch(linear(), "a1");
     expect(records[0]).toMatchObject({ type: "session", version: 3, id: branched.id, cwd });
     expect(records[0].parentSession).toBeUndefined();
+    expect(records[0].yaatForkSourceId).toBe("src-session");
     expect(records.slice(1).map((r) => r.id)).toEqual(["u1", "a1"]);
     const e2 = linear();
     e2.push(piMsgEntry("u2b", "a1", "user", "q"), piMsgEntry("a2b", "u2b", "assistant", "a"));
+    expect(branch(e2, "a2").records[0].yaatForkSourceId).toBeUndefined();
     const tree = branch(e2, "a2b");
     expect(tree.records.slice(1).map((r) => r.id)).toEqual(["u1", "a1", "u2b", "a2b"]);
     const E = (t: string, id: string, p: string, extra: object = {}) =>

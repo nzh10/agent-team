@@ -8,7 +8,12 @@ const MAX_METADATA_BYTES = 4 * 1024 * 1024;
 const MAX_PAGE_SIZE = 100;
 const MODEL_ID = /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$/;
 
-export type AcpUsageSource = Readonly<{ piSessionId: string; acpSessionId: string }>;
+export type AcpUsageSource = Readonly<{
+  piSessionId: string;
+  acpSessionId: string;
+  /** Copied parent inferences are not child observations, including during parser backfills. */
+  inheritedThrough?: number;
+}>;
 
 export type AcpUsageDiscovery =
   | { status: "ok"; sources: AcpUsageSource[] }
@@ -60,7 +65,12 @@ export function discoverAcpUsageSources(options: {
   for (const piSessionId of allowed) {
     const acpSessionId = registry.bindings.get(piSessionId);
     if (!acpSessionId) continue;
-    const source = Object.freeze({ piSessionId, acpSessionId });
+    const inheritedThrough = registry.inherited.get(acpSessionId);
+    const source = Object.freeze({
+      piSessionId,
+      acpSessionId,
+      ...(inheritedThrough !== undefined && { inheritedThrough }),
+    });
     sourcePaths.set(source, join(acpConversationsDir, `${acpSessionId}.db`));
     sources.push(source);
   }
@@ -251,9 +261,9 @@ export function readAcpUsage(
     );
     const rows: AcpUsageRow[] = [];
     let skippedRows = 0;
-    let nextAfterIdx = afterIdx;
+    let nextAfterIdx = Math.max(afterIdx, source.inheritedThrough ?? -1);
     let hasMore = false;
-    for (const { idx, data } of query.iterate(MAX_METADATA_BYTES, afterIdx, limit + 1)) {
+    for (const { idx, data } of query.iterate(MAX_METADATA_BYTES, nextAfterIdx, limit + 1)) {
       if (rows.length + skippedRows === limit) {
         hasMore = true;
         break;
@@ -286,12 +296,14 @@ export function readAcpUsageRows(
     return { status: "invalid-query" };
   }
   return withAcpDatabase(source, (db, stepTimestamp) => {
-    const placeholders = unique.map(() => "?").join(",");
+    const owned = unique.filter((idx) => idx > (source.inheritedThrough ?? -1));
+    if (!owned.length) return { status: "ok", rows: [] };
+    const placeholders = owned.map(() => "?").join(",");
     const query = db.prepare(
       `SELECT idx, ${GEN_METADATA_DATA_SQL} FROM gen_metadata WHERE idx IN (${placeholders}) ORDER BY idx`,
     );
     const rows: AcpUsageRow[] = [];
-    for (const { idx, data } of query.iterate(MAX_METADATA_BYTES, ...unique)) {
+    for (const { idx, data } of query.iterate(MAX_METADATA_BYTES, ...owned)) {
       if (typeof idx !== "number" || !Number.isSafeInteger(idx)) return { status: "unavailable" };
       try {
         rows.push(
@@ -313,8 +325,8 @@ export function hasUnrecordedAcpMetadata(
 ): boolean {
   if (!Number.isSafeInteger(maxIdx) || maxIdx < 0) return true;
   const result = withAcpDatabase(source, (db) => {
-    const query = db.prepare("SELECT idx FROM gen_metadata WHERE idx <= ?");
-    for (const { idx } of query.iterate(maxIdx)) {
+    const query = db.prepare("SELECT idx FROM gen_metadata WHERE idx > ? AND idx <= ?");
+    for (const { idx } of query.iterate(source.inheritedThrough ?? -1, maxIdx)) {
       if (typeof idx !== "number" || !Number.isSafeInteger(idx) || !hasObservation(idx)) {
         return { status: "ok" as const, missing: true };
       }

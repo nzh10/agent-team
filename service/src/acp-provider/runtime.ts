@@ -30,6 +30,7 @@ import {
   unsupportedPermissionMode,
 } from "./acp/permission-policy";
 import { AcpSessionStore, type SavedSessionRecord } from "./acp/session-store";
+import { forkUsageBoundary, stepKey, type ForkOrigin, type ForkAnchor } from "./acp/fork";
 import {
   sessionModels,
   sessionModes,
@@ -99,6 +100,11 @@ interface PendingPiTool {
 
 interface Binding {
   key: string;
+  anchors: ForkAnchor[];
+  messageId?: string | null;
+  pendingAnchor?: { messageId: string; timestamp: number };
+  inheritedThrough?: number;
+  forkPrefix?: number;
   credentialId: string;
   cwd: string;
   connection: AntigravityAcpConnection;
@@ -199,6 +205,7 @@ export class AntigravityRuntime {
   private readonly activeConnections = new Set<AntigravityAcpConnection>();
   private readonly queues = new Map<string, Promise<void>>();
   private readonly sessionCwds = new Map<string, string>();
+  private readonly forkOrigins = new Map<string, ForkOrigin>();
   private readonly sessionBuiltinTools = new Map<string, (name: string) => boolean>();
   // Pi sessions whose saved record should have been removed but the store failed; never restore them.
   private readonly discardedSessions = new Set<string>();
@@ -408,8 +415,33 @@ export class AntigravityRuntime {
   }
 
   /** Sets the working directory for a Pi session's future ACP session; unset sessions use process.cwd(). */
-  setSessionCwd(piSessionId: string, cwd: string): void {
+  setSessionCwd(piSessionId: string, cwd: string, origin?: ForkOrigin): void {
     this.sessionCwds.set(piSessionId, cwd);
+    if (origin) this.forkOrigins.set(piSessionId, origin);
+    else this.forkOrigins.delete(piSessionId);
+  }
+
+  // Pi supplies the durable entry id only at turn_end, after message_end.
+  settleForkAnchor(piSessionId: string, entryId: string, message: Message): void {
+    const binding = [...this.resolvedBindings].find((item) => item.piSessionId === piSessionId);
+    if (!binding?.pendingAnchor || message.role !== "assistant" || message.stopReason !== "stop")
+      return;
+    const pending = binding.pendingAnchor;
+    delete binding.pendingAnchor;
+    const prefix = binding.checkpointFingerprint;
+    const assistant = messageFingerprint(message);
+    if (
+      !prefix ||
+      message.timestamp !== pending.timestamp ||
+      assistant !== binding.expectedAssistantFingerprint
+    )
+      return;
+    // Bound the shared registry (256 records, 2 MiB reader budget).
+    binding.anchors = [
+      ...binding.anchors.slice(-15),
+      { entryId, messageId: pending.messageId, prefix, assistant },
+    ];
+    this.persistBinding(binding);
   }
 
   /** Tells which tool names Pi's own implementations back in a session; the bridge asks on each call. */
@@ -422,6 +454,7 @@ export class AntigravityRuntime {
     const key = `sid:${piSessionId}`;
     this.bumpSessionEpoch(key);
     this.sessionCwds.delete(piSessionId);
+    this.forkOrigins.delete(piSessionId);
     this.sessionBuiltinTools.delete(piSessionId);
     this.queues.delete(key);
     const binding = await this.bindings.get(key)?.catch(() => undefined);
@@ -703,6 +736,8 @@ export class AntigravityRuntime {
         writer,
         tools,
         options.signal,
+        undefined,
+        context,
       );
       await this.modeChanges;
       this.assertSessionEpoch(key, epoch, sessionEpoch);
@@ -805,6 +840,8 @@ export class AntigravityRuntime {
           );
         } else {
           binding.writer = writer;
+          // A tool-use slice is a different Pi entry, never the final anchor.
+          delete binding.messageId;
           this.touchBinding(binding);
           this.noteContinuationInstructions(binding, context);
           binding.pendingContextCount = context.messages.length;
@@ -906,6 +943,7 @@ export class AntigravityRuntime {
               options.signal,
             );
             binding.modelId = acpModelId;
+            binding.anchors = [];
           } catch (error) {
             // A split selection can change the base before effort fails. Neither
             // the warm cache nor its saved session is trustworthy after failure.
@@ -929,7 +967,7 @@ export class AntigravityRuntime {
           binding.checkpointEligible = false;
         }
         const parts = adaptPromptToCapabilities(
-          buildPromptParts(context, fresh, unseenStart, replayFrom),
+          buildPromptParts(context, fresh, unseenStart, replayFrom, binding.forkPrefix),
           binding.initialize,
         );
         await this.modeChanges;
@@ -959,6 +997,8 @@ export class AntigravityRuntime {
         binding.pendingHistoryCount = promptHistory.length;
         binding.pendingHistoryFingerprint = messagesFingerprint(promptHistory);
         binding.checkpointEligible &&= !parts.historyTruncated;
+        delete binding.messageId;
+        delete binding.pendingAnchor;
         binding.slices = new SliceUsage(credential.home, binding.session.sessionId, model);
         binding.turnCompletion = new Promise<"returned" | "failed">((resolve) => {
           completeTurn = resolve;
@@ -1014,7 +1054,13 @@ export class AntigravityRuntime {
             ? binding.pendingHistoryFingerprint
             : undefined;
         binding.expectedAssistantFingerprint = messageFingerprint(activeWriter.message);
+        if (binding.checkpointFingerprint && binding.messageId)
+          binding.pendingAnchor = {
+            messageId: binding.messageId,
+            timestamp: activeWriter.message.timestamp,
+          };
         this.persistBinding(binding);
+        if (response.stopReason !== "cancelled") delete binding.forkPrefix;
         switch (response.stopReason) {
           case "cancelled":
             throw abortError();
@@ -1043,16 +1089,19 @@ export class AntigravityRuntime {
           this.commitProgress(binding, (binding.writer ?? writer).message);
         }
         if (isAbort(error) || binding.abortRequested) abortTurn(binding);
-        const refused =
-          error instanceof AntigravityAcpError &&
-          (error.code === "quota" || error.code === "overflow");
+        // A failed first child prompt may have partially applied instructions.
+        // Never replay Pi history into a fork already holding that same history.
+        const discard =
+          binding.forkPrefix !== undefined ||
+          (error instanceof AntigravityAcpError &&
+            (error.code === "quota" || error.code === "overflow"));
         // Evict closing connections before failing the stream can wake a retry.
-        if (!refused && isConnectionDead(binding.connection)) await this.dropBinding(key, binding);
+        if (!discard && isConnectionDead(binding.connection)) await this.dropBinding(key, binding);
         binding.writer?.fail(error, isAbort(error));
         // agy keeps a refused prompt in its session while Pi does not count it as seen, so a retry on that
         // session would append the unseen tail again; rebuild the next turn from Pi history instead.
         // Closing first would fail the stream with a generic error. A retry waits for this turn's queue.
-        if (refused) await this.dropBinding(key, binding, true);
+        if (discard) await this.dropBinding(key, binding, true);
         throw error;
       } finally {
         if (onTurnAbort) options.signal?.removeEventListener("abort", onTurnAbort);
@@ -1178,6 +1227,7 @@ export class AntigravityRuntime {
     tools: Context["tools"],
     signal?: AbortSignal,
     checkpoint?: CheckpointBindingOptions,
+    context?: Context,
   ): Promise<Binding> {
     const { credentialId } = credential;
     for (;;) {
@@ -1210,6 +1260,7 @@ export class AntigravityRuntime {
         () => created,
         signal,
         checkpoint,
+        context,
       );
     })().catch((error) => {
       if (this.bindings.get(key) === created) this.bindings.delete(key);
@@ -1221,7 +1272,7 @@ export class AntigravityRuntime {
 
   private async createBinding(
     key: string,
-    _model: AntigravityModel,
+    model: AntigravityModel,
     acpModelId: string,
     credential: AgySession,
     writer: PiEventWriter | undefined,
@@ -1229,6 +1280,7 @@ export class AntigravityRuntime {
     getEntryPromise: () => Promise<Binding>,
     signal?: AbortSignal,
     checkpoint?: CheckpointBindingOptions,
+    context?: Context,
   ): Promise<Binding> {
     const piSessionId = key.startsWith("sid:") ? key.slice(4) : undefined;
     const cwd =
@@ -1242,6 +1294,7 @@ export class AntigravityRuntime {
     const { credentialId } = credential;
     const mode = this.permissionMode;
     let connection: AntigravityAcpConnection | undefined;
+    let attemptingFork = false;
     try {
       const omittedTools = planToolProjection(tools);
       if (tools.length > 0) {
@@ -1278,6 +1331,8 @@ export class AntigravityRuntime {
       if (
         saved?.cwd === cwd &&
         saved.credentialId === credentialId &&
+        // A crash before the first child prompt leaves no advisor instructions in ACP.
+        !(saved.inheritedThrough !== undefined && saved.messageCount === 0) &&
         (!checkpoint?.restoreOnly || saved.acpSessionId === checkpoint.restoreOnly.acpSessionId)
       ) {
         if (initialize.agentCapabilities?.sessionCapabilities?.resume) {
@@ -1304,6 +1359,39 @@ export class AntigravityRuntime {
           "protocol",
           "Saved Antigravity session cannot be restored for checkpointing",
         );
+      let inheritedThrough = restored ? saved?.inheritedThrough : undefined;
+      let forkPrefix: number | undefined;
+      const origin = piSessionId && context && this.forkOrigins.get(piSessionId);
+      if (piSessionId && context) this.forkOrigins.delete(piSessionId);
+      if (
+        origin &&
+        !saved &&
+        context &&
+        process.env.YAAT_READ_ONLY === "1" &&
+        initialize.agentCapabilities?.sessionCapabilities?.fork
+      ) {
+        const parent = this.sessionStore?.forkParent(origin.sourceId);
+        const anchor =
+          parent &&
+          parent.cwd === cwd &&
+          parent.credentialId === credentialId &&
+          parent.acpModelId === acpModelId
+            ? exactAnchor(parent, origin, context.messages, model.id)
+            : undefined;
+        if (parent && anchor) {
+          attemptingFork = true;
+          session = await connection.forkSession(
+            parent.acpSessionId,
+            anchor.messageId,
+            cwd,
+            signal,
+          );
+          if (sessionModels(session)?.currentModelId !== acpModelId)
+            throw Error("Incompatible ACP fork model");
+          inheritedThrough = forkUsageBoundary(session.sessionId, anchor.messageId);
+          forkPrefix = anchor.end;
+        }
+      }
       session ??= await connection.newSession(cwd, signal);
       this.assertSessionEpoch(key, epoch, sessionEpoch);
       const acpPolicy = this.acpPermissionPolicy(mode);
@@ -1335,8 +1423,12 @@ export class AntigravityRuntime {
           "protocol",
           "Permission mode changed during session setup; retry the turn",
         );
+      attemptingFork = false;
       const createdBinding: Binding = {
         key,
+        anchors: restored && saved?.acpModelId === acpModelId ? (saved.anchors ?? []) : [],
+        ...(inheritedThrough !== undefined && { inheritedThrough }),
+        ...(forkPrefix !== undefined && { forkPrefix }),
         credentialId,
         cwd,
         connection,
@@ -1393,6 +1485,21 @@ export class AntigravityRuntime {
       return createdBinding;
     } catch (error) {
       await Promise.allSettled([connection?.close(), bridge?.close() ?? Promise.resolve()]);
+      if (attemptingFork && !signal?.aborted) {
+        // Even a timeout may have closed the transport. Rebuild once without
+        // fork provenance; never retry -32602 at the session head.
+        this.assertSessionEpoch(key, epoch, sessionEpoch);
+        return this.createBinding(
+          key,
+          model,
+          acpModelId,
+          credential,
+          writer,
+          tools,
+          getEntryPromise,
+          signal,
+        );
+      }
       throw error;
     }
   }
@@ -1421,6 +1528,8 @@ export class AntigravityRuntime {
     this.sessionStore?.save({
       piSessionId: binding.piSessionId,
       acpSessionId: binding.session.sessionId,
+      ...(binding.anchors.length && { anchors: binding.anchors }),
+      ...(binding.inheritedThrough !== undefined && { inheritedThrough: binding.inheritedThrough }),
       acpModelId: binding.modelId,
       credentialId: binding.credentialId,
       cwd: binding.cwd,
@@ -1564,6 +1673,14 @@ export class AntigravityRuntime {
       return;
     }
     if (!binding.writer) return;
+    const update = notification.update;
+    if (update.sessionUpdate === "agent_message_chunk") {
+      const id = update.messageId;
+      binding.messageId =
+        id && stepKey.test(id) && (binding.messageId === undefined || binding.messageId === id)
+          ? id
+          : null;
+    }
     for (const activity of mapSessionUpdate(notification)) {
       if (activity.type === "text") binding.writer.text(activity.delta);
       else if (activity.type === "thought") binding.writer.thinking(activity.delta);
@@ -1844,6 +1961,34 @@ function findPermissionResult(
 
 function nonSystemMessages(messages: Context["messages"]): Context["messages"] {
   return messages.filter((message) => message.role !== "system");
+}
+
+function exactAnchor(
+  parent: SavedSessionRecord,
+  origin: ForkOrigin,
+  messages: Message[],
+  modelId: string,
+) {
+  const matches = parent.anchors?.filter((anchor) => anchor.entryId === origin.entryId);
+  if (matches?.length !== 1) return;
+  const anchor = matches[0];
+  if (parent.anchors?.filter((a) => a.messageId === anchor.messageId).length !== 1) return;
+  let end = messages.length;
+  while (end && messages[end - 1].role !== "assistant") end--;
+  const last = messages[end - 1];
+  if (
+    last?.role !== "assistant" ||
+    last.stopReason !== "stop" ||
+    last.model !== modelId ||
+    last.timestamp !== origin.timestamp ||
+    !messages.slice(end).some((m) => m.role === "user") ||
+    !matchesCompletedHistory(
+      { checkpointFingerprint: anchor.prefix, expectedAssistantFingerprint: anchor.assistant },
+      nonSystemMessages(messages.slice(0, end)),
+    )
+  )
+    return;
+  return { messageId: anchor.messageId, end };
 }
 
 function matchesCompletedHistory(

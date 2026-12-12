@@ -208,6 +208,30 @@ export class AntigravityAcpConnection {
       ),
       signal,
     );
+    return this.registerSession(response);
+  }
+
+  async forkSession(sessionId: string, messageId: string, cwd: string, signal?: AbortSignal) {
+    const response = await this.withAbort(
+      this.withDeadline(
+        this.connection.agent.request(methods.agent.session.fork, {
+          sessionId,
+          cwd,
+          mcpServers: [],
+          // agy silently ignores the dotted key and forks the head instead.
+          _meta: { ...this.sessionToolMetadata, jetbrains: { air: { fork: { messageId } } } },
+        }),
+        this.operationTimeoutMs,
+        "session/fork",
+      ),
+      signal,
+    );
+    if (response?.sessionId === sessionId)
+      throw new AntigravityAcpError("protocol", "ACP fork returned the parent session");
+    return this.registerSession(response);
+  }
+
+  private registerSession(response: AcpNewSessionResponse): AcpNewSessionResponse {
     if (typeof response?.sessionId !== "string" || !response.sessionId) {
       throw new AntigravityAcpError("protocol", "Invalid ACP new-session response");
     }

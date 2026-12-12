@@ -1,0 +1,222 @@
+{
+  "source": "agy acp 1.5.29, one isolated prompt. Selected frames; auth, account tier and unused model options omitted. No thought chunk emitted. Dotted key ignored; nested metadata rejected malformed and accepted step-1.",
+  "init": {
+    "jsonrpc": "2.0",
+    "result": {
+      "protocolVersion": 1,
+      "agentCapabilities": {
+        "loadSession": true,
+        "load_session": true,
+        "promptCapabilities": {
+          "image": true,
+          "audio": true,
+          "embeddedContext": true
+        },
+        "sessionCapabilities": {
+          "resume": {},
+          "close": {},
+          "load": {},
+          "list": {},
+          "additionalDirectories": {},
+          "fork": {}
+        },
+        "session_capabilities": {
+          "resume": {},
+          "close": {},
+          "load": {},
+          "list": {},
+          "additionalDirectories": {},
+          "fork": {}
+        },
+        "mcpCapabilities": {
+          "http": true
+        },
+        "mcp_capabilities": {
+          "http": true
+        },
+        "auth": {
+          "logout": {}
+        },
+        "_meta": {
+          "antigravity": {
+            "tier": true,
+            "systemPrompt": {
+              "append": true
+            },
+            "autoReview": true
+          }
+        }
+      },
+      "agentInfo": {
+        "name": "Antigravity ACP Server",
+        "version": "1.5.29"
+      }
+    },
+    "id": 1
+  },
+  "chunk": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+      "sessionId": "11111111-1111-4111-8111-111111111111",
+      "update": {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": "59"
+        },
+        "messageId": "step-1"
+      }
+    }
+  },
+  "end": {
+    "jsonrpc": "2.0",
+    "result": {
+      "stopReason": "end_turn",
+      "usage": {
+        "inputTokens": 9342,
+        "outputTokens": 42,
+        "cachedReadTokens": 0,
+        "cachedWriteTokens": 0,
+        "thoughtTokens": 39,
+        "totalTokens": 9384
+      }
+    },
+    "id": 3
+  },
+  "invalid": {
+    "jsonrpc": "2.0",
+    "id": 5,
+    "method": "session/fork",
+    "params": {
+      "cwd": "/workspace",
+      "mcpServers": [],
+      "sessionId": "11111111-1111-4111-8111-111111111111",
+      "_meta": {
+        "jetbrains": {
+          "air": {
+            "fork": {
+              "messageId": "malformed"
+            }
+          }
+        }
+      }
+    }
+  },
+  "error": {
+    "jsonrpc": "2.0",
+    "error": {
+      "code": -32602,
+      "message": "fork point message \"malformed\" is not a message of this agent"
+    },
+    "id": 5
+  },
+  "request": {
+    "jsonrpc": "2.0",
+    "id": 6,
+    "method": "session/fork",
+    "params": {
+      "cwd": "/workspace",
+      "mcpServers": [],
+      "sessionId": "11111111-1111-4111-8111-111111111111",
+      "_meta": {
+        "jetbrains": {
+          "air": {
+            "fork": {
+              "messageId": "step-1"
+            }
+          }
+        }
+      }
+    }
+  },
+  "fork": {
+    "jsonrpc": "2.0",
+    "result": {
+      "sessionId": "22222222-2222-4222-8222-222222222222",
+      "models": {
+        "availableModels": [
+          {
+            "modelId": "gemini-4-neon-high",
+            "name": "Gemini 4 Neon (High)"
+          }
+        ],
+        "currentModelId": "gemini-4-neon-high"
+      },
+      "modes": {
+        "currentModeId": "default",
+        "availableModes": [
+          {
+            "id": "default",
+            "name": "Default",
+            "description": "Ask before edits and commands, per your permission settings."
+          },
+          {
+            "id": "accept-edits",
+            "name": "Accept edits",
+            "description": "Approve file edits in the workspace without asking."
+          },
+          {
+            "id": "auto",
+            "name": "Auto",
+            "description": "Approve edits and safe commands; ask before irreversible actions."
+          },
+          {
+            "id": "plan",
+            "name": "Plan",
+            "description": "Plan carefully before executing a task."
+          }
+        ]
+      },
+      "configOptions": [
+        {
+          "id": "model",
+          "name": "Model",
+          "category": "model",
+          "type": "select",
+          "currentValue": "gemini-4-neon",
+          "options": [
+            {
+              "value": "gemini-4-neon",
+              "name": "Gemini 4 Neon"
+            }
+          ]
+        },
+        {
+          "id": "thought_level",
+          "name": "Thinking Level",
+          "category": "thought_level",
+          "type": "select",
+          "currentValue": "high",
+          "options": [
+            {
+              "value": "high",
+              "name": "High"
+            }
+          ]
+        },
+        {
+          "id": "mode",
+          "name": "Mode",
+          "category": "mode",
+          "type": "select",
+          "currentValue": "default",
+          "options": [
+            {
+              "value": "default",
+              "name": "Default",
+              "description": "Ask before edits and commands, per your permission settings."
+            }
+          ]
+        }
+      ]
+    },
+    "id": 6
+  },
+  "storage": {
+    "steps": [0, 1],
+    "gen_metadata": [0],
+    "identicalParentInference": true,
+    "childTranscriptBeforePrompt": false
+  }
+}

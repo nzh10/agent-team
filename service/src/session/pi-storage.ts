@@ -408,6 +408,11 @@ export function createPiBranchedSession(opts: {
   // Omit parentSession (would mark this a child session); yaatInheritedEndId lets import skip the prefix.
   const header = { type: "session", version: 3, id: newSessionId, timestamp, cwd };
   if (inheritedEndId) Object.assign(header, { yaatInheritedEndId: inheritedEndId });
+  // Only attest to an active-branch ancestor. A historical sibling can still
+  // be copied, but must be reconstructed from the copied entries alone.
+  const tail = list.at(-1);
+  if (tail && optional(() => validatePiLeafChain(list, tail.id).some((e) => e.id === leafId)))
+    Object.assign(header, { yaatForkSourceId: source.id });
   ensurePrivateDir(targetDir, instanceRoot ?? targetDir);
   const fileName = `${timestamp.replace(/[:.]/g, "-")}_${newSessionId}.jsonl`;
   const newSessionFile = path.join(targetDir, fileName);

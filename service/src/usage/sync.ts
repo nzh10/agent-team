@@ -254,6 +254,17 @@ function syncManagedAcp(
           const currentDecoder = current?.generation === ACP_PARSER_GENERATION;
           if (!currentDecoder || Number(current.idx) <= page.nextAfterIdx) {
             partial ||= currentDecoder && Boolean(current.partial);
+            // Keep the immutable copy boundary with the first cursor commit. Pruning
+            // runs after registry eviction, and v4 cursors are replaced on repair.
+            if (!current && source.inheritedThrough !== undefined) {
+              db.exec(
+                "CREATE TABLE IF NOT EXISTS acp_fork (session TEXT PRIMARY KEY, inherited_through INTEGER NOT NULL)",
+              );
+              db.prepare("INSERT INTO acp_fork VALUES (?, ?)").run(
+                session,
+                source.inheritedThrough,
+              );
+            }
             writeCursor.run(session, page.nextAfterIdx, Number(partial), ACP_PARSER_GENERATION);
           }
           db.exec("COMMIT");

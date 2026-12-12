@@ -4,6 +4,7 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-c
 import { Type } from "typebox";
 
 import { inspectAcpRuntime } from "./agy";
+import { forkOrigin } from "./acp/fork";
 import {
   isPermissionMode,
   isToolActivityMode,
@@ -196,7 +197,11 @@ export function registerAntigravityAcp(
 
   pi.on("session_start", (_event, ctx) => {
     syncHelperTools(ctx.model?.provider);
-    runtime.setSessionCwd(ctx.sessionManager.getSessionId(), ctx.cwd);
+    runtime.setSessionCwd(
+      ctx.sessionManager.getSessionId(),
+      ctx.cwd,
+      forkOrigin(ctx.sessionManager),
+    );
     // The name alone does not say which bash runs: an extension can replace it with other units.
     runtime.setSessionBuiltinTools(ctx.sessionManager.getSessionId(), (name) => {
       try {
@@ -207,6 +212,15 @@ export function registerAntigravityAcp(
         return false;
       }
     });
+  });
+
+  pi.on("turn_end", (event, ctx) => {
+    if (event.message.role === "assistant" && event.message.stopReason === "stop")
+      runtime.settleForkAnchor(
+        ctx.sessionManager.getSessionId(),
+        event.messageEntryId,
+        event.message,
+      );
   });
 
   pi.on("model_select", (event) => syncHelperTools(event.model.provider));

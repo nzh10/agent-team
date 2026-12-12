@@ -16,6 +16,7 @@ type LogState =
 export type AcpOperation =
   | "initialize"
   | "session/new"
+  | "session/fork"
   | "session/load"
   | "session/resume"
   | "session/set_model"

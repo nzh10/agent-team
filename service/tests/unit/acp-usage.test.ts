@@ -276,6 +276,49 @@ describe("readAcpUsage", () => {
     expect(queryUsage(base)).toEqual(rows);
   });
 
+  it("counts a native fork's copied prefix only on the parent, including backfills and repairs", () => {
+    const base = join(home, ".yaat");
+    const sessions = join(base, "logs/pi-sessions/ws-fork");
+    mkdirSync(sessions, { recursive: true });
+    for (const id of [piId, otherPi])
+      writeFileSync(
+        join(sessions, `sample_${id}.jsonl`),
+        JSON.stringify({ type: "session", version: 3, id }) + "\n",
+      );
+    writeRegistry([
+      { piSessionId: piId, acpSessionId: acpId },
+      { piSessionId: otherPi, acpSessionId: otherAcp, inheritedThrough: 0 },
+    ]);
+    const copied = metadata(42, 0, scalar(2, 100));
+    createDb(acpId, [[0, copied]]);
+    const childFile = createDb(otherAcp, [
+      [0, copied],
+      [1, metadata(43, 0, scalar(2, 20))],
+    ]);
+    const fork = source(otherPi);
+    const rows = [counters(1, 43000, { inputTokens: 20 })];
+    expect(readAcpUsage(fork)).toEqual(page(1, rows));
+    expect(readAcpUsageRows(fork, [0, 1])).toEqual({ status: "ok", rows });
+    expect(acpReader.hasUnrecordedAcpMetadata(fork, 1, (idx) => idx === 1)).toBe(false);
+    expect(syncAcp(base)).toBe(0);
+    expect(syncAcp(base)).toBe(0);
+    expect(queryUsage(base)).toHaveLength(2);
+    // The registry binding expires before an archive becomes eligible for pruning.
+    writeRegistry([]);
+    const old = new Date(Date.now() - 40 * 86400_000);
+    const cache = join(base, "cache");
+    mkdirSync(join(cache, "workspaces"), { recursive: true });
+    writeFileSync(join(cache, "index.json"), JSON.stringify({ workspaceIds: ["ws-fork"] }));
+    writeFileSync(
+      join(cache, "workspaces/ws-fork.json"),
+      JSON.stringify({ id: "ws-fork", archivedAt: +old, agents: [] }),
+    );
+    utimesSync(childFile, old, old);
+    expect(syncAcp(base)).toBe(0);
+    expect(existsSync(childFile)).toBe(process.platform === "win32");
+    expect(queryUsage(base)).toHaveLength(2);
+  });
+
   it("pages from idx zero, advancing over malformed, mismatched, or oversized rows", () => {
     createDb(acpId, [
       [8, Buffer.alloc(4 * 1024 * 1024 + 1)],

@@ -65,6 +65,11 @@ export function pruneArchivedAcp(baseDir: string, ledger: DatabaseSync): void {
     SELECT c.session, c.idx, min(w.workspace) AS owner FROM acp_cursor c
     JOIN usage_workspace w ON w.session=c.session COLLATE NOCASE AND w.source='acp'
     WHERE c.partial=0 GROUP BY c.session HAVING count(*)=1`);
+  const fork = ledger
+    .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='acp_fork'")
+    .get()
+    ? ledger.prepare("SELECT inherited_through FROM acp_fork WHERE session=?")
+    : undefined;
   const fact = ledger.prepare(
     `SELECT 1 FROM observations WHERE source='acp' AND session=? AND id=?
       AND timestamp IS NOT NULL AND model IS NOT NULL`,
@@ -89,11 +94,23 @@ export function pruneArchivedAcp(baseDir: string, ledger: DatabaseSync): void {
         lstatSync(stem + ".db-journal", { throwIfNoEntry: false })
       )
         continue;
+      const inherited = fork?.get(session)?.inherited_through ?? -1;
+      if (
+        typeof idx !== "number" ||
+        typeof inherited !== "number" ||
+        !Number.isSafeInteger(inherited) ||
+        inherited < -1 ||
+        inherited > idx
+      )
+        continue;
       const complete = (db: DatabaseSync) => {
         if (db.prepare("SELECT max(idx) AS tail FROM gen_metadata").get()?.tail !== idx)
           return false;
-        for (const row of db.prepare("SELECT idx FROM gen_metadata").iterate())
-          if (!fact.get(session, String(row.idx))) return false;
+        for (const row of db.prepare("SELECT idx FROM gen_metadata").iterate()) {
+          if (typeof row.idx !== "number" || !Number.isSafeInteger(row.idx) || row.idx < 0)
+            return false;
+          if (row.idx > inherited && !fact.get(session, String(row.idx))) return false;
+        }
         return true;
       };
       {
