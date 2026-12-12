@@ -297,7 +297,7 @@ it("records only monitor usage on the owning route, from bounded SSE or a JSON r
   const adapter = new PiProviderAdapter(proxy);
   const env: NodeJS.ProcessEnv = {};
   const record = vi.fn((fact: Parameters<typeof recordUsage>[1]) => recordUsage(baseDir, fact));
-  adapter.bind(env, process.cwd(), undefined, undefined, false, {
+  adapter.bind(env, undefined, false, {
     piSessionId: "owner",
     workspaceId: "workspace",
     record,

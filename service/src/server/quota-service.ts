@@ -21,7 +21,8 @@ import {
   type QuotaSnapshot,
 } from "../quota/schema";
 import { normalizeAcpGroupName, normalizeAcpNamedItems } from "../session/acp/adapter";
-import { ACP, ACP_PREPARE_STEP, inspectAcpRuntime } from "../session/acp/auth";
+import { ACP, ACP_PREPARE_STEP } from "../acp-provider/constants";
+import { inspectAcpRuntime } from "../acp-provider/agy";
 import type { HostRegistry, LocalHost } from "../session/host";
 import { AcpQuotaSource } from "./acp-quota-source";
 import { CodexQuotaSource } from "./native-codex-quota";

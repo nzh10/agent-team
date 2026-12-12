@@ -1,3 +1,4 @@
+import { stubAgy } from "../agy-stub";
 import { EventEmitter, once } from "node:events";
 import * as fs from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
@@ -285,7 +286,6 @@ function makeWorkspaceHub(
     registry,
     ...(asideHub ? { asideHub: () => asideHub } : {}),
     config: () => ({ workspace: { archive_after_days: 1 } }) as never,
-    startupPiAcp: undefined,
     hostRegistry: workspaceRegistry(new FakeHost()),
     residency: (residencyOverride ?? idleResidency()) as never,
     transcript: {
@@ -2620,7 +2620,7 @@ describe("Server aside lifecycle & protocol isolation", () => {
       `[pi]\n\n${presetToml("ProReviewer", "avatars/Perseus.jpg", "#AABBCC", "antigravity-acp/gemini-3-pro", "high")}\n\n${presetToml("Code Reviewer", "avatars/Laffey.jpg", "#D8A0D8", "antigravity-acp/gemini-4-hydrogen")}\n`,
     );
 
-    vi.stubEnv("AGY_ACP_BIN", process.execPath);
+    for (const [key, value] of Object.entries(stubAgy(base))) vi.stubEnv(key, value);
     vi.spyOn(LocalHost.prototype, "discoverPiModels").mockResolvedValue([
       ...["gemini-4-carbon", "gemini-4-hydrogen", "gemini-3-pro"].map((modelId) => ({
         id: `antigravity-acp/${modelId}`,

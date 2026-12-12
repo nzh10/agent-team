@@ -54,7 +54,9 @@ export function loadConfig(file = resolveConfigPath()): AntigravityAcpConfig {
     );
   }
   return {
-    permissions: isPermissionMode(parsed.permissions) ? parsed.permissions : "yolo",
+    permissions: isPermissionMode(process.env.YAAT_ACP_PERMISSIONS)
+      ? process.env.YAAT_ACP_PERMISSIONS
+      : "yolo",
     toolActivity: isToolActivityMode(parsed.toolActivity) ? parsed.toolActivity : "compact",
     ...(contextWindow === undefined ? {} : { contextWindow }),
     nativeWorkflows: parsed.nativeWorkflows === true,

@@ -192,6 +192,7 @@ function seedRetiredAcpWorkspace() {
       acpSessionId: `55555555-5555-4555-8555-${suffix}`,
     };
   });
+  mkdirSync(dirname(layout.acpSessionRegistry), { recursive: true });
   writeFileSync(layout.acpSessionRegistry, JSON.stringify(liveBindings));
   const retired = retiredEpoch("epoch-acp", PI_SID, null, {
     model: "antigravity-acp/m1",

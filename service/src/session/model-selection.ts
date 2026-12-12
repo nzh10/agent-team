@@ -1,5 +1,5 @@
 import { catalogMatch } from "../../../shared/models";
-import { inspectAcpRuntime } from "./acp/auth";
+import { inspectAcpRuntime } from "../acp-provider/agy";
 
 export interface DiagnosticIssue {
   severity?: "info" | "warning";

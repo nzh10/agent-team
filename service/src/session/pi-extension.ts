@@ -18,7 +18,7 @@ import { oauthAdapters, type OAuthQuotaContext } from "../quota/oauth";
 import { QuotaAdapterRegistry } from "../quota/registry";
 import type { QuotaWindow } from "../quota/schema";
 import * as provider from "./acp/adapter";
-import { ACP } from "./acp/auth";
+import { ACP, ACP_MCP_TIMEOUT_SECONDS } from "../acp-provider/constants";
 import {
   acpCheckpointDetector,
   projectAcpReminders,
@@ -306,18 +306,16 @@ export default function piExtension(pi: ExtensionAPI) {
     if (started || m.getHeader()?.parentSession) return;
     started = true;
 
-    const seconds = provider.acpOverlayTimeoutSeconds(env);
+    const seconds = ACP_MCP_TIMEOUT_SECONDS;
     if (
       !readOnly &&
-      seconds !== undefined &&
-      seconds > 180 &&
       pi.getActiveTools().includes("bash") &&
       pi
         .getAllTools()
         .some((tool) => tool.name === "bash" && tool.sourceInfo?.path === "builtin:bash")
     ) {
-      // ACP 0.1.26 clamps only builtin:bash to 150s. Keep Pi's implementation,
-      // including shell settings, and cap valid calls below the overlay deadline.
+      // Keep Pi's implementation,
+      // including shell settings, and cap valid calls below the stdio deadline.
       // Use Pi's effective settings accessors: getShellPath expands ~ and file URLs.
       const settings = SettingsManager.inMemory(pi.getSettings?.());
       const bash = createBashToolDefinition(ctx.cwd, {

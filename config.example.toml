@@ -16,7 +16,7 @@
 #
 # Reload behavior:
 #   - Changes to `[runtime]`, `[server.proxy]`, `[hosts.*]`, and `[pi.acp]`
-#     (including `binary`, `permissions`, `runtime_updates`, and `[pi.acp.proxy]`)
+#     (including `permissions`, `runtime_updates`, and `[pi.acp.proxy]`)
 #     require a service restart.
 #   - Other settings (including `[server].remote_uploads_url`, `[server].restart_command`,
 #     and `[auth]`) hot-reload automatically; changing `[auth].session_secret` invalidates
@@ -108,12 +108,13 @@ type = "local"
 # Set false to allow Pi npm network access on startup (default: true).
 # offline = false
 
-# Antigravity ACP runtime policy managed in YAAT's private Pi profile (not host Pi; restart required).
-# See docs/DEPLOY.md#optional-antigravity-acp-runtime for the Linux wrapper & hooks setup.
+# Antigravity ACP uses agy 1.5.28+ on the service PATH. Run `agy login` as the service
+# user or set GEMINI_API_KEY in the service environment. YAAT prepares the private
+# ACP home, stdio bridge, and hook. A stale [pi.acp].binary is ignored and warned about.
+# See docs/DEPLOY.md#optional-antigravity-acp-runtime (policy changes require a restart).
 # [pi.acp]
-# permissions = "auto_edit"  # default | auto_edit (recommended for agy acp) | yolo
+# permissions = "auto_edit"  # default | auto_edit | yolo
 # runtime_updates = "manual" # manual | notify | automatic
-# binary = "/absolute/path/to/yaat-agy-acp" # overrides AGY_ACP_BIN
 
 # Built-in loopback CCPA proxy for Antigravity ACP traffic (restart required).
 # An existing AGY_ACP_CCPA_BASE_URL environment variable takes precedence.

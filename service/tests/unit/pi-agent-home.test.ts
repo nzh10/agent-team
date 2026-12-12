@@ -6,6 +6,7 @@ import {
   DEFAULT_PI_SUBAGENTS_CONFIG,
   DEFAULT_SUBAGENT_TOOL_DESCRIPTION,
   prepareControlledPiAgentHome,
+  resolveBundledAcpEntry,
 } from "../../src/session/pi-agent-home";
 import { yaatLayout } from "../../src/storage/layout";
 import { testDirectory } from "./helpers/temp-directory";
@@ -144,4 +145,27 @@ it("refuses a linked extensions/subagent parent directory before unlinking a hos
   );
   expect(fs.lstatSync(hostLink).isSymbolicLink()).toBe(true);
   expect(fs.readFileSync(realHostTarget, "utf8")).toBe('{"waitTool":true}\n');
+});
+
+it("loads bundled ACP without provisioning a provider profile or mapping host login", () => {
+  const root = testDirectory("pi-agent-home-acp-");
+  const source = path.join(root, "agent");
+  const instance = path.join(root, "instance");
+  const provider = "antigravity-acp-provider";
+  const hostLogin = path.join(source, provider, "gemini");
+  fs.mkdirSync(hostLogin, { recursive: true });
+  const hostProfile = path.join(source, provider, "config.json");
+  fs.writeFileSync(hostProfile, '{"permissions":"default"}');
+
+  const prepare = () => prepareControlledPiAgentHome({}, instance, source);
+  const home = prepare();
+  expect(home.resolvedPackages.piAntigravityEntryPath).toBe(resolveBundledAcpEntry());
+  expect(fs.existsSync(path.join(home.piAgentDir, provider))).toBe(false);
+
+  const existing = path.join(home.piAgentDir, provider, "config.json");
+  fs.mkdirSync(path.dirname(existing));
+  fs.writeFileSync(existing, "{");
+  expect(prepare().resolvedPackages.piAntigravityEntryPath).toBe(resolveBundledAcpEntry());
+  expect(fs.readFileSync(existing, "utf8")).toBe("{");
+  expect(fs.readFileSync(hostProfile, "utf8")).toBe('{"permissions":"default"}');
 });

@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { PI_ACP_PACKAGE } from "./auth";
+import { PI_ACP_PACKAGE } from "../../acp-provider/constants";
 
 export type ProcessRow = {
   pid: number;
@@ -16,7 +16,7 @@ export type ProcessRow = {
 export type AcpProcessTarget = {
   /** Resolved directory of the installed ACP provider package. */
   providerDir?: string;
-  /** Resolved ACP runtime binary path (e.g. `[pi.acp].binary` / `AGY_ACP_BIN`). */
+  /** Resolved native agy executable. */
   binary?: string;
   /** Maximum time to wait for the ACP process tree to exit (default 4000 ms). */
   timeoutMs?: number;

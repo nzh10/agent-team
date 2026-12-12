@@ -4,6 +4,7 @@ import {
   utimesSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -13,6 +14,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readAcpSessionId } from "../../src/session/acp/checkpoint-reminder";
+import { yaatLayout } from "../../src/storage/layout";
 import { recordUsage, withLedger } from "../../src/usage/ledger";
 import { syncAcp, syncSources } from "../../src/usage/sync";
 import { queryUsage, usageObservation } from "../usage-fixtures";
@@ -90,12 +92,11 @@ beforeEach(() => {
   vi.stubEnv("HOME", home);
   vi.stubEnv("USERPROFILE", home);
   vi.stubEnv("AGENT_TEAM_BASE_DIR", join(home, ".yaat"));
-  registry = join(home, ".yaat/state/pi-home/antigravity-acp-provider/sessions.json");
-  const hostGemini = join(home, ".pi/agent/antigravity-acp-provider/gemini");
-  conversations = join(hostGemini, "antigravity-acp/conversations");
-  mkdirSync(dirname(registry), { recursive: true });
+  const layout = yaatLayout(join(home, ".yaat"));
+  registry = layout.acpSessionRegistry;
+  conversations = layout.acpConversationsDir;
+  mkdirSync(layout.acpProfileDir, { recursive: true });
   mkdirSync(conversations, { recursive: true });
-  symlinkSync(hostGemini, join(dirname(registry), "gemini"), "junction");
   writeRegistry([
     { piSessionId: piId, acpSessionId: acpId, acpModelId: "stale-model", cwd: sensitive },
     { piSessionId: otherPi, acpSessionId: otherAcp },
@@ -194,6 +195,16 @@ describe("readAcpUsage", () => {
       ...tokens,
     };
   }
+  it("does not read bound databases through the retired profile gemini junction", () => {
+    createDb(acpId, [[1, metadata(42, 0, scalar(2, 5))]]);
+    const layout = yaatLayout(join(home, ".yaat"));
+    const hostGemini = join(home, ".pi", "agent", "antigravity-acp-provider", "gemini");
+    mkdirSync(dirname(hostGemini), { recursive: true });
+    renameSync(layout.acpGeminiDir, hostGemini);
+    symlinkSync(hostGemini, join(layout.acpProfileDir, "gemini"), "junction");
+    expect(readAcpUsage(source())).toEqual({ status: "missing" });
+  });
+
   it("decodes and reopens native ACP counters once per bound session without pricing or exposing text", () => {
     const base = join(home, ".yaat");
     const sessions = join(base, "logs/pi-sessions/ws-sample");
@@ -547,14 +558,17 @@ describe("archived ACP pruning after ingestion", () => {
     writeRegistry([{ piSessionId: piId, acpSessionId: acpId }]);
     expect(syncAcp(base)).toBe(0);
     writeRegistry([]);
-    const hostRegistry = join(home, ".pi/agent/antigravity-acp-provider/sessions.json");
-    writeFileSync(hostRegistry, JSON.stringify([{ acpSessionId: acpId }]));
-    syncAcp(base);
-    expect(existsSync(file)).toBe(true);
-    rmSync(hostRegistry);
     rmSync(registry);
     for (const f of [file, file + "-wal", file + "-shm"])
       if (existsSync(f)) utimesSync(f, old, old);
+    const { acpGeminiDir } = yaatLayout(base);
+    const externalAcpHome = join(home, "external-acp-home");
+    renameSync(acpGeminiDir, externalAcpHome);
+    symlinkSync(externalAcpHome, acpGeminiDir, "junction");
+    syncAcp(base);
+    expect(existsSync(file)).toBe(true);
+    rmSync(acpGeminiDir);
+    renameSync(externalAcpHome, acpGeminiDir);
     const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
     try {
       expect(syncAcp(base)).toBe(0);

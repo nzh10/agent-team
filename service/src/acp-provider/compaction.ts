@@ -1,3 +1,4 @@
+import { prepareAgy } from "./home";
 import {
   buildSessionProjection,
   convertToLlm,
@@ -31,9 +32,8 @@ export function registerCompaction(pi: ExtensionAPI, runtime: AntigravityRuntime
       signal.throwIfAborted();
       const piSessionId = ctx.sessionManager.getSessionId();
       const previousAcpSessionId = runtime.getActiveAcpSessionId(piSessionId);
-      const apiKey = await ctx.modelRegistry.getApiKeyForProvider(PROVIDER_ID);
+      const credential = await prepareAgy(signal);
       signal.throwIfAborted();
-      if (!apiKey) throw new Error("Sign in with /login antigravity-acp before compacting.");
       const span = prepareSpan(event);
       const deadline = () => AbortSignal.any([signal, AbortSignal.timeout(CHECKPOINT_TIMEOUT_MS)]);
       const warm = reason !== "overflow" ? warmPrompt(event, span) : undefined;
@@ -45,7 +45,7 @@ export function registerCompaction(pi: ExtensionAPI, runtime: AntigravityRuntime
               span.branch,
               span.discardedCount,
               warm,
-              apiKey,
+              credential,
               deadline(),
             )
             .catch(() => undefined)
@@ -57,7 +57,7 @@ export function registerCompaction(pi: ExtensionAPI, runtime: AntigravityRuntime
           model,
           ctx.cwd,
           coldPrompt(event, span),
-          apiKey,
+          credential,
           deadline(),
         ));
       signal.throwIfAborted();

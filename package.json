@@ -10,7 +10,6 @@
   ],
   "scripts": {
     "build": "npm run build -w webview && npm run build -w service",
-    "ccpa-proxy": "node dist/ccpa-proxy.js",
     "test:fast": "node scripts/dev/run-tests.mjs root fast",
     "test": "node scripts/dev/run-tests.mjs root unit",
     "test:browser": "node scripts/dev/run-tests.mjs root browser",

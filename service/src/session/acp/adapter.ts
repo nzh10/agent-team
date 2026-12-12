@@ -1,8 +1,9 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { bypassLoopbackProxy } from "../../config/runtime";
-import * as path from "node:path";
 import { performance } from "node:perf_hooks";
-import { ACP, ACP_PREPARE_STEP, inspectAcpRuntime, login } from "./auth";
+import { ACP, ACP_PREPARE_STEP, login } from "../../acp-provider/constants";
+import { inspectAcpRuntime } from "../../acp-provider/agy";
+import { propagateAgyLogout } from "../../acp-provider/auth";
 import type { CcpaObservation, CcpaOperation, ProxyFailure } from "../../acp-proxy/limit-evidence";
 import type { CcpaProxy } from "../../acp-proxy/proxy";
 import { futureReset, notRecoverable } from "../../quota/reset";
@@ -18,31 +19,6 @@ const instructions = [
 export const providerInstructions = (id?: string) => (id === ACP ? instructions : undefined);
 export const allowsBoundarySteer = (id: string, acpBoundarySteer: boolean) =>
   id !== ACP || acpBoundarySteer;
-
-export const ACP_DYNAMIC_QUESTION_CAP_MS = 110_000;
-const ACP_DEADLINE_MARGIN_MS = 10_000;
-
-// The host proxy replaces the shared pi-bridge stanza; its timeout never comes from disk.
-export function acpOverlayTimeoutSeconds(env: NodeJS.ProcessEnv, platform = process.platform) {
-  if (
-    platform !== "linux" ||
-    !["yaat-agy-acp", "yaat-agy-acp-proxy.mjs"].includes(
-      path.basename(env.AGY_ACP_BIN?.trim() ?? ""),
-    ) ||
-    env.YAAT_AGY_MCP_TRANSPORT !== undefined
-  )
-    return undefined;
-  const raw = env.YAAT_AGY_MCP_TIMEOUT_SECONDS?.trim() ?? "1800";
-  const seconds = Number(raw);
-  return /^\d+$/.test(raw) && seconds >= 1 && seconds <= 86_400 ? seconds : undefined;
-}
-
-export function acpQuestionTimeoutCapMs(env: NodeJS.ProcessEnv): number {
-  const seconds = acpOverlayTimeoutSeconds(env);
-  if (seconds === undefined) return ACP_DYNAMIC_QUESTION_CAP_MS;
-  const safeMs = Math.max(1_000, seconds * 1000 - ACP_DEADLINE_MARGIN_MS);
-  return seconds <= 180 ? Math.min(ACP_DYNAMIC_QUESTION_CAP_MS, safeMs) : safeMs;
-}
 
 function atReceipt(failure: ProxyFailure) {
   return failure.status === 503
@@ -143,15 +119,19 @@ export class PiProviderAdapter {
 
   bind(
     env: NodeJS.ProcessEnv,
-    cwd: string,
     entry?: string,
-    error?: string,
     catalogOnly = false,
     usage?: { piSessionId: string; workspaceId?: string; record: UsageRecorder["recordUsage"] },
   ) {
     this.dispose();
-    const missing = `Antigravity ACP runtime is not ready. ${ACP_PREPARE_STEP}`;
-    this.readinessError = () => error ?? (inspectAcpRuntime(env, cwd).ready ? undefined : missing);
+    this.readinessError = () => {
+      try {
+        if (entry) propagateAgyLogout(env);
+      } catch {
+        return "Cannot synchronize agy logout. Check the host and private ACP home permissions.";
+      }
+      return inspectAcpRuntime(env).error;
+    };
     // Keep Pi offline during bootstrap when ACP is broken so startup does not hang probing it.
     if (entry && this.readinessError()) env.PI_OFFLINE = "1";
     if (entry) env.YAAT_PI_ANTIGRAVITY_ENTRY = entry;

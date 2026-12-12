@@ -82,7 +82,6 @@ export class Server {
   private readonly residency: HistoryResidency;
   private readonly transcript: TranscriptWire;
   private readonly schedules: ScheduleStore;
-  private readonly startupPiAcp: NonNullable<AppConfig["pi"]>["acp"];
 
   constructor(port: number, baseDir: string, webDir: string, deployTarget?: DeployTarget) {
     const layout = yaatLayout(baseDir);
@@ -92,9 +91,10 @@ export class Server {
     this.baseDir = baseDir;
     this.uploadsDir = layout.uploadsDir;
     ensurePrivateDir(this.uploadsDir, layout.root);
-    this.startupPiAcp = this.config.pi.acp ? { ...this.config.pi.acp } : undefined;
     this.telemetry = new TelemetryStore(baseDir, this.config.telemetry);
-    applyRuntimeEnvironment(this.config.server.proxy, this.config.pi.acp?.binary);
+    applyRuntimeEnvironment(this.config.server.proxy);
+    process.env.YAAT_ACP_PERMISSIONS = this.config.pi.acp?.permissions ?? "yolo";
+    process.env.YAAT_ACP_RUNTIME_UPDATES = this.config.pi.acp?.runtime_updates ?? "manual";
 
     this.push = new PushStore(baseDir);
     this.cues = new PushCues(
@@ -182,7 +182,6 @@ export class Server {
       registry: this.registry,
       asideHub: () => this.asideHub,
       config: () => this.config,
-      startupPiAcp: this.startupPiAcp,
       hostRegistry: this.hostRegistry,
       residency: this.residency,
       transcript: this.transcript,
@@ -367,7 +366,7 @@ export class Server {
   }
 
   private async startRuntime(): Promise<void> {
-    const proxy = this.startupPiAcp?.proxy;
+    const proxy = this.config.pi.acp?.proxy;
     if (proxy?.enabled !== false) {
       this.ccpaProxy = await startCcpaProxy({
         baseDir: this.baseDir,
@@ -471,7 +470,7 @@ export class Server {
         const next = loadConfig(this.baseDir);
         // Service-level environment is fixed for the lifetime of this process.
         next.server.proxy = this.config.server.proxy;
-        if (next.pi) next.pi.acp = this.startupPiAcp ? { ...this.startupPiAcp } : undefined;
+        next.pi.acp = this.config.pi.acp;
         this.config = next;
       } catch (error) {
         return this.wsHub.broadcastError(

@@ -1,5 +1,5 @@
 import type * as SC from "../../../shared/session-context";
-import { ACP } from "../session/acp/auth";
+import { ACP } from "../acp-provider/constants";
 import { readAcpBindings } from "../storage/acp-registry";
 import { InvalidRegularFile, rejectRawDotSegments, yaatLayout } from "../storage/layout";
 import { readBounded } from "../storage/regular";

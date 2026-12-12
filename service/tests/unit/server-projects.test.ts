@@ -41,7 +41,8 @@ import { PiSession } from "../../src/session/pi";
 import { PiRpcClient } from "../../src/session/pi-rpc";
 import { PiRpcPlayer } from "../snap/pi-rpc-player";
 import { NATIVE_CODEX, type QuotaState } from "../../src/quota/schema";
-import { ACP, ACP_PREPARE_STEP } from "../../src/session/acp/auth";
+import { ACP, ACP_PREPARE_STEP } from "../../src/acp-provider/constants";
+import { agyStubEnv, installAgyStub } from "../agy-stub";
 import { RecordingSession, FakeSession } from "./fakes";
 import { historyMessage, userMessage } from "./helpers/history";
 import {
@@ -55,7 +56,14 @@ import {
 
 let launches: FakeSession[] = [];
 let sessionsByAgent = new Map<string, FakeSession>();
-const ENV_KEYS = ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"];
+const ENV_KEYS = [
+  "https_proxy",
+  "HTTPS_PROXY",
+  "http_proxy",
+  "HTTP_PROXY",
+  "YAAT_ACP_PERMISSIONS",
+  "YAAT_ACP_RUNTIME_UPDATES",
+];
 let savedEnv: Record<string, string | undefined>;
 const seededDirs = new Set<string>();
 const stopClients = new Set<() => Promise<void>>();
@@ -742,11 +750,11 @@ describe("server project boundaries", () => {
     );
   });
 
-  it("restores Pi runtime settings and clears reloadable options without changing startup ACP policy", async () => {
+  it("reloads Pi session settings without changing startup ACP policy or proxy", async () => {
     const { base, start, writeConfig } = seed({ piWorkers: true });
     vi.spyOn(LocalHost.prototype, "discoverPiModels").mockResolvedValue([]);
     writeConfig(
-      '[pi]\noffline = true\nexclude_packages = ["private-extension"]\n[pi.acp]\npermissions = "yolo"\n',
+      '[pi]\noffline = true\nexclude_packages = ["private-extension"]\n[pi.acp]\npermissions = "auto_edit"\nruntime_updates = "notify"\n[pi.acp.proxy]\nenabled = false\n',
     );
     vi.spyOn(LocalHost.prototype, "restoreSession").mockRestore();
     const { server } = await start();
@@ -754,9 +762,13 @@ describe("server project boundaries", () => {
     expect(pi.getState().config).toMatchObject({
       piOffline: true,
       piExcludePackages: ["private-extension"],
-      piAcp: { permissions: "yolo" },
     });
-    writeConfig("[server]\n");
+    const startupPolicy = { YAAT_ACP_PERMISSIONS: "auto_edit", YAAT_ACP_RUNTIME_UPDATES: "notify" };
+    expect(process.env).toMatchObject(startupPolicy);
+    expect(server["ccpaProxy"]).toBeUndefined();
+    writeConfig(
+      '[pi.acp]\npermissions = "default"\nruntime_updates = "automatic"\n[pi.acp.proxy]\nenabled = true\n',
+    );
     const updated = new Date(Date.now() + 5000);
     fs.utimesSync(path.join(base, "config.toml"), updated, updated);
     await vi.waitFor(
@@ -764,13 +776,11 @@ describe("server project boundaries", () => {
         expect(pi.getState().config).toMatchObject({
           piOffline: undefined,
           piExcludePackages: undefined,
-          piAcp: { permissions: "yolo" },
         }),
       { timeout: 3500 },
     );
-    expect(
-      server["registry"].root("ws-lead")!.resolveAgent()!.session.getState().config.piAcp,
-    ).toBeUndefined();
+    expect(process.env).toMatchObject(startupPolicy);
+    expect(server["ccpaProxy"]).toBeUndefined();
   });
 
   it("installs and refreshes standalone instructions on restore, detach, add and replace", async () => {
@@ -1435,10 +1445,8 @@ describe("server quota and retry wiring", () => {
     const { base, writeConfig, start } = seed();
     writeConfig("[pi]\n[pi.acp.proxy]\nenabled = false\n");
     const provider = ACP;
-    const runtime = path.join(base, "yaat-agy-acp");
-    const agyCli = path.join(base, "agy");
-    vi.stubEnv("AGY_ACP_BIN", runtime);
-    vi.stubEnv("YAAT_AGY_BIN", agyCli);
+    const agy = agyStubEnv(base);
+    for (const [key, value] of Object.entries(agy)) vi.stubEnv(key, value);
     vi.spyOn(LocalHost.prototype, "discoverPiModels").mockResolvedValue([
       { provider, id: `${provider}/gemini-4-neon`, modelId: "gemini-4-neon" },
     ]);
@@ -1490,8 +1498,7 @@ describe("server quota and retry wiring", () => {
     expect(agyUsageSpy).not.toHaveBeenCalled();
     expect(read.mock.calls.flat()).not.toContain(provider);
 
-    fs.writeFileSync(runtime, "", { mode: 0o755 });
-    fs.writeFileSync(agyCli, "", { mode: 0o755 });
+    installAgyStub(agy.YAAT_AGY_BIN);
     send({ type: "refresh_quota", force: true, providers: [provider] });
     await until(() => row(latest())?.availability === "available", "installed ACP quota");
     expect(agyUsageSpy).toHaveBeenCalledOnce();
@@ -1500,7 +1507,7 @@ describe("server quota and retry wiring", () => {
       windows: [{ label: "weekly", usedPct: 42 }],
     });
 
-    fs.unlinkSync(runtime);
+    fs.unlinkSync(agy.YAAT_AGY_BIN);
     send({ type: "refresh_quota", force: true, providers: [provider] });
     await until(() => row(latest())?.reason === "waiting for ACP setup", "removed ACP runtime");
 

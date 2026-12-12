@@ -20,15 +20,9 @@ import {
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { createHash } from "node:crypto";
 
-import { inspectAntigravityAuth, type AntigravityAuthHealth } from "./acp/antigravity";
 import { AntigravityAcpConnection, type AntigravityConnectionOptions } from "./acp/connection";
-import { providerAcpDirectory, providerAcpEnvironment } from "./acp/credential-storage";
 import { abortError, AntigravityAcpError } from "./acp/errors";
-import {
-  nativeAgyPermissionPolicy,
-  nativeAgySupportsMcpHttp,
-  resolveNativeAgy,
-} from "./acp/native-cli";
+import { nativeAgyPermissionPolicy } from "./acp/native-cli";
 import { contextOverflow, quotaExhaustion } from "./acp/quota";
 import {
   confirmsPermissionMode,
@@ -48,9 +42,9 @@ import {
   PERMISSION_RESULT_KIND,
   PERMISSION_TOOL_NAME,
 } from "./constants";
-export { MANAGED_AUTH_MARKER, PERMISSION_RESULT_KIND, PERMISSION_TOOL_NAME } from "./constants";
+export { PERMISSION_RESULT_KIND, PERMISSION_TOOL_NAME } from "./constants";
 import { mapSessionUpdate } from "./acp/events";
-import { credentialIdentity, isGoogleLoginMarker } from "./auth";
+import { prepareAgy, agyLaunch, type AgySession } from "./home";
 import {
   PiMcpBridge,
   piToolFingerprint,
@@ -195,7 +189,6 @@ export type AntigravityConnectionFactory = (
 ) => AntigravityAcpConnection;
 
 export class AntigravityRuntime {
-  private readonly nativeCliPath = process.env.AGY_ACP_CLI;
   private readonly bindings = new Map<string, Promise<Binding>>();
   private readonly resolvedBindings = new Set<Binding>();
   private readonly bindingPromises = new WeakMap<Binding, Promise<Binding>>();
@@ -234,9 +227,7 @@ export class AntigravityRuntime {
     const defaultStore = connectionFactory === undefined;
     this.permissionMode = permissionMode;
     this.toolActivityMode = options?.toolActivityMode ?? "compact";
-    this.sessionStore = this.usesNativeCli
-      ? undefined
-      : (sessionStore ?? (defaultStore ? new AcpSessionStore() : undefined));
+    this.sessionStore = sessionStore ?? (defaultStore ? new AcpSessionStore() : undefined);
     this.maxBindings = positiveInt(
       options?.maxBindings ?? process.env.PI_ANTIGRAVITY_MAX_BINDINGS,
       DEFAULT_MAX_BINDINGS,
@@ -247,16 +238,6 @@ export class AntigravityRuntime {
       DEFAULT_BINDING_IDLE_MS,
       1,
     );
-  }
-
-  get usesNativeCli(): boolean {
-    return this.nativeCliPath !== undefined;
-  }
-
-  nativeCliCommand(): string | undefined {
-    return this.nativeCliPath === undefined
-      ? undefined
-      : resolveNativeAgy(this.nativeCliPath).command;
   }
 
   stream(
@@ -298,18 +279,15 @@ export class AntigravityRuntime {
     return writer;
   }
 
-  async discoverModels(apiKey: string | undefined, signal?: AbortSignal): Promise<AcpModelInfo[]> {
-    if (this.usesNativeCli) apiKey = undefined;
+  async discoverModels(signal?: AbortSignal): Promise<AcpModelInfo[]> {
     this.assertActive();
     const epoch = this.bindingEpoch;
     if (signal?.aborted) throw abortError();
     this.assertEpoch(epoch);
     const cwd = resolveUtilityCwd();
-    const connection = this.createConnection({ cwd }, apiKey);
+    const connection = this.createConnection({ cwd }, await prepareAgy(signal));
     try {
-      const initialize = await connection.initialize(signal);
-      this.assertEpoch(epoch);
-      await authenticateForCredential(connection, initialize, apiKey, signal);
+      await connection.initialize(signal);
       this.assertEpoch(epoch);
       const session = await connection.newSession(cwd, signal);
       this.assertEpoch(epoch);
@@ -317,10 +295,6 @@ export class AntigravityRuntime {
     } finally {
       await connection.close();
     }
-  }
-
-  inspectLocalAuth(): AntigravityAuthHealth {
-    return inspectAntigravityAuth(providerAcpDirectory());
   }
 
   getPermissionMode(): PermissionMode {
@@ -337,9 +311,8 @@ export class AntigravityRuntime {
           if (binding.mode === mode && this.confirmedMode(binding) === mode) return;
           // Native yolo is process-wide; an ACP mode update cannot add or remove its launch flag.
           if (
-            this.usesNativeCli &&
             nativeAgyPermissionPolicy(binding.mode).skipPermissions !==
-              nativeAgyPermissionPolicy(mode).skipPermissions
+            nativeAgyPermissionPolicy(mode).skipPermissions
           ) {
             await this.invalidateBinding(binding);
             return;
@@ -510,15 +483,14 @@ export class AntigravityRuntime {
     branch: Message[],
     discardedCount: number,
     prompt: string,
-    apiKey: string | undefined,
+    credential: AgySession,
     signal: AbortSignal,
   ): Promise<SummaryResult | undefined> {
     const key = `sid:${piSessionId}`;
     const epoch = this.bindingEpoch;
     const sessionEpoch = this.sessionEpoch(key);
     const history = nonSystemMessages(branch);
-    const credential = this.usesNativeCli ? undefined : apiKey;
-    const credentialId = credentialIdentity(credential);
+    const { credentialId } = credential;
     const existing = this.bindings.get(key);
     this.retainBusyKey(key);
     try {
@@ -616,7 +588,7 @@ export class AntigravityRuntime {
     model: AntigravityModel,
     cwd: string,
     prompt: string,
-    apiKey: string | undefined,
+    credential: AgySession,
     signal: AbortSignal,
   ): Promise<SummaryResult> {
     signal.throwIfAborted();
@@ -629,7 +601,7 @@ export class AntigravityRuntime {
         key,
         model,
         resolveAcpModelId(model, "low"),
-        this.usesNativeCli ? undefined : apiKey,
+        credential,
         undefined,
         [],
         signal,
@@ -723,12 +695,12 @@ export class AntigravityRuntime {
       this.assertSessionEpoch(key, epoch, sessionEpoch);
       const tools = context.tools ?? [];
       const acpModelId = resolveAcpModelId(model, options.reasoning);
-      const apiKey = this.usesNativeCli ? undefined : options.apiKey;
+      const credential = await prepareAgy(options.signal);
       let binding = await this.getBinding(
         key,
         model,
         acpModelId,
-        apiKey,
+        credential,
         writer,
         tools,
         options.signal,
@@ -747,7 +719,7 @@ export class AntigravityRuntime {
           key,
           model,
           acpModelId,
-          apiKey,
+          credential,
           writer,
           tools,
           options.signal,
@@ -759,7 +731,7 @@ export class AntigravityRuntime {
           key,
           model,
           acpModelId,
-          apiKey,
+          credential,
           writer,
           tools,
           options.signal,
@@ -827,7 +799,7 @@ export class AntigravityRuntime {
             key,
             model,
             acpModelId,
-            apiKey,
+            credential,
             writer,
             tools,
             options.signal,
@@ -898,7 +870,7 @@ export class AntigravityRuntime {
           key,
           model,
           acpModelId,
-          apiKey,
+          credential,
           writer,
           tools,
           options.signal,
@@ -920,7 +892,7 @@ export class AntigravityRuntime {
             key,
             model,
             acpModelId,
-            apiKey,
+            credential,
             writer,
             tools,
             options.signal,
@@ -1219,13 +1191,13 @@ export class AntigravityRuntime {
     key: string,
     model: AntigravityModel,
     acpModelId: string,
-    apiKey: string | undefined,
+    credential: AgySession,
     writer: PiEventWriter | undefined,
     tools: Context["tools"],
     signal?: AbortSignal,
     checkpoint?: CheckpointBindingOptions,
   ): Promise<Binding> {
-    const credentialId = credentialIdentity(apiKey);
+    const { credentialId } = credential;
     for (;;) {
       this.assertActive();
       const existing = this.bindings.get(key);
@@ -1250,8 +1222,7 @@ export class AntigravityRuntime {
         key,
         model,
         acpModelId,
-        apiKey,
-        credentialId,
+        credential,
         writer,
         tools ?? [],
         () => created,
@@ -1270,8 +1241,7 @@ export class AntigravityRuntime {
     key: string,
     _model: AntigravityModel,
     acpModelId: string,
-    apiKey: string | undefined,
-    credentialId: string,
+    credential: AgySession,
     writer: PiEventWriter | undefined,
     tools: NonNullable<Context["tools"]>,
     getEntryPromise: () => Promise<Binding>,
@@ -1287,47 +1257,36 @@ export class AntigravityRuntime {
     let bridge: PiMcpBridge | undefined;
     const epoch = this.bindingEpoch;
     const sessionEpoch = this.sessionEpoch(key);
-    const nativeMode = this.usesNativeCli ? this.permissionMode : undefined;
-    const connection = this.createConnection(
-      {
-        cwd,
-        ...(checkpoint && { checkpoint: true }),
-        handlers: {
-          onUpdate: (notification) => this.consumeUpdate(binding, notification),
-          onPermission: (request) => this.requestPermission(binding, request),
-        },
-      },
-      apiKey,
-      nativeMode,
-    );
+    const { credentialId } = credential;
+    const nativeMode = this.permissionMode;
+    let connection: AntigravityAcpConnection | undefined;
     try {
-      const initialize = await connection.initialize(signal);
-      this.assertSessionEpoch(key, epoch, sessionEpoch);
-      await authenticateForCredential(connection, initialize, apiKey, signal);
-      this.assertSessionEpoch(key, epoch, sessionEpoch);
-      const advertisedMcpHttp = initialize.agentCapabilities?.mcpCapabilities?.http;
-      const mcpHttp = this.usesNativeCli
-        ? nativeAgySupportsMcpHttp(advertisedMcpHttp)
-        : advertisedMcpHttp === true;
-      const omittedTools = mcpHttp
-        ? planToolProjection(tools)
-        : tools
-            .filter((tool) => tool.name !== PERMISSION_TOOL_NAME)
-            .map((tool) => ({
-              name: tool.name,
-              reason: "Agent did not advertise MCP over HTTP",
-            }));
-      let mcpServer;
-      if (tools.length > 0 && mcpHttp) {
+      const omittedTools = planToolProjection(tools);
+      if (tools.length > 0) {
         bridge = new PiMcpBridge({
           tools,
           onCall: (invocation) => this.requestPiTool(binding, invocation),
           isBuiltinTool: (name) =>
             piSessionId !== undefined && this.sessionBuiltinTools.get(piSessionId)?.(name) === true,
         });
-        mcpServer = await bridge.start();
       }
-      const mcpServers = mcpServer ? [mcpServer] : [];
+      const bridgeEnv = await bridge?.start();
+      this.assertSessionEpoch(key, epoch, sessionEpoch);
+      connection = this.createConnection(
+        {
+          cwd,
+          ...(checkpoint && { checkpoint: true }),
+          handlers: {
+            onUpdate: (notification) => this.consumeUpdate(binding, notification),
+            onPermission: (request) => this.requestPermission(binding, request),
+          },
+        },
+        credential,
+        nativeMode,
+        bridgeEnv,
+      );
+      const initialize = await connection.initialize(signal);
+      this.assertSessionEpoch(key, epoch, sessionEpoch);
       const saved =
         piSessionId && !this.discardedSessions.has(piSessionId)
           ? this.sessionStore?.get(piSessionId)
@@ -1341,12 +1300,7 @@ export class AntigravityRuntime {
       ) {
         if (initialize.agentCapabilities?.sessionCapabilities?.resume) {
           try {
-            const resumed = await connection.resumeSession(
-              saved.acpSessionId,
-              cwd,
-              mcpServers,
-              signal,
-            );
+            const resumed = await connection.resumeSession(saved.acpSessionId, cwd, [], signal);
             session = { sessionId: saved.acpSessionId, ...resumed };
             restored = true;
           } catch {
@@ -1355,12 +1309,7 @@ export class AntigravityRuntime {
         }
         if (!session && initialize.agentCapabilities?.loadSession === true) {
           try {
-            const loaded = await connection.loadSession(
-              saved.acpSessionId,
-              cwd,
-              mcpServers,
-              signal,
-            );
+            const loaded = await connection.loadSession(saved.acpSessionId, cwd, [], signal);
             session = { sessionId: saved.acpSessionId, ...loaded };
             restored = true;
           } catch {
@@ -1373,9 +1322,9 @@ export class AntigravityRuntime {
           "protocol",
           "Saved Antigravity session cannot be restored for checkpointing",
         );
-      session ??= await connection.newSession(cwd, signal, mcpServers);
+      session ??= await connection.newSession(cwd, signal);
       this.assertSessionEpoch(key, epoch, sessionEpoch);
-      const mode = nativeMode ?? this.permissionMode;
+      const mode = nativeMode;
       const acpPolicy = this.acpPermissionPolicy(mode);
       const modeId = permissionModeId(session, acpPolicy);
       if (modeId === undefined) {
@@ -1433,7 +1382,7 @@ export class AntigravityRuntime {
         inferences: 0,
         toolBatchTimer: undefined,
         bridge,
-        mcpHttp,
+        mcpHttp: !!bridgeEnv,
         toolFingerprint: piToolFingerprint(tools),
         omittedTools,
         turnCompletion: undefined,
@@ -1464,7 +1413,7 @@ export class AntigravityRuntime {
         .catch(() => undefined);
       return createdBinding;
     } catch (error) {
-      await Promise.allSettled([connection.close(), bridge?.close() ?? Promise.resolve()]);
+      await Promise.allSettled([connection?.close(), bridge?.close() ?? Promise.resolve()]);
       throw error;
     }
   }
@@ -1746,7 +1695,7 @@ export class AntigravityRuntime {
   }
 
   private acpPermissionPolicy(mode: PermissionMode): PermissionMode {
-    return this.usesNativeCli ? nativeAgyPermissionPolicy(mode).acpPolicy : mode;
+    return nativeAgyPermissionPolicy(mode).acpPolicy;
   }
 
   private confirmedMode(
@@ -1778,22 +1727,14 @@ export class AntigravityRuntime {
 
   private createConnection(
     options: AntigravityConnectionOptions,
-    apiKey?: string,
-    nativeMode?: PermissionMode,
+    credential: AgySession,
+    mode: PermissionMode = "default",
+    bridge?: NodeJS.ProcessEnv,
   ): AntigravityAcpConnection {
     this.assertActive();
-    const nativeCli =
-      this.nativeCliPath === undefined
-        ? undefined
-        : resolveNativeAgy(this.nativeCliPath, nativeMode);
-    const env = nativeCli
-      ? { ...(options.env ?? process.env) }
-      : providerAcpEnvironment(options.env);
-    if (apiKey && isGoogleLoginMarker(apiKey)) delete env.GEMINI_API_KEY;
     const connection = this.connectionFactory({
       ...options,
-      env,
-      ...(nativeCli ? { nativeCli } : {}),
+      ...agyLaunch(credential, mode, bridge),
     });
     this.activeConnections.add(connection);
     void connection.process.exited
@@ -1843,25 +1784,6 @@ function positiveInt(value: number | string | undefined, fallback: number, minim
   if (value === undefined || value === "") return fallback;
   const parsed = typeof value === "number" ? value : Number(value);
   return Number.isFinite(parsed) && parsed >= minimum ? Math.floor(parsed) : fallback;
-}
-
-async function authenticateForCredential(
-  connection: AntigravityAcpConnection,
-  initialize: InitializeResponse,
-  apiKey: string | undefined,
-  signal?: AbortSignal,
-): Promise<void> {
-  if (!apiKey || isGoogleLoginMarker(apiKey)) return;
-  const method = initialize.authMethods?.find((candidate) => {
-    const meta = candidate._meta;
-    return "api-key" in (meta ?? {}) || /api key/iu.test(candidate.name);
-  });
-  if (!method)
-    throw new AntigravityAcpError(
-      "auth",
-      "Antigravity ACP did not advertise API-key authentication",
-    );
-  await connection.authenticate({ methodId: method.id, _meta: { "api-key": apiKey } }, signal);
 }
 
 function adaptPromptToCapabilities(

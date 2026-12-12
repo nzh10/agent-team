@@ -1,4 +1,4 @@
-import { ACP } from "./acp/auth";
+import { ACP } from "../acp-provider/constants";
 import * as path from "node:path";
 import { readJson } from "../storage/atomic-write";
 import type { PiRpcClient, Payload } from "./pi-rpc";

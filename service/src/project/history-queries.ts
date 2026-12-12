@@ -3,7 +3,7 @@ import * as path from "path";
 import { QUOTA_STALE_AFTER, type QuotaState } from "../../../shared/quota";
 import { gitStatus, gitWorktrees } from "../repo/git";
 import { normalizeAcpNamedItems } from "../session/acp/adapter";
-import { ACP } from "../session/acp/auth";
+import { ACP } from "../acp-provider/constants";
 import {
   parseQueryClauses,
   type EntryInfo,

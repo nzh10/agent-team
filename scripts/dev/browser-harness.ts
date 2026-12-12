@@ -142,7 +142,7 @@ export function isolateBenchmarkRuntime(base: string): void {
     XDG_STATE_HOME: home,
     AGENT_TEAM_HOME: home,
     YAAT_PI_BIN: join(home, "missing-pi"),
-    AGY_ACP_BIN: join(home, "missing-acp"),
+    YAAT_AGY_BIN: join(home, "missing-agy"),
     VITEST: "true",
     GIT_CONFIG_NOSYSTEM: "1",
   });

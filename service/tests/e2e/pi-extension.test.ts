@@ -1,3 +1,4 @@
+import { stubAgy } from "../agy-stub";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
@@ -26,7 +27,8 @@ it(
     const piPackage = path.dirname(packageJSON);
     const bin = manifest(piPackage).bin?.pi;
     if (!bin) throw new Error("The pinned Pi package has no CLI entry");
-    const dir = testDirectory("yaat-staged-pi-");
+    const dir = path.join(testDirectory("yaat-staged-pi-"), "pi-home");
+    fs.mkdirSync(dir);
     fs.writeFileSync(
       path.join(dir, "settings.json"),
       JSON.stringify({
@@ -195,7 +197,7 @@ it(
           },
         });
       const rpc = spawnPi(bundle, "sessions", {
-        AGY_ACP_BIN: path.join(dir, "yaat-agy-acp"), // The fixture provider never spawns it.
+        ...stubAgy(dir),
         YAAT_PANEL_PORT: String(port),
         YAAT_PANEL_KEY: "staged",
         YAAT_PANEL_TOKEN: token,
@@ -238,6 +240,7 @@ it(
         const acpSessionId = randomUUID();
         const tape = acpTranscriptFile(acpSessionId);
         fs.mkdirSync(path.dirname(tape), { recursive: true });
+        fs.mkdirSync(path.dirname(acpSessionRegistry), { recursive: true });
         fs.writeFileSync(acpSessionRegistry, JSON.stringify([{ piSessionId, acpSessionId }]));
         fs.writeFileSync(tape, '{"type":"CHECKPOINT"}\n');
         const prompt = encodePiPairedPrompt(

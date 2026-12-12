@@ -23,6 +23,8 @@ const RELEASE_ARTIFACTS = [
   "pi-extension.mjs",
   "pi-antigravity-acp.mjs",
   "agy-acp-supervisor.mjs",
+  "agy-mcp-stdio.mjs",
+  "agy-hook.mjs",
 ];
 
 export type DeployPhase =
@@ -168,6 +170,7 @@ function checkInterrupted(
 }
 
 function assertArtifacts(dir: string, label: string): void {
+  // Rollback and recovery can select a generation built before the current artifact set.
   const required = label === "release" ? RELEASE_ARTIFACTS : ARTIFACTS;
   const missing = required.find((file) => !fs.existsSync(path.join(dir, file)));
   if (missing) throw new Error(`Missing ${label} artifact: ${missing}`);

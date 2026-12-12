@@ -3,8 +3,8 @@ import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
-import { resolveInstanceDir } from "../../src/storage/layout";
-import { hostPaths } from "../../src/storage/host-paths";
+import { acpProfileLayout, resolveInstanceDir, yaatLayout } from "../../src/storage/layout";
+import { hostAgyOauthTokenPath, hostPaths } from "../../src/storage/host-paths";
 import { checkoutGitEnv } from "./helpers/checkout-git";
 import { seedFile } from "./helpers/fs-test";
 
@@ -41,6 +41,22 @@ it("locates host profiles independently of the instance and honors the Codex ove
     vscodeServer: join(home, ".vscode-server"),
   });
   expect(hostPaths({ CODEX_HOME: "custom" }, home).codex).toBe("custom");
+});
+
+it("resolves the host agy token independently from the private ACP home and Pi registry", () => {
+  const home = resolve("host-home");
+  const env = { HOME: home, USERPROFILE: home, GEMINI_HOME: resolve("ignored-gemini-home") };
+  expect(hostAgyOauthTokenPath(env)).toBe(
+    join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+  );
+  const instance = yaatLayout(resolve("instance"));
+  const profile = acpProfileLayout(instance.piHomeDir);
+  expect(instance.acpGeminiDir).toBe(join(instance.stateDir, "acp-home"));
+  expect(profile.acpGeminiDir).toBe(instance.acpGeminiDir);
+  expect(instance.acpSessionRegistry).toBe(
+    join(instance.piHomeDir, "antigravity-acp-provider", "sessions.json"),
+  );
+  expect(profile.acpSessionRegistry).toBe(instance.acpSessionRegistry);
 });
 
 it("only stages allowlisted source roots; ignores instance data and misplaced artifacts", () => {

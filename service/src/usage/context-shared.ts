@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import type * as SC from "../../../shared/session-context";
 import { MODEL_OPTIONS } from "../config/presets";
-import { ACP } from "../session/acp/auth";
+import { ACP } from "../acp-provider/constants";
 import type { LifecycleRecord } from "../session/lifecycle";
 import { readRegularFromPinnedDir, readRegularUnderRoot, type PinnedDir } from "../storage/regular";
 export { assertNoSymlinkPath } from "../storage/regular";

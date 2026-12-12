@@ -33,6 +33,8 @@ function seedRelease(targetDir: string) {
     "pi-extension.mjs",
     "pi-antigravity-acp.mjs",
     "agy-acp-supervisor.mjs",
+    "agy-mcp-stdio.mjs",
+    "agy-hook.mjs",
     "webview/index.html",
   ])
     write(path.join(targetDir, file), "new");
@@ -185,8 +187,36 @@ describe.skipIf(process.platform === "win32")("two-version deploy", () => {
     expect(restart).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["agy-mcp-stdio.mjs", "agy-hook.mjs"])(
+    "rejects a new release missing %s before cutover",
+    async (missing) => {
+      await seedAll("gen-old", "gen-staged-fixture");
+      point("current", "gen-old");
+      const fixture = path.join(root, "gen-staged-fixture");
+      fs.rmSync(path.join(fixture, missing));
+      const npm = executable(
+        dir,
+        "npm",
+        `if [[ "$3" == "-w" && "$4" == "service" ]]; then
+  cp -R ${shellQuote(fixture)}/. "$YAAT_BUILD_OUT_DIR"
+fi`,
+      );
+      await expect(
+        forceRun("incomplete", {
+          stage: undefined,
+          request: enoent,
+          resolveBuildRuntime: () => ({ node: process.execPath, npm, pi: "", env: process.env }),
+        }),
+      ).rejects.toThrow(`Missing release artifact: ${missing}`);
+      expect(pointers()).toEqual(["gen-old", null]);
+      expect(restart).not.toHaveBeenCalled();
+    },
+  );
+
   it("rescues interrupted cutover before building, handles double-interrupt, hung socket, timeout, and first-deploy rollback", async () => {
     await seedAll("gen-first-prior", "gen-crashed0");
+    for (const file of ["agy-mcp-stdio.mjs", "agy-hook.mjs"])
+      fs.rmSync(path.join(root, "gen-first-prior", file));
     point("current", "gen-crashed0");
     writeDeployState("c0", "restarting", {
       mode: "force",

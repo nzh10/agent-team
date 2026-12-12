@@ -1,8 +1,6 @@
 import { execFile } from "node:child_process";
-import * as path from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { absoluteExecutable, executable, findExecutable } from "../config/runtime";
 import type { QuotaProviderAdapter } from "../quota/registry";
 import {
   label,
@@ -12,8 +10,8 @@ import {
   type QuotaSnapshot,
 } from "../quota/schema";
 import { normalizeAcpNamedItems } from "../session/acp/adapter";
-import { ACP, inspectAcpRuntime } from "../session/acp/auth";
-import { hostPaths } from "../storage/host-paths";
+import { ACP } from "../acp-provider/constants";
+import { inspectAcpRuntime, resolveAgyCliBinary } from "../acp-provider/agy";
 
 const execFileAsync = promisify(execFile);
 const AGY_USAGE_TIMEOUT_MS = 15_000;
@@ -47,23 +45,7 @@ export class AgyUnauthenticatedError extends Error {
   }
 }
 
-export function resolveAgyCliBinary(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const explicit = (env.YAAT_AGY_BIN ?? env.AGY_ACP_CLI)?.trim();
-  if (explicit !== undefined) {
-    return absoluteExecutable(explicit) && executable(explicit) ? explicit : undefined;
-  }
-  const names = process.platform === "win32" ? ["agy.exe", "agy.cmd", "agy"] : ["agy"];
-  for (const name of names) {
-    const found = findExecutable(name, env);
-    if (found) return found;
-  }
-  const localBin = path.join(path.dirname(hostPaths(env).gemini), ".local", "bin");
-  for (const name of names) {
-    const candidate = path.join(localBin, name);
-    if (executable(candidate)) return candidate;
-  }
-  return undefined;
-}
+export { resolveAgyCliBinary };
 
 export async function readAgyUsage(
   env: NodeJS.ProcessEnv = process.env,
@@ -143,8 +125,7 @@ export class AcpQuotaSource implements QuotaProviderAdapter<unknown> {
 
   constructor(
     private readonly configured: () => boolean = () => true,
-    private readonly runtimeReady: () => boolean = () =>
-      inspectAcpRuntime().ready && Boolean(resolveAgyCliBinary()),
+    private readonly runtimeReady: () => boolean = () => inspectAcpRuntime().ready,
   ) {}
 
   isConfigured(): boolean {

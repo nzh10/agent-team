@@ -23,7 +23,7 @@ import piTransientRetry, {
   normalizeTransientBackendError,
 } from "../../src/session/pi-transient-retry";
 import piBashTimeout from "../../src/session/pi-bash-timeout";
-import { ACP } from "../../src/session/acp/auth";
+import { ACP } from "../../src/acp-provider/constants";
 import {
   encodePiPairedPrompt,
   PI_PANEL_CONTEXT_TYPE,
@@ -170,17 +170,10 @@ it("leaves Pi compaction hooks to the ACP provider", { tags: ["fast"] }, async (
   expect(hooks.has("session_compact")).toBe(false);
 });
 
-function overlayEnv() {
-  vi.stubEnv("AGY_ACP_BIN", "/opt/bin/yaat-agy-acp");
-  vi.stubEnv("YAAT_AGY_MCP_TRANSPORT", undefined);
-  vi.stubEnv("YAAT_AGY_MCP_TIMEOUT_SECONDS", undefined);
-}
-
 it.skipIf(process.platform !== "linux").each(["~/bin/bash", "file:///bin/bash"])(
-  "uses the configured shell %s and the long overlay deadline only for ACP at execution time",
+  "uses the configured shell %s and the native agy deadline only for ACP at execution time",
   { tags: ["fast"] },
   async (shellPath) => {
-    overlayEnv();
     vi.stubEnv("HOME", "/");
     const h = await fixture(
       undefined,
@@ -220,24 +213,11 @@ it.skipIf(process.platform !== "linux").each(["~/bin/bash", "file:///bin/bash"])
   },
 );
 
-it.each([
-  ["dynamic", "YAAT_AGY_MCP_TRANSPORT", "http"],
-  ["invalid transport", "YAAT_AGY_MCP_TRANSPORT", "unknown"],
-  ["unconfigured", "AGY_ACP_BIN", undefined],
-  ["unknown runtime", "AGY_ACP_BIN", "/opt/bin/other"],
-  ["short deadline", "YAAT_AGY_MCP_TIMEOUT_SECONDS", "180"],
-  ["invalid deadline", "YAAT_AGY_MCP_TIMEOUT_SECONDS", "1800oops"],
-  ["child env", undefined, undefined],
-  ["child header", undefined, undefined],
-  ["custom bash", undefined, undefined],
-  ["inactive bash", undefined, undefined],
-  ["read-only", "YAAT_READ_ONLY", "1"],
-] as const)(
+it.each(["child env", "child header", "custom bash", "inactive bash", "read-only"] as const)(
   "preserves bash provenance and activation for %s",
   { tags: ["fast"] },
-  async (mode, key, value) => {
-    overlayEnv();
-    if (key) vi.stubEnv(key, value);
+  async (mode) => {
+    vi.stubEnv("YAAT_READ_ONLY", mode === "read-only" ? "1" : undefined);
     const source = mode === "custom bash" ? "custom.ts" : "builtin:bash";
     const active = mode === "inactive bash" || mode === "read-only" ? [] : ["bash"];
     const child = mode === "child env" ? "env" : mode === "child header" ? "header" : undefined;
@@ -694,11 +674,18 @@ it("projects string content and strips only the private binding when a section i
   expect(custom.details).toEqual({ reportId: "report" });
 });
 
+function checkpointHome(prefix: string) {
+  const home = join(testDirectory(prefix), "pi-home");
+  mkdirSync(home);
+  return home;
+}
+
 function checkpointFiles(dir: string, session: SessionManager) {
   const { acpSessionRegistry, acpTranscriptFile } = acpProfileLayout(dir);
   const id = "12345678-abcd-1234-1234-123456789abc";
   const file = acpTranscriptFile(id);
   mkdirSync(dirname(file), { recursive: true });
+  mkdirSync(dirname(acpSessionRegistry), { recursive: true });
   const bind = (acpSessionId: string) =>
     writeFileSync(
       acpSessionRegistry,
@@ -724,7 +711,7 @@ it("applies private project instructions to native Pi and the resumed ACP checkp
     expect(nativeOptions.sections.agent_team_panel).toContain(directive);
   });
 
-  const home = testDirectory("yaat-acp-project-");
+  const home = checkpointHome("yaat-acp-project-");
   const initial = SessionManager.create(lead.cwd, home);
   const user = (text: string): UserMessage => ({
     role: "user",
@@ -768,7 +755,7 @@ it("applies private project instructions to native Pi and the resumed ACP checkp
 });
 
 it("counts only complete native checkpoint records across reads", () => {
-  const dir = testDirectory("acp-cursor-");
+  const dir = checkpointHome("acp-cursor-");
   const session = SessionManager.create(dir, dir);
   const { file } = checkpointFiles(dir, session);
   const detector = acpCheckpointDetector(dir);
@@ -783,7 +770,7 @@ it("counts only complete native checkpoint records across reads", () => {
 });
 
 it("restores the same checkpointed image request after reload and rebinds a superseded report", async () => {
-  const dir = testDirectory("yaat-acp-checkpoint-");
+  const dir = checkpointHome("yaat-acp-checkpoint-");
   let session = SessionManager.create(dir, dir),
     hooks = await fixture(undefined, dir);
   const { file, bind } = checkpointFiles(dir, session);

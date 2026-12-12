@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { UsageObservation } from "../../../shared/usage";
 
-import { ACP } from "./acp/auth";
+import { ACP } from "../acp-provider/constants";
 
 const obj = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" ? (v as Record<string, unknown>) : {};

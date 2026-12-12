@@ -46,7 +46,6 @@ export interface WorkspaceHubDeps {
   registry: WorkspaceRegistry;
   asideHub?: () => AsideHub;
   config: () => AppConfig;
-  startupPiAcp: NonNullable<AppConfig["pi"]>["acp"];
   hostRegistry: HostRegistry;
   residency: HistoryResidency;
   transcript: TranscriptWire;
@@ -530,11 +529,7 @@ export class WorkspaceHub {
   }
 
   piConfig() {
-    const { proxy: _proxy, ...acp } = this.deps.startupPiAcp ?? {};
-    return {
-      ...piSessionConfig(this.deps.config()),
-      piAcp: this.deps.startupPiAcp ? acp : undefined,
-    };
+    return piSessionConfig(this.deps.config());
   }
 
   modelDiscoverySnapshot(): ModelDiscoverySnapshot {

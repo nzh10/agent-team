@@ -18,13 +18,9 @@ import { applyNonInteractiveGitEnv } from "./git-env";
 import { PI_CAPABILITIES, type BoundarySteer, type SessionEventMeta } from "./handle";
 import { HostSessionBase } from "./session-base";
 import { PanelBridge } from "./panel-bridge";
-import {
-  acpQuestionTimeoutCapMs,
-  allowsBoundarySteer,
-  PiProviderAdapter,
-  type PiFailure,
-} from "./acp/adapter";
-import { ACP, inspectAcpRuntime } from "./acp/auth";
+import { allowsBoundarySteer, PiProviderAdapter, type PiFailure } from "./acp/adapter";
+import { ACP, ACP_MCP_TIMEOUT_SECONDS } from "../acp-provider/constants";
+import { resolveAgyCliBinary } from "../acp-provider/agy";
 import type { AcpProcessTarget } from "./acp/process-exit";
 import { discoverLocalPiPackages, prepareControlledPiAgentHome } from "./pi-agent-home";
 import { PiExtensionUi } from "./pi-extension-ui";
@@ -505,7 +501,7 @@ export class PiSession extends HostSessionBase {
       else delete env.PI_OFFLINE;
 
       env.PI_ANTIGRAVITY_BINDING_IDLE_MS ??= "600000";
-      this.acpQuestionCapMs = acpQuestionTimeoutCapMs(env);
+      this.acpQuestionCapMs = (ACP_MCP_TIMEOUT_SECONDS - 10) * 1000;
       const extraArgs = options.piArgs ?? c.piArgs ?? [];
       const extensionsDisabled = extraArgs.some(
         (arg) => arg === "--no-extensions" || arg === "-ne",
@@ -517,9 +513,7 @@ export class PiSession extends HostSessionBase {
       env.YAAT_PI_ACP_BOUNDARY_STEER = acpBoundarySteer ? "1" : undefined;
       this.provider.bind(
         env,
-        cwd,
         providerEntry,
-        home?.providerError,
         options.catalogOnly,
         options.recordUsage && {
           piSessionId: id,
@@ -542,7 +536,7 @@ export class PiSession extends HostSessionBase {
           : providerEntry
             ? resolvePackageRoot(providerEntry)
             : undefined;
-      const acpBinary = inspectAcpRuntime(env, cwd).value || undefined;
+      const acpBinary = resolveAgyCliBinary(env);
       const acpTarget: AcpProcessTarget | undefined =
         acpProviderDir || acpBinary
           ? { providerDir: acpProviderDir, binary: acpBinary }

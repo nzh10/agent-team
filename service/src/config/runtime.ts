@@ -34,7 +34,7 @@ export interface AcpProxyConfig {
 }
 
 export interface AcpConfig {
-  binary?: string;
+  ignoredBinary?: true;
   permissions?: "default" | "auto_edit" | "yolo";
   runtime_updates?: "automatic" | "notify" | "manual";
   proxy?: AcpProxyConfig;
@@ -90,7 +90,6 @@ function readAcpProxy(input: unknown): AcpProxyConfig | undefined {
 export function readAcp(input: unknown): AcpConfig | undefined {
   if (input === undefined) return undefined;
   const raw = table(input, "pi.acp");
-  const { binary } = raw;
   const choice = <T extends string>(value: unknown, choices: readonly T[], message: string) => {
     if (value !== undefined && !choices.includes(value as T)) throw new RuntimeConfigError(message);
     return value as T | undefined;
@@ -105,19 +104,16 @@ export function readAcp(input: unknown): AcpConfig | undefined {
     ["manual", "notify", "automatic"],
     "pi.acp.runtime_updates must be manual, notify, or automatic",
   );
-  if (binary !== undefined && !absoluteExecutable(binary))
-    throw new RuntimeConfigError("pi.acp.binary must be an absolute executable path");
   const proxy = readAcpProxy(raw.proxy);
   return {
-    binary,
+    ...(Object.hasOwn(raw, "binary") && { ignoredBinary: true }),
     permissions,
     runtime_updates,
     ...(proxy && { proxy }),
   };
 }
 
-export function applyRuntimeEnvironment(proxy?: ProxyConfig, binary?: string) {
-  if (binary) process.env.AGY_ACP_BIN = binary;
+export function applyRuntimeEnvironment(proxy?: ProxyConfig) {
   const explicit = proxy && Object.keys(proxy).length > 0;
   if (
     !explicit &&

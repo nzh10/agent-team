@@ -11,7 +11,7 @@ const releaseMarker = (name) => ({
     build.onEnd(({ errors }) => {
       if (errors.length) built.delete(name);
       else built.add(name);
-      // The server and both standalone Pi extensions must be present.
+      // Both the server and standalone ESM bundles must be present.
       if (built.size === 2) fs.writeFileSync(path.join(outdir, "instance-layout-v1"), "");
     });
   },
@@ -63,7 +63,6 @@ const builds = [
     // The search index runs in a worker thread (history-service.ts).
     entryPoints: {
       server: "src/index.ts",
-      "ccpa-proxy": "src/acp-proxy/cli.ts",
       "usage-worker": "src/usage/worker.ts",
       "context-worker": "src/usage/context-worker.ts",
       "history-worker": "src/workspace/history-worker.ts",
@@ -82,6 +81,8 @@ const builds = [
       "pi-transient-retry": "src/session/pi-transient-retry.ts",
       "pi-antigravity-acp": "src/acp-provider/extension.ts",
       "agy-acp-supervisor": "src/acp-provider/acp/supervisor.mjs",
+      "agy-mcp-stdio": "src/acp-provider/mcp/stdio.ts",
+      "agy-hook": "src/acp-provider/acp/hook.ts",
     },
     format: "esm",
     // Pi's extension loader resolves these against the running host, not the release directory.

@@ -18,3 +18,7 @@ export function hostPaths(
     vscodeServer: join(home, ".vscode-server"),
   };
 }
+
+export function hostAgyOauthTokenPath(env: NodeJS.ProcessEnv = process.env): string {
+  return join(hostPaths(env).gemini, "antigravity-cli", "antigravity-oauth-token");
+}

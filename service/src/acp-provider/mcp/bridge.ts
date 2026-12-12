@@ -1,4 +1,3 @@
-import type { McpServer as AcpMcpServer } from "@agentclientprotocol/sdk/unstable";
 import type { Tool } from "@earendil-works/pi-ai";
 import {
   CallToolRequestSchema,
@@ -12,16 +11,13 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { Value } from "typebox/value";
 
 import { AntigravityAcpError } from "../acp/errors";
-import { PACKAGE_VERSION, PERMISSION_TOOL_NAME } from "../constants";
+import { ACP_MCP_TIMEOUT_SECONDS, PACKAGE_VERSION, PERMISSION_TOOL_NAME } from "../constants";
 import { projectToolSchema } from "./schema";
 
 const BODY_LIMIT = 1024 * 1024;
 const DEFAULT_PROGRESS_KEEPALIVE_MS = 15_000;
-// Antigravity's MCP client ends every tool call after 180 s ("MCP tool call to server ... timed out
-// after 3m0s"), and ACP offers no way to raise it. A longer bash `timeout` only loses the output, so
-// the bridge lowers it to leave room for returning the result. Progress keepalives are not known to
-// reset that deadline.
-export const BASH_TIMEOUT_CAP_SECONDS = 150;
+// Leave time to return the result before agy's static MCP deadline.
+export const BASH_TIMEOUT_CAP_SECONDS = ACP_MCP_TIMEOUT_SECONDS - 10;
 // Pi's built-in bash takes seconds and rejects a timeout whose milliseconds exceed setTimeout's limit.
 export const PI_BASH_MAX_TIMEOUT_SECONDS = 2_147_483_647 / 1000;
 
@@ -88,7 +84,7 @@ export class PiMcpBridge {
     return this.tools.length === 0;
   }
 
-  async start(): Promise<AcpMcpServer | undefined> {
+  async start() {
     if (this.empty) return undefined;
     if (this.server && this.url) return this.descriptor();
     this.server = createServer((request, response) => {
@@ -126,13 +122,11 @@ export class PiMcpBridge {
     });
   }
 
-  private descriptor(): AcpMcpServer {
+  private descriptor() {
     if (!this.url) throw new AntigravityAcpError("spawn", "MCP bridge is not listening");
     return {
-      type: "http",
-      name: "pi-bridge",
-      url: this.url,
-      headers: [{ name: "Authorization", value: `Bearer ${this.token}` }],
+      YAAT_MCP_BRIDGE_URL: this.url,
+      YAAT_MCP_BRIDGE_TOKEN: this.token,
     };
   }
 
@@ -227,7 +221,7 @@ export class PiMcpBridge {
           name: tool.piName,
           arguments: { ...args, timeout: BASH_TIMEOUT_CAP_SECONDS },
         });
-        const note = `Bridge note: timeout ${requested} s lowered to ${BASH_TIMEOUT_CAP_SECONDS} s, because Antigravity ends a tool call after 180 s. Run longer work in the background with a log file and read it back.`;
+        const note = `Bridge note: timeout ${requested} s lowered to ${BASH_TIMEOUT_CAP_SECONDS} s, because Antigravity ends a tool call after ${ACP_MCP_TIMEOUT_SECONDS} s. Run longer work in the background with a log file and read it back.`;
         return { ...result, content: [{ type: "text", text: note }, ...result.content] };
       } finally {
         extra.signal.removeEventListener("abort", stopKeepalive);

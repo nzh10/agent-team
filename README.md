@@ -183,11 +183,10 @@ If upgrading from a config with `[providers.*]`, migrate custom Pi providers to
 Pi home links `models.json`; start a new Pi process to pick up changes. Its
 `models-store.json` cache is separate and seeded from the user cache only once.
 YAAT owns its Pi `settings.json` and the ACP provider's `config.json` and
-`sessions.json`. New runtime Pi sessions share only the provider's explicit
-`antigravity-acp-provider/gemini` login directory with host Pi. After
-`/login antigravity-acp` in host Pi, start a new YAAT Pi session without
-redeploying. See [ACP login conflicts](docs/DEPLOY.md#optional-antigravity-acp-runtime)
-if both directories already contain local state.
+`sessions.json`. For optional Antigravity ACP, put `agy` 1.5.28 or later on the
+service's `PATH` and run `agy login` as the service user, or set `GEMINI_API_KEY`
+in the service environment. YAAT prepares its own private ACP home; no host Pi
+login or wrapper is needed. See [Antigravity ACP setup](docs/DEPLOY.md#optional-antigravity-acp-runtime).
 If a package is unsuitable for headless Pi on your machine, list it in
 `[pi].exclude_packages`.
 

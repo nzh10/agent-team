@@ -1,9 +1,8 @@
-import { lstatSync, realpathSync, unlinkSync } from "node:fs";
+import { lstatSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { hostPaths } from "../storage/host-paths";
-import { acpProfileLayout, yaatLayout } from "../storage/layout";
+import { yaatLayout } from "../storage/layout";
 import { readBounded } from "../storage/regular";
 import { readWorkspaceMetadata } from "../workspace/state";
 
@@ -44,30 +43,24 @@ export function pruneArchivedAcp(baseDir: string, ledger: DatabaseSync): void {
   }
   if (!archived.size) return;
   const dir = layout.acpConversationsDir;
-  const host = acpProfileLayout(hostPaths().piAgent);
-  const gemini = dirname(dirname(dir));
-  let hostRegistry: string | undefined;
   try {
     if (
       ![
+        layout.root,
         layout.stateDir,
         layout.piHomeDir,
-        dirname(layout.acpSessionRegistry),
+        layout.acpProfileDir,
+        layout.acpGeminiDir,
         dirname(dir),
         dir,
       ].every((p) => lstatSync(p).isDirectory())
     )
       return;
-    if (lstatSync(gemini).isSymbolicLink()) {
-      if (realpathSync(gemini) !== realpathSync(dirname(dirname(host.acpConversationsDir)))) return;
-      hostRegistry = host.acpSessionRegistry;
-    }
   } catch {
     return;
   }
   const bindings = registered(layout.acpSessionRegistry);
-  const hostBindings = hostRegistry ? registered(hostRegistry) : new Set<string>();
-  if (!bindings || !hostBindings) return;
+  if (!bindings) return;
   const candidates = ledger.prepare(`
     SELECT c.session, c.idx, min(w.workspace) AS owner FROM acp_cursor c
     JOIN usage_workspace w ON w.session=c.session COLLATE NOCASE AND w.source='acp'
@@ -83,8 +76,7 @@ export function pruneArchivedAcp(baseDir: string, ledger: DatabaseSync): void {
       !uuid.test(session) ||
       typeof owner !== "string" ||
       !archived.has(owner) ||
-      bindings.has(session.toLowerCase()) ||
-      hostBindings.has(session.toLowerCase())
+      bindings.has(session.toLowerCase())
     )
       continue;
     try {
@@ -117,7 +109,6 @@ export function pruneArchivedAcp(baseDir: string, ledger: DatabaseSync): void {
       // Recheck ownership after verification, which may scan many inference rows.
       if (
         registered(layout.acpSessionRegistry)?.has(session.toLowerCase()) !== false ||
-        (hostRegistry && registered(hostRegistry)?.has(session.toLowerCase()) !== false) ||
         !Array.from(readWorkspaceMetadata(baseDir)).some(
           (ws) =>
             ws.id === owner &&

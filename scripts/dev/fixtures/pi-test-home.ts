@@ -9,7 +9,6 @@ import {
   prepareControlledPiAgentHome as preparePiHome,
   writeHomeSettings,
   modelSettings,
-  type HomeConfig,
   type PiPackageEntry,
 } from "../../../service/src/session/pi-agent-home";
 export type PrepareControlledPiAgentHomeOptions = {
@@ -19,7 +18,6 @@ export type PrepareControlledPiAgentHomeOptions = {
   packages?: readonly PiPackageEntry[];
   excludePackages?: string[];
   offline?: boolean;
-  piAcp?: HomeConfig["piAcp"];
   isolateGeminiHome?: boolean;
   sourceGeminiDir?: string;
 };
@@ -31,9 +29,8 @@ export function prepareControlledPiAgentHome(options: PrepareControlledPiAgentHo
     packages: piPackages,
     excludePackages: piExcludePackages,
     offline: piOffline,
-    piAcp,
   } = options;
-  const config = { piPackages, piExcludePackages, piOffline, piAcp };
+  const config = { piPackages, piExcludePackages, piOffline };
   const prepare = () => {
     if (mode === "runtime") {
       if (!dataDir) throw new Error("dataDir is required for a runtime PI_CODING_AGENT_DIR");
@@ -57,7 +54,7 @@ export function prepareControlledPiAgentHome(options: PrepareControlledPiAgentHo
       Object.entries(settings).filter(([key]) => modelSettings.includes(key)),
     );
     if (settings.packages) allowed.packages = settings.packages;
-    const home = writeHomeSettings(dir, source, config, allowed, dir);
+    const home = writeHomeSettings(dir, source, config, allowed);
     home.env.PI_SUBAGENTS_TEMP_ROOT = fresh("agent-team-pi-subagents-tmp-");
     return home;
   };

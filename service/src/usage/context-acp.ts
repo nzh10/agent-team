@@ -1,10 +1,8 @@
 import type * as SC from "../../../shared/session-context";
-import * as path from "node:path";
 import type { UsageObservation } from "../../../shared/usage";
 import { readLifecycle } from "../session/lifecycle";
 import { readAcpBindings } from "../storage/acp-registry";
 import * as regular from "../storage/regular";
-import { hostPaths } from "../storage/host-paths";
 import * as layout from "../storage/layout";
 import * as shared from "./context-shared";
 import {
@@ -263,10 +261,7 @@ function scanTranscript(
   }
 }
 
-/**
- * Pin the ACP profile root, then its `gemini` child without following links; a `gemini`
- * junction is accepted only for the approved host `gemini` dir. Absent/rejected -> null; `fn` errors propagate.
- */
+/** Pin the private ACP home without following links. Absent/rejected -> null; `fn` errors propagate. */
 export function withVerifiedAcpRoot<T>(
   baseDir: string,
   fn: (pinned: regular.PinnedDir) => T,
@@ -277,39 +272,8 @@ export function withVerifiedAcpRoot<T>(
     return fn(pinned);
   };
   try {
-    return regular.withPinnedDirUnderRoot(
-      layout.yaatLayout(baseDir).root,
-      layout.yaatLayout(baseDir).acpProfileDir,
-      (pinnedProfile) => {
-        try {
-          return regular.openChildDirNoFollow(pinnedProfile, layout.ACP_GEMINI_DIR, tracked);
-        } catch (error) {
-          if (fnEntered) throw error;
-          const code = errCode(error);
-          const isInvalid = error instanceof regular.InvalidRegularFile;
-          if (!isInvalid && code !== "ELOOP" && code !== "ENOTDIR") throw error;
-          try {
-            const linkTarget = regular.readChildSymlinkFromPinnedDir(
-              pinnedProfile,
-              layout.ACP_GEMINI_DIR,
-            );
-            if (linkTarget !== null) {
-              regular.rejectRawDotSegments(linkTarget);
-              const expected = layout.acpProfileLayout(hostPaths().piAgent).acpGeminiDir;
-              if (path.resolve(pinnedProfile.canonicalPath, linkTarget) === expected)
-                return regular.withPinnedDirUnderRoot(hostPaths().piAgent, expected, tracked);
-            }
-          } catch (linkError) {
-            if (
-              fnEntered ||
-              (!isAbsentOrRejectedPathError(linkError) && errCode(linkError) !== "EINVAL")
-            )
-              throw linkError;
-          }
-          return null as unknown as T;
-        }
-      },
-    );
+    const { root, acpGeminiDir } = layout.yaatLayout(baseDir);
+    return regular.withPinnedDirUnderRoot(root, acpGeminiDir, tracked);
   } catch (error) {
     if (fnEntered) throw error;
     if (isAbsentOrRejectedPathError(error)) return null;

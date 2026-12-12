@@ -1,3 +1,4 @@
+import { stubAgy } from "../agy-stub";
 import { appServerConnection } from "./app-server-connection";
 // Snap fixtures: scripted Codex and Pi tapes replayed
 // through the real session and workspace.
@@ -329,6 +330,7 @@ async function replayPi(
     rec.header.model || DEFAULT_MODEL.pi,
     context?.contextWindow ?? 1000,
   );
+  const env = stubAgy(dir);
   const sessions: PiSession[] = [];
   const events: StreamEvent[] = [];
   const states: string[] = [];
@@ -351,8 +353,7 @@ async function replayPi(
             recordUsage: this.workspaceUsageRecorder(config.workspaceId)?.recordUsage,
             rpcFactory: player.connect,
             readyTimeoutMs: 1500,
-            // RPC is replayed; readiness needs an executable but never launches it.
-            env: { AGY_ACP_BIN: process.execPath },
+            env,
           },
         );
         sessions.push(session);

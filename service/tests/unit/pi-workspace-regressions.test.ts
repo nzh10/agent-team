@@ -1,3 +1,4 @@
+import { stubAgy } from "../agy-stub";
 import { deferred } from "./helpers/async";
 import { proxyFixture, postOp, expectPaused } from "./helpers/ccpa-proxy";
 import { performance } from "node:perf_hooks";
@@ -349,7 +350,7 @@ function acpHarness(provider: PiProviderAdapter) {
   return piHarness(files, {
     startupModel,
     models: [startupModel],
-    options: { provider, env: { AGY_ACP_BIN: process.execPath, AGY_ACP_CCPA_BASE_URL: undefined } },
+    options: { provider, env: { ...stubAgy(files.tempDir()), AGY_ACP_CCPA_BASE_URL: undefined } },
   });
 }
 
@@ -914,7 +915,7 @@ it("classifies only the last primary response matching the recorded ACP reply", 
   const model = "gemini-4-neon",
     variant = model + "-high",
     sidecar = "gemini-2.5-flash-lite";
-  provider.bind({}, ".");
+  provider.bind({});
   const begin = () => provider.begin("antigravity-acp", model, [variant]);
   const status = (code: number, requestModel = variant) =>
     observe(stream)(ccpaObservation(stream, requestModel, code, {}));
@@ -963,13 +964,14 @@ it("forwards runtime-resolved ACP provider directory and binary path to isolateA
   fs.writeFileSync(entry, "export {};\n");
   const route = privateAcpRoute();
   const startupModel = { provider: "antigravity-acp", id: "gemini-4-neon" };
+  const env = stubAgy(files.tempDir());
   const h = piHarness(files, {
     startupModel,
     models: [startupModel],
     config: { piAntigravityEntryPath: entry },
     options: {
       provider: route.provider,
-      env: { AGY_ACP_BIN: process.execPath, AGY_ACP_CCPA_BASE_URL: undefined },
+      env: { ...env, AGY_ACP_CCPA_BASE_URL: undefined },
     },
   });
   await h.session.send("A");
@@ -986,25 +988,25 @@ it("forwards runtime-resolved ACP provider directory and binary path to isolateA
   });
   h.clients[0].event(piFrame("agent_settled"));
   await vi.waitFor(() => expect(isolate).toHaveBeenCalledOnce());
-  expect(isolate).toHaveBeenCalledWith({ providerDir: pkgRoot, binary: process.execPath });
+  expect(isolate).toHaveBeenCalledWith({ providerDir: pkgRoot, binary: env.YAAT_AGY_BIN });
 });
 
 it("parses POSIX/Windows process snapshots and identifies only direct ACP supervisor roots", () => {
   const posixDir = "/Users/Alice Smith/My Packages/acp-provider";
-  const posixBin = "/Users/Alice Smith/My Tools/custom acp launcher";
+  const posixBin = "/Users/Alice Smith/My Tools/agy";
   const posixRows = parsePosixSnapshot(
     [
       "  100     1   100 Ss   /Users/Alice Smith/bin/node /opt/pi/cli.js --mode rpc",
-      `  110   100   100 S    /bin/zsh -c rg ${posixDir}/src/acp/supervisor.mjs`,
+      `  110   100   100 S    /bin/zsh -c rg ${posixDir}/agy-acp-supervisor.mjs`,
       `  111   100   100 S    /bin/cat ${posixDir}/README.md`,
-      `  112   100   100 S    /usr/local/bin/node /tmp/ordinary-tool.mjs --command ${posixBin}`,
+      `  112   100   100 S    /usr/local/bin/node /tmp/ordinary-tool.mjs --command ${posixBin} acp`,
       `  113   100   100 S    ${posixBin} --help`,
       "  120   100   120 Ss   /usr/local/bin/node /opt/jobs/runner.mjs /tmp/job.json",
-      `  121   120   121 Ss   /usr/local/bin/node ${posixDir}/src/acp/supervisor.mjs --command ${posixBin}`,
+      `  121   120   121 Ss   /usr/local/bin/node ${posixDir}/agy-acp-supervisor.mjs --command ${posixBin} acp`,
       `  140   100   140 Z+   `,
-      `  200   100   200 Ss   /Users/Alice Smith/bin/node ${posixDir}/src/acp/supervisor.mjs --command ${posixBin}`,
-      `  201   100   201 Ss   /opt/node_modules/pi-antigravity-acp-provider/src/acp/supervisor.mjs`,
-      "  210   100   210 Ss   /usr/local/bin/node /opt/node_modules/pi-antigravity-acp-provider/src/acp/supervisor.mjs --command /opt/any/bin",
+      `  200   100   200 Ss   /Users/Alice Smith/bin/node ${posixDir}/agy-acp-supervisor.mjs --command ${posixBin} acp`,
+      `  201   100   201 Ss   /opt/yaat/dist/agy-acp-supervisor.mjs`,
+      "  210   100   210 Ss   /usr/local/bin/node /opt/yaat/dist/agy-acp-supervisor.mjs --command /opt/any/bin acp",
     ].join("\r\n"),
     100,
   );
@@ -1012,14 +1014,14 @@ it("parses POSIX/Windows process snapshots and identifies only direct ACP superv
   expect([
     ...identifyAcpRoots(posixRows, 100, { providerDir: posixDir, binary: posixBin }, false),
   ]).toEqual([200]);
-  expect([...identifyAcpRoots(posixRows, 100, {}, false)]).toEqual([210]);
+  expect([...identifyAcpRoots(posixRows, 100, {}, false)]).toEqual([200, 210]);
   expect(() => parsePosixSnapshot("bad line", 100)).toThrow("Could not read process inventory");
   expect(() => parsePosixSnapshot("  100 1 100 S node", 999)).toThrow(
     "Incomplete process inventory",
   );
 
   const winDir = "C:\\Users\\Alice Smith\\Packages\\acp-provider";
-  const winBin = "C:\\Program Files\\My ACP\\launcher.exe";
+  const winBin = "C:\\Program Files\\My ACP\\agy.exe";
   const winRows = parseWindowsSnapshot(
     "\uFEFF" +
       JSON.stringify([
@@ -1032,7 +1034,7 @@ it("parses POSIX/Windows process snapshots and identifies only direct ACP superv
         {
           ProcessId: 20,
           ParentProcessId: 10,
-          CommandLine: `"C:\\Program Files\\nodejs\\node.exe" "${winDir}\\src\\acp\\supervisor.mjs" --command "c:\\program files\\my acp\\launcher" acp`,
+          CommandLine: `"C:\\Program Files\\nodejs\\node.exe" "${winDir}\\agy-acp-supervisor.mjs" --command "c:\\program files\\my acp\\agy" acp`,
         },
         {
           ProcessId: 21,
@@ -1066,7 +1068,7 @@ it("parses POSIX/Windows process snapshots and identifies only direct ACP superv
 it("expands ACP trees across proven ACP groups while excluding shared, sibling-led, and unrelated processes", () => {
   const target = {
     providerDir: "/opt/node_modules/pi-antigravity-acp-provider",
-    binary: "/home/user/.local/bin/yaat-agy-acp",
+    binary: "/home/user/.local/bin/agy",
   };
   const run = (lines: string[], excluded: number, initialGroups: number[] = []) => {
     const rows = parsePosixSnapshot(lines.join("\n"), 100);
@@ -1077,23 +1079,22 @@ it("expands ACP trees across proven ACP groups while excluding shared, sibling-l
     return { owned, groups, acpGroups };
   };
 
-  // Tracks supervisor -> proxy -> unshare -> reparented agy + child MCP, plus a later reparented
-  // member in the proven ACP group (205), while ignoring Pi's foreground tool (110) and runner (120).
+  // Tracks native agy, its MCP child, and a later reparented member of the proven ACP group
+  // while ignoring Pi's foreground tool (110) and runner (120).
   const tree = run(
     [
       "100   1 100 Ss /usr/bin/node /opt/pi/cli.js --mode rpc",
       "110 100 100 S  unshare --user --map-root-user --mount sh -c sleep 10",
       "120 100 120 Ss /usr/bin/node /opt/jobs/runner.mjs",
-      `200 100 200 Ss /usr/bin/node ${target.providerDir}/src/acp/supervisor.mjs --command ${target.binary}`,
-      "201 200 201 Ss /usr/bin/node /home/user/.local/bin/yaat-agy-acp-proxy.mjs",
-      "202 201 201 S  unshare --user --map-root-user --mount --propagation private sh -c mount",
-      "203   1 201 S  /home/user/.local/bin/agy acp --gemini-dir /tmp/g",
+      `200 100 200 Ss /usr/bin/node ${target.providerDir}/agy-acp-supervisor.mjs --command ${target.binary} acp`,
+      "201 200 201 Ss /home/user/.local/bin/agy acp",
+      "203   1 201 S  /usr/bin/node /opt/external-mcp/worker.js",
       "204 203 204 S  /usr/bin/node /opt/external-mcp/server.js",
     ],
     100,
     [100],
   );
-  expect([...tree.owned].sort((a, b) => a - b)).toEqual([200, 201, 202, 203, 204]);
+  expect([...tree.owned].sort((a, b) => a - b)).toEqual([200, 201, 203, 204]);
   expect([...tree.acpGroups].sort((a, b) => a - b)).toEqual([200, 201, 204]);
   expandAcpTree(
     parsePosixSnapshot("100 1 100 Ss pi\n205 1 201 S /home/user/.local/bin/late-child", 100),
@@ -1109,8 +1110,8 @@ it("expands ACP trees across proven ACP groups while excluding shared, sibling-l
     [
       " 50   1  50 Ss /usr/bin/node /opt/yaat/server.cjs",
       "100  50  50 S  /usr/bin/node /opt/pi/cli.js --mode rpc",
-      `200 100  50 S  /usr/bin/node ${target.providerDir}/src/acp/supervisor.mjs --command ${target.binary}`,
-      "201 200 300 S  /usr/bin/node /home/user/.local/bin/yaat-agy-acp-proxy.mjs",
+      `200 100  50 S  /usr/bin/node ${target.providerDir}/agy-acp-supervisor.mjs --command ${target.binary} acp`,
+      "201 200 300 S  /home/user/.local/bin/agy acp",
       "300 100 300 Ss /usr/bin/node /opt/jobs/sibling.mjs",
       "301 300 301 Ss /usr/bin/node /opt/jobs/detached-runner.mjs",
     ],
@@ -1128,7 +1129,7 @@ it("expands ACP trees across proven ACP groups while excluding shared, sibling-l
         ProcessId: 200,
         ParentProcessId: 100,
         CommandLine:
-          'node "C:\\pi\\pi-antigravity-acp-provider\\src\\acp\\supervisor.mjs" --command "C:\\bin\\agy.exe"',
+          'node "C:\\pi\\pi-antigravity-acp-provider\\agy-acp-supervisor.mjs" --command "C:\\bin\\agy.exe" acp',
       },
       {
         ProcessId: 201,

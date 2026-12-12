@@ -1,13 +1,14 @@
+import { agyStubEnv, installAgyStub } from "../agy-stub";
+import { resolveAgyCliBinary } from "../../src/acp-provider/agy";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { expect, it, vi, afterEach } from "vitest";
-import { ACP } from "../../src/session/acp/auth";
+import { ACP } from "../../src/acp-provider/constants";
 import {
   AcpQuotaSource,
   AgyUnauthenticatedError,
   parseAgyUsageQuota,
   readAgyUsage,
-  resolveAgyCliBinary,
 } from "../../src/server/acp-quota-source";
 
 import {
@@ -110,8 +111,6 @@ function recordedAgyUsageJson(
   };
 }
 
-const writeAcpStub = (file: string) => fs.writeFileSync(file, "not run", { mode: 0o700 });
-
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -120,11 +119,8 @@ afterEach(() => {
 
 it("reads direct agy usage --json quota through AcpQuotaSource, deduplicates pending reads and handles unconfigured/unauthenticated states", async () => {
   let hasAcpModels = false;
-  const runtimeDir = testDirectory("quota-runtime-");
-  const runtime = path.join(runtimeDir, "later");
-  const agyCli = path.join(runtimeDir, "agy");
-  vi.stubEnv("AGY_ACP_BIN", runtime);
-  vi.stubEnv("YAAT_AGY_BIN", agyCli);
+  const env = agyStubEnv(testDirectory("quota-runtime-"));
+  for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
   expect(resolveAgyCliBinary()).toBeUndefined();
 
   const source = new AcpQuotaSource(() => hasAcpModels);
@@ -141,7 +137,7 @@ it("reads direct agy usage --json quota through AcpQuotaSource, deduplicates pen
   });
   expect(readSpy).not.toHaveBeenCalled();
 
-  // When ACP models are configured but runtime / agy CLI is missing, reason is "waiting for ACP setup".
+  // When ACP models are configured but the native agy runtime is missing, reason is "waiting for ACP setup".
   hasAcpModels = true;
   expect(await registry.read(ACP, undefined)).toMatchObject({
     availability: "unavailable",
@@ -149,10 +145,9 @@ it("reads direct agy usage --json quota through AcpQuotaSource, deduplicates pen
   });
   expect(readSpy).not.toHaveBeenCalled();
 
-  // Once both runtime and agy CLI exist, concurrent reads coalesce and normalize real agy usage --json groups.
-  writeAcpStub(runtime);
-  writeAcpStub(agyCli);
-  expect(resolveAgyCliBinary()).toBe(agyCli);
+  // Once the native agy runtime is ready, concurrent reads coalesce and normalize real agy usage --json groups.
+  installAgyStub(env.YAAT_AGY_BIN);
+  expect(resolveAgyCliBinary()).toBe(env.YAAT_AGY_BIN);
   const both = Promise.all([registry.read(ACP, undefined), registry.read(ACP, undefined)]);
   raw.resolve(recordedAgyUsageJson());
   const [a, b] = await both;

@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { expandHome, hostPaths } from "../storage/host-paths";
 import * as storage from "../storage/layout";
 import { readJson, writeAtomicJson, writeAtomicText } from "../storage/atomic-write";
-import { providerProfile } from "./acp/auth";
+import { PI_ACP_PACKAGE } from "../acp-provider/constants";
 import { packageEntry, manifest } from "./pi-package-entry";
 import type { SessionConfig } from "./types";
 import { optional } from "./pi-values";
@@ -12,7 +12,7 @@ import { optional } from "./pi-values";
 export type PiPackageEntry =
   string | ({ source: string; extensions?: unknown; autoload?: unknown } & Record<string, unknown>);
 
-export type HomeConfig = Pick<SessionConfig, "piExcludePackages" | "piOffline" | "piAcp"> & {
+export type HomeConfig = Pick<SessionConfig, "piExcludePackages" | "piOffline"> & {
   piPackages?: readonly PiPackageEntry[];
 };
 export const modelSettings = ["enabledModels", "defaultProvider", "defaultModel"];
@@ -106,7 +106,7 @@ export function discoverLocalPiPackages(
     const entry = raw as PiPackageEntry;
     // Strip any ambient or configured host pi-antigravity-acp-provider package so YAAT loads only
     // its bundled dist/pi-antigravity-acp.mjs without mutating the standalone host Pi home.
-    if (packageName(entry) === providerProfile.name || excluded.has(packageName(entry))) continue;
+    if (packageName(entry) === PI_ACP_PACKAGE || excluded.has(packageName(entry))) continue;
     const packagePath = expandHome(packageSource(entry));
     const file = packagePath.startsWith("npm:")
       ? path.join(dir, "npm", "node_modules", packagePath.slice(4))
@@ -114,8 +114,7 @@ export function discoverLocalPiPackages(
     if (!configured?.length && !fs.existsSync(file)) continue;
     const source = fs.realpathSync.native(file);
     const resolved = typeof entry === "string" ? source : { ...entry, source };
-    if (packageName(resolved) === providerProfile.name || excluded.has(packageName(resolved)))
-      continue;
+    if (packageName(resolved) === PI_ACP_PACKAGE || excluded.has(packageName(resolved))) continue;
     // Prefer an object entry with extension filters over a bare path string for the same package.
     if (unique.has(source) && typeof unique.get(source) !== "string") continue;
     unique.set(source, resolved);
@@ -129,7 +128,7 @@ export function discoverLocalPiPackages(
     if (packageName(entry) !== "pi-subagents") packages.push(entry);
     else subagents ??= entry;
   }
-  const acpExcluded = excluded.has(providerProfile.name);
+  const acpExcluded = excluded.has(PI_ACP_PACKAGE);
   return {
     packages: packages.concat(subagents ?? []),
     piSubagentsRoot: subagents && bootstrapEntry(subagents) ? packageSource(subagents) : undefined,
@@ -203,13 +202,12 @@ function syncSubagentToolDescription(source: string, dir: string, root: string) 
   }
 }
 
-// Both runtime and isolated fixtures write the same package selections and provider policy.
+// Both runtime and isolated fixtures write the same package selections.
 export function writeHomeSettings(
   piAgentDir: string,
   source: string,
   config: HomeConfig,
   settings: Record<string, unknown>,
-  loginSource = source,
 ) {
   const { packages, ...resolvedPackages } = discoverLocalPiPackages(
     source,
@@ -217,14 +215,6 @@ export function writeHomeSettings(
     config.piExcludePackages,
     settings,
   );
-  const provider =
-    resolvedPackages.piAntigravityEntryPath &&
-    providerProfile.prepare(piAgentDir, config.piAcp, loginSource);
-  let providerError: string | undefined;
-  if (provider && provider.status === "invalid") {
-    resolvedPackages.piAntigravityEntryPath = undefined;
-    providerError = `Repair the managed provider profile at ${provider.path}: ${provider.reason}`;
-  }
   const settingsPath = path.join(piAgentDir, "settings.json");
   const values = Object.entries(settings).filter(([key]) => managedSettings.has(key));
   writeAtomicJson(settingsPath, {
@@ -239,7 +229,6 @@ export function writeHomeSettings(
     settingsPath,
     env,
     resolvedPackages,
-    providerError,
   };
 }
 

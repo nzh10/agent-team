@@ -1,4 +1,6 @@
 // @module-tag mixed-tier
+import { agyStubEnv, installAgyStub, stubAgy } from "../agy-stub";
+import { createQuestionTool } from "../../src/session/questions";
 import { readAcp } from "../../src/config/runtime";
 import { deferred } from "./helpers/async";
 import { performance } from "node:perf_hooks";
@@ -7,7 +9,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ccpaObservation } from "../../src/acp-proxy/limit-evidence";
-import { ACP_PREPARE_STEP } from "../../src/session/acp/auth";
+import { ACP_PREPARE_STEP } from "../../src/acp-provider/constants";
 import { Workspace, type WorkspaceCallbacks } from "../../src/workspace/workspace";
 import { closeHistory, loadAll, saveIndex, saveWorkspace } from "../../src/workspace/state";
 import type { SessionEventMeta } from "../../src/session/handle";
@@ -162,7 +164,6 @@ describe("ACP binding idle timeout", { tags: ["fast"] }, () => {
     ["5000", "5000"],
   ] as const)("defaults to 600000 ms with environment override %s", async (override, expected) => {
     const { session, factory } = harness({
-      config: { piAcp: readAcp({}) },
       options: { env: { PI_ANTIGRAVITY_BINDING_IDLE_MS: override } },
     });
     await session.ensureStarted();
@@ -170,69 +171,36 @@ describe("ACP binding idle timeout", { tags: ["fast"] }, () => {
   });
   it("ignores retired binding_idle_seconds in [pi.acp]", () =>
     expect(readAcp({ binding_idle_seconds: 600 })).toEqual({
-      binary: undefined,
       permissions: undefined,
       runtime_updates: undefined,
     }));
+});
 
+describe("Pi question deadlines", { tags: ["fast"] }, () => {
   const project = { id: "p", name: "Project", root: "/repo" } as Project;
   const api = {} as PanelApi;
+  const longQuestion = { instructions: "", tools: [createQuestionTool(2_000_000)] };
   it.each([
-    ["standalone", standaloneToolset(), "mock", undefined, undefined, 300_000],
-    ["lead", leadToolset(api, project, "notes", []), "mock", undefined, undefined, 300_000],
-    [
-      "worker",
-      workerToolset(api, "w", project, "notes"),
-      "antigravity-acp",
-      "http",
-      undefined,
-      60_000,
-    ],
-    [
-      "isolated",
-      workerToolset(api, "w", project, "notes", true),
-      "antigravity-acp",
-      undefined,
-      1800,
-      60_000,
-    ],
+    ["standalone", "mock", standaloneToolset(), 300_000],
+    ["lead", "mock", leadToolset(api, project, "notes", []), 300_000],
+    ["lead", "antigravity-acp", leadToolset(api, project, "notes", []), 300_000],
+    ["worker", "antigravity-acp", workerToolset(api, "w", project, "notes"), 60_000],
+    ["isolated", "antigravity-acp", workerToolset(api, "w", project, "notes", true), 60_000],
     [
       "unreported",
+      "antigravity-acp",
       workerToolset(api, "w", project, "notes", false, true),
-      "antigravity-acp",
-      undefined,
-      1800,
-      process.platform === "linux" ? 300_000 : 110_000,
+      300_000,
     ],
-    [
-      "lead-dynamic-http",
-      leadToolset(api, project, "notes", []),
-      "antigravity-acp",
-      "http",
-      1800,
-      110_000,
-    ],
-    [
-      "lead-short-overlay",
-      leadToolset(api, project, "notes", []),
-      "antigravity-acp",
-      undefined,
-      120,
-      110_000,
-    ],
+    ["long question", "antigravity-acp", longQuestion, 1_790_000],
+    ["long question", "mock", longQuestion, 2_000_000],
   ] as const)(
-    "clamps %s ask_questions timeout on %s (transport=%s, overlay=%s) to %dms",
-    async (_case, toolset, provider, transport, overlaySeconds, expectedMs) => {
+    "applies the %s question deadline with provider %s",
+    async (_case, provider, toolset, expectedMs) => {
       const h = harness({
         startupModel: { provider, id: "test" },
         models: [{ provider, id: "test", contextWindow: 100 }],
-        options: {
-          env: {
-            AGY_ACP_BIN: "/opt/bin/yaat-agy-acp",
-            YAAT_AGY_MCP_TRANSPORT: transport,
-            YAAT_AGY_MCP_TIMEOUT_SECONDS: overlaySeconds?.toString(),
-          },
-        },
+        options: { env: stubAgy(temp()) },
       });
       h.session.setPanelTools(toolset);
       await h.session.send("ask");
@@ -408,7 +376,7 @@ describe("Pi boundary steering", { tags: ["fast"] }, () => {
         models: [model],
         options: {
           piArgs: flag ? [flag, "-e", "other-provider.ts"] : undefined,
-          env: { AGY_ACP_BIN: process.execPath, YAAT_PI_ACP_BOUNDARY_STEER: "1" },
+          env: { ...stubAgy(temp()), YAAT_PI_ACP_BOUNDARY_STEER: "1" },
         },
       });
       expect(h.session.isRunning).toBe(true);
@@ -505,21 +473,16 @@ describe("PiSession ACP readiness", () => {
   const acp = { provider: "antigravity-acp", id: "sample" };
   const rejected = {
     disposition: "rejected",
-    error: `Antigravity ACP runtime is not ready. ${ACP_PREPARE_STEP}`,
+    error: ACP_PREPARE_STEP,
   };
-
-  function stubRuntime(runtime = path.join(temp(), "agy")) {
-    fs.writeFileSync(runtime, "not run", { mode: 0o700 });
-    return runtime;
-  }
 
   it.each([undefined, "sample"])(
     "rejects an ACP turn on model %s before writing and retries in the same Pi after setup",
     async (model) => {
-      const runtime = path.join(temp(), "yaat-agy-acp");
+      const env = agyStubEnv(temp());
       const h = harness({
         config: { model },
-        options: { env: { AGY_ACP_BIN: runtime } },
+        options: { env },
         startupModel: model ? undefined : acp,
         models: [acp],
       });
@@ -531,7 +494,7 @@ describe("PiSession ACP readiness", () => {
         false,
       );
 
-      stubRuntime(runtime);
+      installAgyStub(env.YAAT_AGY_BIN);
       expect(await h.session.send("hello", { onBeforeWrite })).toEqual({ disposition: "started" });
       expect(onBeforeWrite).toHaveBeenCalledOnce();
       expect(h.factory).toHaveBeenCalledOnce();
@@ -544,7 +507,7 @@ describe("PiSession ACP readiness", () => {
     ["RPC error -32000: Authentication required", "mock", false],
   ])("makes %s actionable only for ACP (model %s)", async (errorMessage, provider, acp) => {
     const model = { provider, id: "test" };
-    const options = { env: { AGY_ACP_BIN: stubRuntime() } };
+    const options = { env: stubAgy(temp()) };
     const { session, emit, done } = harness({ startupModel: model, models: [model], options });
     await session.send("hello");
     readRecordedPrompt(emit);
@@ -552,15 +515,13 @@ describe("PiSession ACP readiness", () => {
     emit(piFrame("agent_settled"));
     expect(done.mock.lastCall?.[0]).toMatchObject({
       kind: "error",
-      content: acp
-        ? (expect.stringContaining("/login antigravity-acp in standalone host Pi") as unknown)
-        : errorMessage,
+      content: acp ? (expect.stringContaining("Run agy login") as unknown) : errorMessage,
     });
   });
 
   it("redirects setup and policy changes for both ACP aliases even with a ready runtime", async () => {
     const h = harness({
-      options: { env: { AGY_ACP_BIN: stubRuntime() } },
+      options: { env: stubAgy(temp()) },
       disposition: "handled",
       delayedQuota: true,
     });
@@ -842,10 +803,10 @@ describe("PiSession dispatch and stream state", () => {
   it("explains only matching ACP proxy failures and keeps catalog probes route-free", () => {
     const { provider: adapter, registerSession, observe } = privateAcpRoute("private", "public");
     const env: NodeJS.ProcessEnv = {};
-    adapter.bind(env, ".", undefined, undefined, true);
+    adapter.bind(env, undefined, true);
     expect(env.AGY_ACP_CCPA_BASE_URL).toBe("public");
     expect(registerSession).not.toHaveBeenCalled();
-    adapter.bind({}, ".");
+    adapter.bind({});
     adapter.begin("antigravity-acp", "m");
     const error = "Antigravity ACP error -32603: Internal error: fetchAvailableModels failed";
     const failure = {
@@ -920,7 +881,7 @@ describe("PiSession dispatch and stream state", () => {
       startupModel: model,
       models: [{ ...model, thinkingLevelMap: { high: "test-high" } }],
       options: {
-        env: { AGY_ACP_CCPA_BASE_URL: undefined, AGY_ACP_BIN: process.execPath },
+        env: { ...stubAgy(temp()), AGY_ACP_CCPA_BASE_URL: undefined },
         recordUsage,
         provider,
       },
@@ -1521,7 +1482,7 @@ describe("PiSession.setRoutedModel", { tags: ["fast"] }, () => {
     const h = harness({
       startupModel: ultra,
       models: [ultra, acp],
-      options: { env: { AGY_ACP_BIN: process.execPath } },
+      options: { env: stubAgy(temp()) },
     });
     const { session, factory } = h;
     await session.setRoutedModel(model(acp), "high");

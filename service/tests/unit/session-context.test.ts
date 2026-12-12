@@ -23,7 +23,6 @@ import type { Backend } from "../../src/config/presets";
 import { Auth } from "../../src/server/auth";
 import { HttpHandler } from "../../src/server/http";
 import { lifecycleWriter, readLifecycle, type LifecycleRecord } from "../../src/session/lifecycle";
-import { inspectPiAcpProfile } from "../../src/session/acp/auth";
 import { hostPaths } from "../../src/storage/host-paths";
 import {
   DISALLOW_SQLITE_SCRATCH,
@@ -353,6 +352,7 @@ function acpSession(
   const layout = yaatLayout(base);
   mkdirSync(dirname(layout.acpTranscriptFile(ACP_SID)), { recursive: true });
   if (rows) writeFileSync(layout.acpTranscriptFile(ACP_SID), jl(rows));
+  mkdirSync(layout.acpProfileDir, { recursive: true });
   writeFileSync(layout.acpSessionRegistry, typeof registry === "string" ? registry : J(registry));
   return {
     base,
@@ -1515,38 +1515,48 @@ describe("Security boundaries, ByteBudget, read-only SQLite & worker isolation",
     expect(item(acpBase, "ws-sym-acp", "acp:0", 1)).toBeNull();
     expect(item(acpBase, "ws-sym-acp", "acp:host", 1)).toBeNull();
   });
-  it("managed ACP gemini junction accepted", () => {
-    const hostHome = testDirectory("ctx-host-home-");
-    vi.stubEnv("HOME", hostHome);
-    vi.stubEnv("USERPROFILE", hostHome);
-    try {
-      const logs = join(
-        hostPaths().piAgent,
-        "antigravity-acp-provider/gemini/antigravity-acp/brain",
-        ACP_SID,
-        ".system_generated/logs",
-      );
-      mkdirSync(logs, { recursive: true });
-      writeFileSync(join(logs, "transcript.jsonl"), jl(acpRows()));
-      writeFileSync(join(logs, "transcript_full.jsonl"), jl(acpRows(true)));
-      const mBase = testDirectory("ctx-managed-");
-      const mLayout = yaatLayout(mBase);
-      mkdirSync(mLayout.piHomeDir, { recursive: true });
-      inspectPiAcpProfile(mLayout.piHomeDir, undefined, hostPaths().piAgent);
-      writeFileSync(
-        mLayout.acpSessionRegistry,
-        J([{ piSessionId: PI_SID, acpSessionId: ACP_SID }]),
-      );
-      seedWs(mBase, "ws-managed", sess(PI_SID, null));
-      expect(ctx(mBase, "ws-managed")).toMatchObject({
-        status: "ok",
-        sourceKind: "acp-transcript",
-      });
-      expect(item(mBase, "ws-managed", "acp:0", 1)?.source).toBe("acp-transcript-full");
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
+  it.each(["legacy profile gemini", "private acp-home"])(
+    "rejects an ACP transcript link at the %s path",
+    (location) => {
+      const hostHome = testDirectory("ctx-host-home-");
+      vi.stubEnv("HOME", hostHome);
+      vi.stubEnv("USERPROFILE", hostHome);
+      try {
+        const hostGemini = join(hostPaths().piAgent, "antigravity-acp-provider", "gemini");
+        const logs = join(
+          hostGemini,
+          "antigravity-acp",
+          "brain",
+          ACP_SID,
+          ".system_generated",
+          "logs",
+        );
+        mkdirSync(logs, { recursive: true });
+        writeFileSync(join(logs, "transcript.jsonl"), jl(acpRows()));
+        writeFileSync(join(logs, "transcript_full.jsonl"), jl(acpRows(true)));
+        const base = testDirectory("ctx-managed-");
+        const layout = yaatLayout(base);
+        mkdirSync(layout.acpProfileDir, { recursive: true });
+        writeFileSync(
+          layout.acpSessionRegistry,
+          J([{ piSessionId: PI_SID, acpSessionId: ACP_SID }]),
+        );
+        const linked =
+          location === "legacy profile gemini"
+            ? join(layout.acpProfileDir, "gemini")
+            : layout.acpGeminiDir;
+        symlinkSync(hostGemini, linked, dirLink);
+        seedWs(base, "ws-managed", sess(PI_SID, null));
+        expect(ctx(base, "ws-managed")).toMatchObject({
+          status: "unavailable",
+          sourceKind: "acp-usage-fallback",
+        });
+        expect(item(base, "ws-managed", "acp:0", 1)).toBeNull();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
   it("lifecycle recovery: hardlinked/symlinked entries skipped, valid timing survives", () => {
     const expectTiming = (p: ReturnType<typeof piSession>) => {
       const res = p.read({ workspaceId: "ws-life" });

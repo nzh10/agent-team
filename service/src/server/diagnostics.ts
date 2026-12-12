@@ -7,13 +7,8 @@ import type { AppConfig } from "../config/config";
 import type { ProxyHealth } from "../acp-proxy/metrics";
 import { discoverLocalPiPackages, packageName } from "../session/pi-agent-home";
 import type { ModelDiscoverySnapshot } from "./model-discovery";
-import {
-  inspectPiAcpProfile,
-  inspectPiAcpLocalAuth,
-  PI_ACP_PACKAGE,
-  inspectAcpRuntime,
-  ACP_PREPARE_STEP,
-} from "../session/acp/auth";
+import { inspectAcpRuntime } from "../acp-provider/agy";
+import { ACP_PREPARE_STEP, PI_ACP_PACKAGE } from "../acp-provider/constants";
 
 export interface RuntimeReport {
   facts: Record<string, { value: string; source: string }>;
@@ -71,7 +66,6 @@ export function serviceReport(
   const acpExcluded = config.pi.exclude_packages?.some(
     (entry) => packageName(entry) === PI_ACP_PACKAGE,
   );
-  const acp = inspectAcpRuntime(settings?.binary ? { ...env, AGY_ACP_BIN: settings.binary } : env);
 
   report.facts.models = discovery
     ? {
@@ -79,16 +73,6 @@ export function serviceReport(
         source: "Pi catalog and native Codex account probe",
       }
     : { value: "unverified offline", source: "no backend or extension started by preflight" };
-  report.facts.acpReadiness = {
-    value: acp.ready ? "executable found" : "not ready",
-    source: "local executable check (no download)",
-  };
-  // Redact invalid `AGY_ACP_BIN` overrides so typoed shell strings never leak into HTTP diagnostics.
-  report.facts.acpRuntime = {
-    value:
-      acp.source === "env" && !acp.ready ? "invalid override (redacted)" : acp.value || "not found",
-    source: settings?.binary ? "config.toml: pi.acp.binary" : acp.source,
-  };
   report.facts.acpPermissions = {
     value: settings?.permissions ?? "yolo",
     source: settings?.permissions ? "config.toml: pi.acp.permissions" : "YAAT default",
@@ -106,7 +90,6 @@ export function serviceReport(
           : "available model catalog",
     };
 
-  const managedHome = yaatLayout(baseDir).piHomeDir;
   const hostHome = hostPaths(env).piAgent;
   let packages: ReturnType<typeof discoverLocalPiPackages> | undefined;
   try {
@@ -122,35 +105,39 @@ export function serviceReport(
       nextStep: "Check host Pi settings and the package paths in config.toml.",
     });
   }
-  const profile = inspectPiAcpProfile(managedHome, settings);
-  report.facts.acpProfile = { value: profile.status, source: profile.path };
-  if (profile.status === "invalid" && !acpExcluded) {
+  if (settings?.ignoredBinary) {
     report.issues.push({
-      stage: "acp",
-      code: "acp_profile_invalid",
-      source: profile.path,
-      value: profile.reason ?? null,
-      impact: "ACP cannot use the managed profile. Other configured providers can still be used.",
-      nextStep: "Repair the profile JSON, then restart the affected Pi session.",
+      severity: "warning",
+      stage: "config",
+      code: "acp_binary_ignored",
+      value: "ignored",
+      source: "config.toml: pi.acp.binary",
+      impact: "YAAT no longer uses a configured ACP wrapper. It uses the agy CLI.",
+      nextStep: "Remove binary from [pi.acp].",
     });
   }
-
-  const acpEnabled = !acpExcluded && !!packages?.piAntigravityEntryPath;
-  if (acpEnabled) {
-    const auth = inspectPiAcpLocalAuth(hostHome, managedHome, env);
-    report.facts.acpLocalAuth = {
-      value: auth.status === "present" ? auth.reason : auth.status,
-      source: auth.source,
+  if (
+    !acpExcluded &&
+    (packages?.piAntigravityEntryPath ||
+      settings ||
+      discovery?.models.some((m) => m.id.startsWith("antigravity-acp/")))
+  ) {
+    const acp = inspectAcpRuntime(env);
+    report.facts.acpReadiness = {
+      value: acp.ready ? "ready" : "not ready",
+      source: "offline agy version and local auth checks",
     };
-    if (auth.nextStep)
+    report.facts.acpRuntime = { value: acp.value || "not found", source: acp.source };
+    if (!acp.ready) {
       report.issues.push({
-        stage: "acp-local-auth",
-        code: `acp_auth_${auth.status}`,
-        value: auth.reason,
-        source: auth.source,
-        impact: "ACP may not be usable. Other configured providers are not blocked.",
-        nextStep: auth.nextStep,
+        stage: "acp",
+        code: "acp_not_ready",
+        value: "not ready",
+        source: acp.source,
+        impact: "ACP prompts and quota are blocked. Other configured providers can still be used.",
+        nextStep: acp.error ?? ACP_PREPARE_STEP,
       });
+    }
   }
 
   for (const [key, value] of Object.entries(config.server.proxy ?? {}))
@@ -160,31 +147,6 @@ export function serviceReport(
     };
   report.issues.push(...(discovery?.issues ?? []));
 
-  if (
-    !acpExcluded &&
-    !acp.ready &&
-    (acpEnabled ||
-      settings ||
-      env.AGY_ACP_BIN ||
-      discovery?.models.some((m) => m.id.startsWith("antigravity-acp/")))
-  ) {
-    report.issues.push({
-      stage: "acp",
-      code: "acp_runtime_missing",
-      ...report.facts.acpRuntime,
-      impact: "ACP prompts and quota are blocked. Other configured providers can still be used.",
-      nextStep: ACP_PREPARE_STEP,
-    });
-  }
-  if (!acpExcluded && acp.source === "env")
-    report.issues.push({
-      stage: "acp",
-      code: "acp_permissions_unverified",
-      value: "unverified",
-      source: report.facts.acpRuntime.source,
-      impact: "The requested permission mode does not prove that the external binary enforces it.",
-      nextStep: "Verify the effective permission mode of your external runtime before using it.",
-    });
   return report;
 }
 

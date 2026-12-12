@@ -1,13 +1,15 @@
-import { chmodSync, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { setGlobalProxyFromEnv } from "node:http";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { login } from "../../src/acp-provider/constants";
 import { loadConfig } from "../../src/config/config";
 import { doctor } from "../../src/server/doctor";
 import { formatReport, serviceReport } from "../../src/server/diagnostics";
 import { applyRuntimeEnvironment } from "../../src/config/runtime";
 import { read, seedFile } from "./helpers/fs-test";
 import { testDirectory } from "./helpers/temp-directory";
+import { stubAgy } from "../agy-stub";
 
 function base(toml?: string) {
   const dir = testDirectory("yaat-doctor-");
@@ -70,114 +72,85 @@ it("reports 1-based TOML syntax error line without leaking source lines", () => 
   redact(report);
 });
 
-it.each([
-  ["state/uploads", "UPLOADS_UNAVAILABLE", false],
-  ["state/pi-home/antigravity-acp-provider/config.json", "acp_profile_invalid", true],
-] as const)("diagnoses %s without replacing it", (path, code, expectedOk) => {
+it("diagnoses blocked uploads without replacing the file", () => {
   const sourceText = "[malformed:supersecret";
   const dir = base("");
-  const source = seedFile(join(dir, path), sourceText);
+  const source = seedFile(join(dir, "state/uploads"), sourceText);
   const { ok, report } = doctor(dir);
-  expect(ok).toBe(expectedOk);
-  expect(report.issues).toContainEqual(expect.objectContaining({ code, source }));
+  expect(ok).toBe(false);
+  expect(report.issues).toContainEqual(
+    expect.objectContaining({ code: "UPLOADS_UNAVAILABLE", source }),
+  );
   expect(read(source)).toBe(sourceText);
   redact(report);
 });
 
-it("shows policy and binary provenance but redacts credentials", () => {
+it("warns about stale ACP binary config without exposing it or overriding agy", () => {
   const dir = base(
-    '[server.proxy]\nhttps_proxy="http://user:supersecret@proxy"\n[pi.acp]\npermissions="auto_edit"\nruntime_updates="notify"',
+    '[server.proxy]\nhttps_proxy="http://user:supersecret@proxy"\n[pi.acp]\nbinary="private-supersecret-command"\npermissions="auto_edit"\nruntime_updates="notify"',
   );
-  const config = loadConfig(dir);
-  const env = { PATH: dir, HOME: dir, https_proxy: config.server.proxy?.https_proxy };
-  const report = serviceReport(dir, config, undefined, {
-    ...env,
-    AGY_ACP_BIN: "/absolute/supersecret",
-  });
+  const agy = stubAgy(dir);
+  for (const [key, value] of Object.entries({ ...agy, HOME: dir, USERPROFILE: dir }))
+    vi.stubEnv(key, value);
+  const { ok, report } = doctor(dir);
+  expect(ok).toBe(true);
+  expect(report.issues).toContainEqual(
+    expect.objectContaining({
+      severity: "warning",
+      code: "acp_binary_ignored",
+      source: "config.toml: pi.acp.binary",
+    }),
+  );
   expect(report.facts).toMatchObject({
     acpPermissions: { value: "auto_edit" },
     acpRuntimeUpdates: { value: "notify" },
     HTTPS_PROXY: { source: "config.toml: server.proxy.https_proxy" },
-    acpRuntime: { value: "invalid override (redacted)" },
+    acpRuntime: { value: agy.YAAT_AGY_BIN },
+    acpReadiness: { value: "ready" },
   });
   redact(report);
 });
 
-function seedAcpProvider() {
+it("checks the agy version and local login without refreshing credentials or writing a Pi home", () => {
   const dir = base("[pi]");
-  const home = base();
-  for (const key of ["HOME", "USERPROFILE"]) vi.stubEnv(key, home);
-  const agent = join(home, ".pi/agent");
-  const provider = "pi-antigravity-acp-provider";
-  const put = (file: string, text: string) => seedFile(join(agent, file), text);
-  put(`npm/node_modules/${provider}/extensions/index.ts`, "export {};");
-  put("settings.json", JSON.stringify({ packages: [`npm:${provider}`] }));
-  return { dir, put, pkg: join(agent, "npm/node_modules", provider) };
-}
-
-it("distinguishes ACP auth states without changing local profiles", () => {
-  const { dir, put } = seedAcpProvider();
-  vi.stubEnv("GEMINI_API_KEY", undefined);
-  const auth = (marker: string) => {
-    const entry = {
-      type: "oauth",
-      access: marker,
-      refresh: marker,
-      expires: Number.MAX_SAFE_INTEGER,
-    };
-    put("auth.json", JSON.stringify({ "antigravity-acp": entry }));
+  const agy = stubAgy(dir);
+  for (const [key, value] of Object.entries({
+    ...agy,
+    HOME: dir,
+    USERPROFILE: dir,
+    GEMINI_API_KEY: undefined,
+  }))
+    vi.stubEnv(key, value);
+  const auth = {
+    id_token_email: "supersecret@example.test",
+    token: { refresh_token: "supersecret-token" },
   };
-  const issue = (code: string) => doctor(dir).report.issues.find((fact) => fact.code === code);
-  expect(issue("acp_auth_missing")).toBeDefined();
-  auth("fake-marker");
-  expect(issue("acp_auth_mismatch")?.nextStep).toContain("/login antigravity-acp");
-  put(
-    "antigravity-acp-provider/gemini/antigravity-acp/acp_token.json",
-    '{"refresh_token":"fake-token"}',
+  const value = JSON.stringify(auth);
+  expect(doctor(dir).report.issues).toContainEqual(
+    expect.objectContaining({
+      code: "acp_not_ready",
+      nextStep: login,
+    }),
   );
-  auth("pi-antigravity-acp:managed-by-antigravity:fake-marker");
+  const file = seedFile(join(dir, ".gemini/antigravity-cli/antigravity-oauth-token"), value);
   const { ok, report } = doctor(dir);
   expect(ok).toBe(true);
-  expect(report.facts.acpLocalAuth.value).toContain("are present");
+  expect(report.issues).not.toContainEqual(expect.objectContaining({ code: "acp_not_ready" }));
+  expect(report.facts.acpReadiness.value).toBe("ready");
   expect(report.facts.acpRemoteAuth.value).toBe("unverified offline");
-  expect(formatReport(report)).not.toContain("fake-");
+  expect(read(file)).toBe(value);
   expect(existsSync(join(dir, "state/pi-home"))).toBe(false);
+  redact(report);
 });
 
-it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-  "checks a read-only ACP profile for missing run_command disabling without writing it",
-  () => {
-    const { dir } = seedAcpProvider();
-    const profile = join(dir, "state/pi-home/antigravity-acp-provider");
-    const incomplete = '{"permissions":"yolo","runtimeUpdates":"manual"}';
-    const complete =
-      '{"permissions":"yolo","runtimeUpdates":"manual","disabledTools":["run_command"]}';
-    const file = seedFile(join(profile, "config.json"), incomplete);
-    chmodSync(profile, 0o500);
-    try {
-      expect(doctor(dir).report.facts.acpProfile.value).toBe("invalid");
-      expect(read(file)).toBe(incomplete);
-      chmodSync(profile, 0o700);
-      seedFile(file, complete);
-      chmodSync(profile, 0o500);
-      expect(doctor(dir).report.facts.acpProfile.value).toBe("valid");
-      expect(read(file)).toBe(complete);
-    } finally {
-      chmodSync(profile, 0o700);
-    }
-  },
-);
-
-it("omits ACP diagnostics for an excluded npm package", () => {
-  const dir = base(
-    '[pi]\nexclude_packages = ["npm:pi-antigravity-acp-provider"]\n[pi.acp]\nbinary = "/missing/agy"',
-  );
-  seedFile(join(dir, "state/pi-home/antigravity-acp-provider/config.json"), "{");
+it("omits ACP readiness diagnostics for an excluded npm package", () => {
+  const dir = base('[pi]\nexclude_packages = ["npm:pi-antigravity-acp-provider"]');
   const report = serviceReport(dir, loadConfig(dir), undefined, {
     HOME: dir,
     USERPROFILE: dir,
     PATH: dir,
   });
+  expect(report.facts.acpReadiness).toBeUndefined();
   expect(report.issues.filter(({ code }) => code.startsWith("acp_"))).toEqual([]);
 });
 
@@ -192,11 +165,10 @@ it("routes explicit proxy settings while leaving inherited mode and loopback alo
     const exclusions: unknown = expect.arrayContaining(["127.0.0.1", "example.org"]);
     expect(process.env.no_proxy?.split(",")).toEqual(exclusions);
     expect(process.env.NODE_USE_ENV_PROXY).toBeUndefined();
-    applyRuntimeEnvironment({ http_proxy: proxy, no_proxy: "example.org" }, "/opt/acp");
+    applyRuntimeEnvironment({ http_proxy: proxy, no_proxy: "example.org" });
     expect(process.env).toMatchObject({
       HTTP_PROXY: proxy,
       http_proxy: proxy,
-      AGY_ACP_BIN: "/opt/acp",
       NODE_USE_ENV_PROXY: "1",
     });
     expect(process.env.no_proxy?.split(",")).toEqual(exclusions);

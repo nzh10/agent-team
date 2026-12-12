@@ -4,13 +4,8 @@ import * as path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
-import { resolveAntigravityAcpLaunch } from "./antigravity";
 import { redact } from "./errors";
 import { applyAcpProxyEnvironment } from "./proxy";
-import {
-  applyCredentialStorageEnvironment,
-  type CredentialStorageOptions,
-} from "./credential-storage";
 
 const STDERR_LIMIT = 16 * 1024;
 const STDERR_LINE_LIMIT = 4 * 1024;
@@ -25,9 +20,6 @@ export interface AntigravityProcessOptions {
   nativeCli?: { command: string; args: string[] };
   args?: string[];
   env?: NodeJS.ProcessEnv;
-  /** Overrides the credential-storage resolution seams (keychain probe and
-   * token path) in tests; production callers leave this unset. */
-  credentialStorage?: Omit<CredentialStorageOptions, "env">;
 }
 
 export interface ProcessExit {
@@ -44,10 +36,6 @@ export function resolveSupervisorEntry(): string {
   const staged = fileURLToPath(new URL("../../../../dist/agy-acp-supervisor.mjs", import.meta.url));
   if (fs.existsSync(staged)) return staged;
   throw new Error("Bundled Antigravity ACP supervisor (agy-acp-supervisor.mjs) not found");
-}
-
-export function resolveAntigravityAcpEntry(): string {
-  return resolveAntigravityAcpLaunch().command;
 }
 
 export function resolveNodeBinary(
@@ -153,7 +141,8 @@ export class AntigravityProcess {
       const nodeBinary = resolveNodeBinary(options.env?.NODE, options.env ?? process.env);
       const launch = options.entryPath
         ? { command: nodeBinary, args: [options.entryPath, ...(options.args ?? [])] }
-        : (options.nativeCli ?? resolveAntigravityAcpLaunch());
+        : options.nativeCli;
+      if (!launch) throw new Error("Missing native agy launch configuration");
       command = nodeBinary;
       args = [resolveSupervisorEntry(), "--command", launch.command, ...launch.args];
     }
@@ -162,12 +151,7 @@ export class AntigravityProcess {
       resolveExit = resolve;
     });
 
-    const baseEnv = applyDefaultTlsEnvironment(
-      applyAcpProxyEnvironment(options.env ?? process.env),
-    );
-    const env = options.nativeCli
-      ? baseEnv
-      : applyCredentialStorageEnvironment(baseEnv, options.credentialStorage ?? {});
+    const env = applyDefaultTlsEnvironment(applyAcpProxyEnvironment(options.env ?? process.env));
     const child = spawn(command, args, {
       cwd: path.resolve(options.cwd),
       env,

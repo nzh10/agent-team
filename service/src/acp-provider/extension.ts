@@ -3,8 +3,7 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
-import { describeCredentialStorage, providerAcpEnvironment } from "./acp/credential-storage";
-import { resolveAntigravityAcpEntry } from "./acp/process";
+import { inspectAcpRuntime } from "./agy";
 import {
   isPermissionMode,
   isToolActivityMode,
@@ -165,31 +164,13 @@ export function registerAntigravityAcp(
         );
         return;
       }
-      let entry: string;
-      try {
-        entry = runtime.usesNativeCli
-          ? `${runtime.nativeCliCommand()} acp`
-          : resolveAntigravityAcpEntry();
-      } catch (error) {
-        entry = error instanceof Error ? error.message : String(error);
-      }
+      const acp = inspectAcpRuntime();
       const snapshot = await runtime.snapshot(verbose);
-      let runtimeInfo: string[];
-      if (runtime.usesNativeCli) {
-        runtimeInfo = [
-          `Runtime: native agy CLI (externally managed); ACP SDK ${ACP_SDK_VERSION}, protocol ${ACP_PROTOCOL_VERSION}`,
-          `Antigravity server: ${entry}`,
-          "Authentication: managed by agy (not checked)",
-        ];
-      } else {
-        const auth = runtime.inspectLocalAuth();
-        runtimeInfo = [
-          `Runtime: bundled YAAT provider; ACP SDK ${ACP_SDK_VERSION}, protocol ${ACP_PROTOCOL_VERSION}`,
-          `Antigravity server: ${entry}`,
-          `Authentication: ${auth.status}${auth.authType ? ` (${auth.authType})` : ""}`,
-          `Credential storage (preflight): ${describeCredentialStorage({ env: providerAcpEnvironment() })}`,
-        ];
-      }
+      const runtimeInfo = [
+        `Runtime: native agy CLI; ACP SDK ${ACP_SDK_VERSION}, protocol ${ACP_PROTOCOL_VERSION}`,
+        `Antigravity server: ${acp.value || "not found"}`,
+        `Local authentication: ${acp.error ?? "present (not verified online)"}`,
+      ];
       ctx.ui.notify(
         [
           `Antigravity ACP provider ${PACKAGE_VERSION}`,

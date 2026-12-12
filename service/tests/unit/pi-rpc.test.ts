@@ -1,4 +1,3 @@
-import { inspectPiAcpProfile } from "../../src/session/acp/auth";
 import {
   prepareControlledPiAgentHome,
   type PrepareControlledPiAgentHomeOptions,
@@ -494,7 +493,6 @@ describe("prepareControlledPiAgentHome", () => {
   const providerSource = "npm:pi-antigravity-acp-provider";
   const subagentsSource = "npm:pi-subagents";
   const providerEntry = "extensions/index.ts";
-  const acpProfile = "antigravity-acp-provider/config.json";
 
   function writeExtension(root: string, relative: string): string {
     const file = path.join(root, relative);
@@ -654,143 +652,15 @@ describe("prepareControlledPiAgentHome", () => {
     expect(fs.readFileSync(managedToolDesc, "utf8")).toBe("Custom host subagent policy\n");
   });
 
-  it("merges valid native tool IDs once, repairs malformed lists, and avoids redundant rewrites", () => {
-    const { runtime } = source();
-    const { piAgentDir } = runtime();
-    const file = path.join(piAgentDir, acpProfile);
-    const profile = (disabledTools: unknown) => ({
-      permissions: "yolo",
-      runtimeUpdates: "manual",
-      disabledTools,
-      extra: 42,
-    });
-    for (const [before, after] of [
-      [
-        ["other", "other"],
-        ["other", "run_command"],
-      ],
-      [
-        ["run_command", "other", "run_command"],
-        ["run_command", "other"],
-      ],
-      [["other", 42], ["run_command"]],
-      ["invalid", ["run_command"]],
-    ] as const) {
-      const old = JSON.stringify(profile(before));
-      fs.writeFileSync(file, old);
-      expect(inspectPiAcpProfile(piAgentDir).status).toBe("valid");
-      expect(fs.readFileSync(file, "utf8")).toBe(old);
-      runtime();
-      expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(profile(after));
-      const unchanged = JSON.stringify(profile(after));
-      fs.writeFileSync(file, unchanged); // Detect even an equivalent atomic rewrite.
-      runtime();
-      expect(fs.readFileSync(file, "utf8")).toBe(unchanged);
-    }
-  });
-
-  it("quarantines invalid ACP configuration without mutating it or disabling pi-subagents", () => {
-    const { runtime, entry, sourceAgentDir } = source();
-    const standalone = path.join(sourceAgentDir, acpProfile);
-    fs.mkdirSync(path.dirname(standalone));
-    fs.writeFileSync(standalone, '{"runtimeUpdates":"automatic"}');
-    const initial = runtime({ piAcp: { permissions: "auto_edit", runtime_updates: "notify" } });
-    const profile = path.join(initial.piAgentDir, acpProfile);
-    expect(JSON.parse(fs.readFileSync(profile, "utf8"))).toMatchObject({
-      permissions: "auto_edit",
-      runtimeUpdates: "notify",
-    });
-    expect(fs.readFileSync(standalone, "utf8")).toBe('{"runtimeUpdates":"automatic"}');
-    for (const invalid of ["{", "[]", '{"permissions":"unexpected"}']) {
-      fs.writeFileSync(profile, invalid);
-      const broken = runtime();
-      expect(broken.providerError).toContain(profile);
-      expect(broken.resolvedPackages.piAntigravityEntryPath).toBeUndefined();
-      expect(broken.resolvedPackages.piSubagentsRoot).toBe(
-        initial.resolvedPackages.piSubagentsRoot,
-      );
-      expect(fs.readFileSync(profile, "utf8")).toBe(invalid);
-    }
-    fs.writeFileSync(profile, '{"permissions":"default"}');
-    expect(runtime().resolvedPackages.piAntigravityEntryPath).toBe(entry);
-  });
-
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-    "inspects a read-only ACP profile without mutating it and hardens the runtime directory",
-    () => {
-      const { runtime } = source();
-      const { piAgentDir } = runtime();
-      const profile = inspectPiAcpProfile(piAgentDir);
-      const directory = path.dirname(profile.path);
-      fs.chmodSync(directory, 0o500);
-      try {
-        const policy = { permissions: "default" } as const;
-        expect(inspectPiAcpProfile(piAgentDir).status).toBe("valid");
-        expect(inspectPiAcpProfile(piAgentDir, policy).status).toBe("invalid");
-        expect(fs.statSync(directory).mode & 0o777).toBe(0o500);
-        expect(runtime({ piAcp: policy }).providerError).toBeUndefined();
-        expect(fs.statSync(directory).mode & 0o777).toBe(0o700);
-      } finally {
-        fs.chmodSync(directory, 0o700);
-      }
-    },
-  );
-
-  it.for([
-    { kind: "hard link", link: fs.linkSync },
-    { kind: "symlink", link: fs.symlinkSync },
-  ])("rejects a managed ACP profile $kind", ({ kind, link }, { skip }) => {
-    // Creating a file symlink on Windows requires a privilege unavailable on some hosts.
-    if (kind === "symlink" && process.platform === "win32") skip();
-    const { root, runtime } = source();
-    const { piAgentDir } = runtime();
-    const profile = path.join(piAgentDir, acpProfile);
-    const outside = path.join(root, "outside.json");
-    fs.writeFileSync(outside, "{}");
-    fs.unlinkSync(profile);
-    link(outside, profile);
-    expect(inspectPiAcpProfile(piAgentDir)).toMatchObject({
-      status: "invalid",
-      reason: "not a regular file",
-    });
-    if (kind === "hard link" && process.platform !== "win32")
-      expect(runtime).toThrow("hard-linked private entry");
-    else expect(runtime().resolvedPackages.piAntigravityEntryPath).toBeUndefined();
-    expect(fs.readFileSync(outside, "utf8")).toBe("{}");
-    const stat = fs.lstatSync(profile);
-    if (kind === "symlink") expect(stat.isSymbolicLink()).toBe(true);
-    else expect(stat.nlink).toBe(2);
-  });
-
-  it("maps first host login and refresh while refusing to replace a separate managed ACP store", () => {
-    const { runtime, sourceAgentDir } = source();
-    const relative = "antigravity-acp-provider/gemini/antigravity-acp/acp_token.json";
-    const host = path.join(sourceAgentDir, relative);
-    fs.mkdirSync(path.dirname(host), { recursive: true });
-    fs.writeFileSync(host, '{"refresh_token":"first"}');
-    const { piAgentDir } = runtime();
-    const managed = path.join(piAgentDir, relative);
-    expect(fs.realpathSync(managed)).toBe(fs.realpathSync(host));
-    fs.writeFileSync(host + ".new", '{"refresh_token":"next"}');
-    fs.renameSync(host + ".new", host);
-    expect(fs.readFileSync(managed, "utf8")).toBe('{"refresh_token":"next"}');
-    fs.unlinkSync(path.join(piAgentDir, "antigravity-acp-provider/gemini"));
-    fs.mkdirSync(path.dirname(managed), { recursive: true });
-    fs.copyFileSync(host, managed);
-    const conflict = runtime();
-    expect(conflict.providerError).toContain("move the managed gemini directory");
-    expect(conflict.resolvedPackages.piAntigravityEntryPath).toBeUndefined();
-    expect(fs.readFileSync(managed, "utf8")).toBe('{"refresh_token":"next"}');
-  });
-
   it.each(["test-synthetic", "test-copied-creds"] as const)(
     "isolates %s from host configuration and ACP login",
     (mode) => {
       const { root, sourceAgentDir } = source();
       const sourceGeminiDir = path.join(root, "gemini");
       fs.mkdirSync(sourceGeminiDir);
-      const acpStore = path.join(sourceAgentDir, "antigravity-acp-provider/gemini");
-      fs.mkdirSync(acpStore, { recursive: true });
+      const acpStore = path.join(sourceGeminiDir, "antigravity-cli");
+      fs.mkdirSync(acpStore);
+      fs.writeFileSync(path.join(acpStore, "antigravity-oauth-token"), "host-only");
       fs.writeFileSync(path.join(sourceAgentDir, "auth.json"), '{"token":"fake"}');
       fs.writeFileSync(path.join(sourceGeminiDir, "oauth_creds.json"), '{"access":"fake"}');
       fs.writeFileSync(
@@ -812,9 +682,7 @@ describe("prepareControlledPiAgentHome", () => {
       expect(JSON.parse(fs.readFileSync(home.settingsPath, "utf8"))).not.toHaveProperty(
         "httpProxy",
       );
-      expect(fs.existsSync(path.join(home.piAgentDir, "antigravity-acp-provider/gemini"))).toBe(
-        false,
-      );
+      expect(fs.existsSync(path.join(home.geminiHome!, "antigravity-cli"))).toBe(false);
       const auth = path.join(home.piAgentDir, "auth.json");
       expect(JSON.parse(fs.readFileSync(auth, "utf8"))).toEqual(
         mode === "test-synthetic" ? {} : { token: "fake" },

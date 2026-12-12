@@ -150,6 +150,18 @@ describe("loadConfig", () => {
     },
   );
 
+  it.each(['"private-command"', "123"])("discards obsolete pi.acp.binary values (%s)", (value) => {
+    const { pi } = config(`[pi.acp]
+binary = ${value}
+permissions = "auto_edit"
+runtime_updates = "notify"`);
+    expect(pi.acp).toEqual({
+      ignoredBinary: true,
+      permissions: "auto_edit",
+      runtime_updates: "notify",
+    });
+  });
+
   it("reports 1-based TOML syntax error lines without leaking source content", () => {
     const broken = '[user]\nname = "Ada"\npassword = !supersecret\n';
     expect(() => config(broken)).toThrow(/^Invalid config\.toml at line 3$/);

@@ -12,9 +12,8 @@ export function rejectRawDotSegments(rawPath: string): void {
 }
 
 export const ACP_PROFILE_DIR = "antigravity-acp-provider";
-export const ACP_GEMINI_DIR = "gemini";
 
-/** Transcript path relative to the ACP `gemini` dir (the pinned ACP root). */
+/** Transcript path relative to the private ACP home (the pinned ACP root). */
 export function acpTranscriptRelativeParts(sessionId: string): readonly string[] {
   return ["antigravity-acp", "brain", sessionId, ".system_generated", "logs", "transcript.jsonl"];
 }
@@ -30,12 +29,11 @@ export function acpFullTranscriptRelativeParts(sessionId: string): readonly stri
   ];
 }
 
-const acpProfileDir = (piAgentDir: string) => path.resolve(piAgentDir, ACP_PROFILE_DIR);
-
 export function acpProfileLayout(piAgentDir: string) {
   rejectRawDotSegments(piAgentDir);
-  const profile = acpProfileDir(piAgentDir);
-  const gemini = path.join(profile, ACP_GEMINI_DIR);
+  const piHome = path.resolve(piAgentDir);
+  const profile = path.join(piHome, ACP_PROFILE_DIR);
+  const gemini = path.join(path.dirname(piHome), "acp-home");
   const runtime = path.join(gemini, "antigravity-acp");
   return {
     acpProfileDir: profile,
@@ -221,7 +219,7 @@ export function restrictPiHome(dir: string): void {
   for (const [parent, names] of [
     [dir, ["auth.json", "settings.json", "models-store.json", "subagent-tool-description.md"]],
     [path.join(dir, "extensions", "subagent"), ["config.json"]],
-    [acpProfileDir(dir), ["config.json", "sessions.json"]],
+    [acpProfileLayout(dir).acpProfileDir, ["config.json", "sessions.json"]],
   ] as const) {
     if (!statOf(dir)?.isDirectory() || !statOf(parent)?.isDirectory()) continue;
     ensurePrivateDir(parent, dir);
