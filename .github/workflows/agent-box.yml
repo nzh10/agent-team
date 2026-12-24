@@ -19,7 +19,7 @@ permissions: {}
 jobs:
   box:
     if: github.event_name == 'workflow_dispatch' && github.actor == 'nzh10' && github.triggering_actor == 'nzh10'
-    runs-on: ${{ fromJSON('{"linux":"ubuntu-24.04","linux-arm":"ubuntu-24.04-arm","macos":"macos-15","macos-intel":"macos-15-intel","windows":"windows-2025","windows-arm":"windows-11-arm"}')[inputs.os] || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON('{"linux":"ubuntu-24.04","linux-arm":"ubuntu-24.04-arm","macos":"macos-26","macos-intel":"macos-26-intel","windows":"windows-2025","windows-arm":"windows-11-arm"}')[inputs.os] || 'ubuntu-24.04' }}
     timeout-minutes: 350
     steps:
       - if: runner.os == 'Windows'
