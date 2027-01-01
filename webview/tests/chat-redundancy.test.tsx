@@ -23,8 +23,10 @@ it("uses one live thinking marker and detects duplicated live markers and tool l
       <MessageItem msg={msg} agents={[]} />
     </div>,
   );
-  expect(container.querySelectorAll(".step-header .chip-live")).toHaveLength(1);
-  expect(container.querySelector(".turn-footer")).toBeNull();
+  const shimmer = container.querySelectorAll(".turn-footer .turn-shimmer");
+  expect(shimmer).toHaveLength(1);
+  expect(shimmer[0].textContent).toBe("Thinking");
+  expect(container.querySelectorAll(".step-header .chip-live")).toHaveLength(0);
   expect(auditChatRedundancy(container)).toEqual([]);
   fireEvent.click(container.querySelector(".step-group > .trace-header-toggle")!);
   const body = container.querySelector(".event-tool_use .event-content")!;
@@ -34,10 +36,9 @@ it("uses one live thinking marker and detects duplicated live markers and tool l
   expect(container.querySelector(".live-thinking > .event-row")).toBeNull();
   expect(auditChatRedundancy(container)).toEqual([]);
 
-  const footer = document.createElement("div");
-  footer.className = "turn-footer";
-  footer.append(container.querySelector(".step-header .chip-live")!.cloneNode(true));
-  container.querySelector(".message-body")!.append(footer);
+  container
+    .querySelector(".step-header")!
+    .insertAdjacentHTML("beforeend", '<span class="chip-live">Thinking</span>');
   body.insertAdjacentHTML("afterbegin", "<p><strong>Edit</strong> <code>src/file.ts</code></p>");
   const findings = auditChatRedundancy(container);
   expect(findings.map((finding) => finding.rule)).toEqual(["live-thinking", "tool-summary"]);
@@ -45,6 +46,15 @@ it("uses one live thinking marker and detects duplicated live markers and tool l
   expect(html).not.toContain("src/file.ts");
   expect(auditChatRedundancy(html)).toEqual(findings);
   expect(auditChatRedundancy(container)).toEqual(findings);
+});
+
+it("flags multiple activity labels in an Aside turn footer", () => {
+  const html = `<div class="aside-turn aside-turn-agent" id="aside-msg:reply"><div class="aside-turn-body">
+    <div class="turn-footer"><span class="turn-activity">Thinking</span><span class="turn-activity">bash</span></div>
+  </div></div>`;
+  expect(auditChatRedundancy(html)).toMatchObject([
+    { rule: "live-thinking", messageId: "aside-msg:reply" },
+  ]);
 });
 
 it("uses the resumed subagent run's duration rather than the cumulative duration", () => {

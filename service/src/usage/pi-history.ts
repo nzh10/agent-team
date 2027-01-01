@@ -2,6 +2,7 @@ import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { piUsage, piUsageEntry } from "../session/usage-observation";
 import { insertObservation } from "./ledger";
+import type { PricingCatalog } from "./pricing-catalog";
 import { piSessionHeaderId } from "./workspace-bindings";
 import type { UsagePricingConfig } from "../config/config";
 
@@ -13,6 +14,7 @@ export function importPiFile(
   file: string,
   sessionId: string,
   subagent = false,
+  catalog?: PricingCatalog,
 ): boolean {
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -72,10 +74,10 @@ export function importPiFile(
         } else if (!row || typeof row.id !== "string") partial = true;
         else if (row.type === "message" && row.message && typeof row.message === "object") {
           const fact = piUsage(sessionId, row.message as Record<string, unknown>, row.id);
-          if (fact) insertObservation(db, fact, prices);
+          if (fact) insertObservation(db, fact, prices, catalog);
         } else if (row.type === "usage") {
           const fact = piUsageEntry(sessionId, row, row.id);
-          if (fact) insertObservation(db, fact, prices);
+          if (fact) insertObservation(db, fact, prices, catalog);
         }
 
         consumed = offset + lf + 1;

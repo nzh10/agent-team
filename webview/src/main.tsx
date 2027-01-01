@@ -1,10 +1,19 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
-import "./fonts/sarasa-mono-sc/regular/result.css";
-import "./fonts/sarasa-mono-sc/bold/result.css";
-import "./fonts/sarasa-mono-sc/italic/result.css";
-import "./fonts/sarasa-mono-sc/bold-italic/result.css";
+import "./fonts/jetbrains-mono/regular/result.css";
+import "./fonts/jetbrains-mono/medium/result.css";
+import "./fonts/jetbrains-mono/semibold/result.css";
+import "./fonts/jetbrains-mono/bold/result.css";
+import "./fonts/jetbrains-mono/italic/result.css";
+import "./fonts/jetbrains-mono/medium-italic/result.css";
+import "./fonts/jetbrains-mono/semibold-italic/result.css";
+import "./fonts/jetbrains-mono/bold-italic/result.css";
+import "./fonts/noto-sans-sc-mono/regular/result.css";
+import "./fonts/noto-sans-sc-mono/medium/result.css";
+import "./fonts/noto-sans-sc-mono/semibold/result.css";
+import "./fonts/noto-sans-sc-mono/bold/result.css";
+import "./fonts/noto-sans-sc-mono/italic/result.css";
 import "./styles.css";
 
 // Vite serves the shell without the backend's login redirect. Browsers hide

@@ -1,5 +1,5 @@
 .board-page.usage-page {
-  height: auto;
+  height: min(760px, 90vh);
   max-height: 90vh;
 }
 .usage-page .bp-head {

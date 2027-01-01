@@ -1,37 +1,36 @@
 import type { ReactNode } from "react";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type { UsageOverview as OverviewData } from "../../../shared/usage";
 import { Icon } from "../ui/Icon";
-import { RollingText } from "../ui/RollingText";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { useMedia } from "../ui/useMedia";
 import { PHONE } from "../ui/viewportFacts";
+import {
+  chartHeight,
+  compact,
+  computeGroupSize,
+  computeXTicks,
+  count,
+  fmtCachePct,
+  fmtCallCount,
+  fmtCalls,
+  formatBucketLabel,
+  formatChartInterval,
+  hourOnly,
+  hoverTipLeft,
+  roundedTopBarPath,
+  share,
+  shortDate,
+  tokenKeys,
+  totalTokens,
+  UsageChartTooltip,
+  UsageKpis,
+  useColumnGlide,
+  useContainerWidth,
+  useReducedMotion,
+} from "./UsageShared";
 import "./UsageOverview.css";
-export const count = new Intl.NumberFormat("en");
-export const compact = new Intl.NumberFormat("en", {
-  notation: "compact",
-  maximumFractionDigits: 1,
-});
-const percent = new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 2 });
-export const share = (numerator: number, denominator: number) =>
-  denominator > 0 ? percent.format(numerator / denominator) : "Not available";
-export function formatUsd(amount: number): string {
-  return amount === 0
-    ? "$0"
-    : amount >= 1
-      ? `$${amount.toLocaleString("en", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-      : `$${amount.toFixed(3)}`;
-}
-const tokenKeys = ["input", "cacheRead", "cacheWrite", "output"] as const;
-type TokenKey = (typeof tokenKeys)[number];
 type TrendRow = OverviewData["trend"][number];
-const totalTokens = (row: Pick<OverviewData, TokenKey>) =>
-  tokenKeys.reduce((sum, key) => sum + row[key], 0);
-const dtf = (options: Intl.DateTimeFormatOptions) =>
-  new Intl.DateTimeFormat("en-GB", { ...options, timeZone: "UTC" });
-const shortDate = dtf({ month: "short", day: "numeric" });
-const shortHour = dtf({ month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-const hourOnly = dtf({ hour: "2-digit", minute: "2-digit" });
 const tokenSeries = tokenKeys.map((key) => ({
   label:
     key === "input"
@@ -110,34 +109,16 @@ function TrendChart({
   const { mode, setMode, label: channelLabel, spot: rawSpot, onSpot, colors } = ui;
   const chartId = useId();
   const mobile = useMedia(PHONE);
-  const reduced = useMedia("(prefers-reduced-motion: reduce)");
+  const reduced = useReducedMotion();
   const wrapRef = useRef<HTMLDivElement>(null);
-  const [measuredW, setMeasuredW] = useState(0);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const step = granularity === "hour" ? 3_600_000 : 86_400_000;
   const first = Math.floor(since / step) * step;
   const bucketCount = Math.ceil((until - first) / step);
   const valid = until > since && (granularity !== "hour" || bucketCount <= 169);
-  useLayoutEffect(() => {
-    const el = wrapRef.current;
-    if (!el) return;
-    const measure = () => {
-      const w = Math.round(el.clientWidth);
-      if (w > 0) setMeasuredW((prev) => (prev === w ? prev : w));
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [valid]);
+  const measuredW = useContainerWidth(wrapRef, valid);
   // Group sparse UTC buckets before filling display gaps so large empty ranges stay cheap.
-  const groupSize = Math.max(
-    granularity === "hour" && bucketCount > 48 ? (mobile ? 6 : 4) : 1,
-    granularity === "hour" && mobile && bucketCount > 12 ? 2 : 1,
-    granularity === "day" && mobile && bucketCount > 45 ? 7 : 1,
-    granularity === "day" ? Math.ceil(bucketCount / 90) : 1,
-  );
+  const groupSize = computeGroupSize(granularity, bucketCount, mobile);
   const rawCount = valid ? bucketCount : 0;
   const groups = new Map<number, TrendRow[]>();
   for (const row of data.trend) {
@@ -195,7 +176,7 @@ function TrendChart({
 
   // Crisp 1:1 pixel-space SVG geometry (no preserveAspectRatio="none" distortion).
   const W = measuredW > 0 ? measuredW : mobile ? 364 : 1080;
-  const H = mobile ? 196 : 218;
+  const H = chartHeight(mobile);
   const padL = mobile ? 40 : 52;
   const padR = mobile ? 34 : 42;
   const padT = 14;
@@ -221,13 +202,8 @@ function TrendChart({
     const width = right - left;
     const center = (left + right) / 2;
     const bar = Math.min(mobile ? 24 : 26, Math.max(mobile ? 4 : 6, width * 0.66), width * 0.88);
-    const startLabel = (granularity === "hour" ? shortHour : shortDate).format(start);
     const end = Math.min(start + (groupSize - 1) * step, first + (bucketCount - 1) * step);
-    const lastLabel = (granularity === "hour" ? shortHour : shortDate).format(end);
-    const label =
-      groupSize === 1
-        ? (row?.day ?? startLabel)
-        : [startLabel, lastLabel].filter((v, i, a) => i === 0 || v !== a[0]).join(" – ");
+    const label = formatBucketLabel(start, end, groupSize, granularity);
     const isShortHourly = granularity === "hour" && until - since <= 36 * 3_600_000;
     const xTick = isShortHourly ? hourOnly.format(start) : shortDate.format(start);
     let stacked = 0;
@@ -276,110 +252,27 @@ function TrendChart({
     };
   });
   const solidPath = solid.length ? `M ${solid.join(" M ")}` : "";
-  const previousCentres = useRef(new Map<string, number>());
-  const previousWidth = useRef(W);
-  const [glide, setGlide] = useState<ReadonlyMap<string, number> | null>(null);
-  const bucketKey = buckets.map((b) => `${b.iso}@${b.center}`).join(",");
-  useLayoutEffect(() => {
-    const current = new Map(
-      bucketKey
-        .split(",")
-        .filter(Boolean)
-        .map((entry) => {
-          const at = entry.lastIndexOf("@");
-          return [entry.slice(0, at), Number(entry.slice(at + 1))] as [string, number];
-        }),
-    );
-    const resized = previousWidth.current !== W;
-    previousWidth.current = W;
-    if (reduced || resized) {
-      setGlide(null);
-      previousCentres.current = current;
-      return;
-    }
-    const offsets = new Map<string, number>();
-    for (const [iso, center] of current) {
-      const prev = previousCentres.current.get(iso);
-      if (prev !== undefined && Math.abs(prev - center) > 0.1) offsets.set(iso, prev - center);
-    }
-    previousCentres.current = current;
-    if (!offsets.size) {
-      setGlide(null);
-      return;
-    }
-    setGlide(offsets);
-    let frame2 = 0;
-    const frame1 = requestAnimationFrame(
-      () => (frame2 = requestAnimationFrame(() => setGlide(null))),
-    );
-    return () => (cancelAnimationFrame(frame1), cancelAnimationFrame(frame2));
-  }, [bucketKey, reduced, W]);
-  const interval =
-    groupSize === 1
-      ? granularity
-      : granularity === "hour"
-        ? `${groupSize}h · hourly`
-        : groupSize === 7
-          ? "week"
-          : `${groupSize} days`;
+  const glide = useColumnGlide(buckets, W, reduced);
+  const interval = formatChartInterval(groupSize, granularity);
   const subText = `UTC ${interval}${channelLabel ? ` · ${channelLabel}` : ""}`;
   const spotTokens = presentRows.reduce((sum, row) => sum + (spotSeries?.tokens(row) ?? 0), 0);
   const totalPresent = presentRows.reduce((s, r) => s + totalTokens(r), 0);
   const descText = `${new Date(since).toISOString()} to ${new Date(until).toISOString()} (end exclusive). ${bucketCount} UTC ${granularity} buckets. ${peak > 0 ? `Peak ${count.format(peak)} tokens.` : "No dated tokens returned."} Cache read share uses the right axis, ${floor}% to 100%. Gaps have no prompt tokens.`;
 
   // Non-overlapping X-axis tick labels.
-  const xTicks: { key: string; x: number; anchor: "start" | "middle" | "end"; text: string }[] = [];
-  if (buckets.length > 0) {
-    const isMultiDayHourly = granularity === "hour" && until - since > 36 * 3_600_000;
-    if (isMultiDayHourly) {
-      // Snap multi-day hourly labels to UTC midnight boundaries independent of bucket start hour.
-      const dayStep = 86_400_000;
-      const firstMid = Math.ceil(since / dayStep) * dayStep;
-      let lastRight = -Infinity;
-      for (let t = firstMid; t <= until; t += dayStep) {
-        const frac = (t - since) / (until - since);
-        const x = padL + frac * plotW;
-        const text = shortDate.format(t);
-        const estW = text.length * 6.2;
-        const anchor: "start" | "middle" | "end" =
-          x - estW / 2 < padL ? "start" : x + estW / 2 > W - padR ? "end" : "middle";
-        const clampedX = anchor === "start" ? padL : anchor === "end" ? W - padR : x;
-        const leftEdge =
-          anchor === "start" ? clampedX : anchor === "end" ? clampedX - estW : clampedX - estW / 2;
-        if (leftEdge < lastRight + 10) continue;
-        lastRight = leftEdge + estW;
-        xTicks.push({ key: `mid-${t}`, x: clampedX, anchor, text });
-      }
-    }
-    if (xTicks.length === 0) {
-      const midIdx = Math.floor(buckets.length / 2);
-      const lastIdx = buckets.length - 1;
-      let lastRight = -Infinity;
-      const rightReserve = W - padR - 46;
-      buckets.forEach((b, i) => {
-        const want =
-          i === 0 ||
-          i === lastIdx ||
-          i === midIdx ||
-          (!mobile && buckets.length <= 24 && i % 4 === 0);
-        if (!want) return;
-        const anchor: "start" | "middle" | "end" =
-          i === 0 ? "start" : i === lastIdx ? "end" : "middle";
-        const x = i === 0 ? padL : i === lastIdx ? W - padR : b.center;
-        const estW = b.xTick.length * 6.2;
-        const leftEdge = anchor === "start" ? x : anchor === "end" ? x - estW : x - estW / 2;
-        const rightEdge = leftEdge + estW;
-        if (i !== lastIdx && i !== 0 && (leftEdge < lastRight + 8 || rightEdge > rightReserve))
-          return;
-        if (i === lastIdx && leftEdge < lastRight + 6 && xTicks.length > 1) xTicks.pop();
-        lastRight = rightEdge;
-        xTicks.push({ key: b.iso, x, anchor, text: b.xTick });
-      });
-    }
-  }
+  const xTicks = computeXTicks({
+    buckets,
+    granularity,
+    since,
+    until,
+    padL,
+    padR,
+    W,
+    plotW,
+    mobile,
+    reserveRightAxis: true,
+  });
   const hovered = hoverIdx !== null && hoverIdx < buckets.length ? buckets[hoverIdx] : null;
-  const hoverTotal = hovered?.row ? totalTokens(hovered.row) : 0;
-  const hoverLeft = hovered ? Math.min(Math.max(8, hovered.center - 98), Math.max(8, W - 208)) : 0;
 
   return (
     <figure className="usage-chart">
@@ -459,12 +352,12 @@ function TrendChart({
             <svg
               role="img"
               aria-label={`${mode === "types" ? "Token types" : "Top model families"} by UTC ${granularity}`}
-              aria-describedby="usage-chart-desc"
+              aria-describedby={`${chartId}-desc`}
               width="100%"
               height={H}
               viewBox={`0 0 ${W} ${H}`}
             >
-              <desc id="usage-chart-desc">{descText}</desc>
+              <desc id={`${chartId}-desc`}>{descText}</desc>
               <g className="usage-grid" aria-hidden="true">
                 {[0, 0.5, 1].map((t) => {
                   const y = baseY - plotH * t;
@@ -536,14 +429,14 @@ function TrendChart({
                 const nonZero = bucket.parts.filter((p) => p.value > 0 && peak > 0);
                 const topSeg = nonZero.at(-1);
                 const clipId = topSeg ? `${chartId}-bar-${idx}` : undefined;
-                let clipD = "";
-                if (topSeg) {
-                  const r = Math.min(2, topSeg.bar / 2, Math.max(0, baseY - topSeg.yTop));
-                  const x0 = bucket.center - topSeg.bar / 2;
-                  const x1 = x0 + topSeg.bar;
-                  const y0 = topSeg.yTop;
-                  clipD = `M ${x0.toFixed(1)} ${baseY.toFixed(1)} L ${x0.toFixed(1)} ${(y0 + r).toFixed(1)} Q ${x0.toFixed(1)} ${y0.toFixed(1)} ${(x0 + r).toFixed(1)} ${y0.toFixed(1)} L ${(x1 - r).toFixed(1)} ${y0.toFixed(1)} Q ${x1.toFixed(1)} ${y0.toFixed(1)} ${x1.toFixed(1)} ${(y0 + r).toFixed(1)} L ${x1.toFixed(1)} ${baseY.toFixed(1)} Z`;
-                }
+                const clipD = topSeg
+                  ? roundedTopBarPath(
+                      bucket.center - topSeg.bar / 2,
+                      topSeg.bar,
+                      topSeg.yTop,
+                      baseY,
+                    )
+                  : "";
                 return (
                   <g key={bucket.iso} className="usage-col" style={gStyle}>
                     <title>{`${bucket.label} UTC — ${bucket.row && totalTokens(bucket.row) > 0 ? bucket.parts.map((p) => `${p.label}: ${count.format(p.value)}`).join(", ") : "No tokens"}; Cache read share: ${share(bucket.row?.cacheRead ?? 0, bucket.row?.prompt ?? 0)}`}</title>
@@ -619,26 +512,17 @@ function TrendChart({
             {peak === 0 && <span className="usage-chart-empty">No dated tokens returned</span>}
           </div>
           {hovered && (
-            <div className="usage-chart-tip" style={{ left: hoverLeft }} aria-hidden="true">
-              <div className="usage-tip-head">
-                <span>{hovered.label} (UTC)</span>
-                <span>{hoverTotal > 0 ? compact.format(hoverTotal) : "No tokens"}</span>
-              </div>
-              {hovered.row &&
-                hoverTotal > 0 &&
-                hovered.parts
-                  .filter((p) => p.value > 0)
-                  .map((p) => (
-                    <div className="usage-tip-row" key={`${p.fill}:${p.label}`}>
-                      <span>{p.label}</span>
-                      <strong>{compact.format(p.value)}</strong>
-                    </div>
-                  ))}
-              <div className="usage-tip-row">
-                <span>Cache share</span>
-                <strong>{share(hovered.row?.cacheRead ?? 0, hovered.row?.prompt ?? 0)}</strong>
-              </div>
-            </div>
+            <UsageChartTooltip
+              left={hoverTipLeft(hovered.center, W)}
+              label={hovered.label}
+              total={hovered.row ? totalTokens(hovered.row) : 0}
+              parts={hovered.parts.map(({ fill, label, value }) => ({
+                key: `${fill}:${label}`,
+                label,
+                value,
+              }))}
+              cacheShare={share(hovered.row?.cacheRead ?? 0, hovered.row?.prompt ?? 0)}
+            />
           )}
         </div>
       ) : (
@@ -647,14 +531,10 @@ function TrendChart({
     </figure>
   );
 }
-const fmtCalls = (calls: number) => (calls >= 10_000 ? compact.format(calls) : count.format(calls));
-const fmtCachePct = (cacheRead: number, prompt: number) =>
-  prompt > 0 ? `${((cacheRead / prompt) * 100).toFixed(1)}%` : "—";
 function formatUnattributedBreakdown(
   unattributed?: OverviewData["unattributed"],
 ): string | undefined {
   if (!unattributed || unattributed.calls <= 0) return undefined;
-  const callsText = (n: number) => `${count.format(n)} ${n === 1 ? "call" : "calls"}`;
   const parts = Object.entries(unattributed.sources)
     .filter((entry): entry is [string, { calls: number; tokens: number }] =>
       Boolean(entry[1] && entry[1].calls > 0),
@@ -664,7 +544,7 @@ function formatUnattributedBreakdown(
     )
     .map(
       ([source, entry]) =>
-        `${source === "pi" ? "𝝿" : source} (${callsText(entry.calls)}, ${compact.format(entry.tokens)})`,
+        `${source === "pi" ? "𝝿" : source} (${fmtCallCount(entry.calls)}, ${compact.format(entry.tokens)})`,
     );
   const head = `${count.format(unattributed.calls)} unattributed ${unattributed.calls === 1 ? "call" : "calls"}`;
   return parts.length ? `${head} · ${parts.join(", ")}` : head;
@@ -835,14 +715,6 @@ export function UsageOverview({
 }) {
   const [spotlight, setSpotlight] = useState<string | null>(null);
   const prompt = data.input + data.cacheRead + data.cacheWrite;
-  const total = totalTokens(data);
-  const priced = (["reported", "channel-estimate", "api-equivalent"] as const).flatMap((kind) => {
-    const amount = data.costs[kind];
-    if (amount === null || (kind === "reported" && amount <= 0)) return [];
-    const label =
-      kind === "reported" ? "Reported" : kind === "channel-estimate" ? "Channel" : "API-equiv";
-    return [{ kind, label, amount }];
-  });
   const modelColors = new Map<string | null, number>();
   for (const row of data.ranking.slice(0, 6))
     if (!modelColors.has(row.model)) modelColors.set(row.model, modelColors.size);
@@ -850,72 +722,19 @@ export function UsageOverview({
     setSpotlight(spotlight === model ? null : model),
     spotlight !== model && setMode("models")
   );
-  const sub1 = `${compact.format(prompt)} prompt · ${compact.format(data.output)} output`;
-  const sub2 = `${compact.format(data.cacheRead)} / ${compact.format(prompt)} prompt tokens`;
-  const sub2Exact = `${count.format(data.cacheRead)} / ${count.format(prompt)} prompt tokens`;
-  const sub3 = `${count.format(data.count - data.unpriced)} / ${count.format(data.count)} priced`;
   return (
     <section className="usage-overview tnum" aria-label="Overview">
-      <div className="usage-kpis">
-        <div className="usage-kpi">
-          <div className="usage-kpi-label">
-            <span>Total tokens</span>
-            <span>{count.format(data.count)} calls</span>
-          </div>
-          <div className="usage-kpi-val" title={count.format(total)}>
-            <RollingText value={compact.format(total)} />
-          </div>
-          <div className="usage-kpi-sub">{sub1}</div>
-          <div className="meter usage-mini-stack" aria-hidden="true">
-            {total > 0 &&
-              tokenKeys
-                .filter((key) => key !== "cacheWrite" || data.cacheWrite > 0)
-                .map((key) => (
-                  <span
-                    key={key}
-                    style={{
-                      width: `${(data[key] / total) * 100}%`,
-                      background: `var(--usage-${key})`,
-                    }}
-                  />
-                ))}
-          </div>
-        </div>
-        <div className="usage-kpi">
-          <div className="usage-kpi-label">
-            <span>Weighted cache read</span>
-          </div>
-          <div className="usage-kpi-val">
-            <RollingText value={share(data.cacheRead, prompt)} />
-          </div>
-          <div className="usage-kpi-sub" title={sub2Exact}>
-            {sub2}
-          </div>
-        </div>
-        <div className="usage-kpi">
-          <div className="usage-kpi-label">
-            <span>Cost by basis</span>
-            <span>USD</span>
-          </div>
-          {priced.length ? (
-            <div className="usage-cost-rows">
-              {priced.map(({ kind, label, amount }) => (
-                <div className="usage-cost-row" key={kind}>
-                  <span>{label}</span>
-                  <strong>
-                    <RollingText value={formatUsd(amount)} />
-                  </strong>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="usage-cost-amt">
-              {data.costs.reported === 0 ? "$0" : "No priced records in this window"}
-            </div>
-          )}
-          <div className="usage-kpi-sub">{sub3}</div>
-        </div>
-      </div>
+      <UsageKpis
+        calls={data.count}
+        totals={data}
+        cache={{
+          value: share(data.cacheRead, prompt),
+          sub: `${compact.format(data.cacheRead)} / ${compact.format(prompt)} prompt tokens`,
+          title: `${count.format(data.cacheRead)} / ${count.format(prompt)} prompt tokens`,
+        }}
+        costs={data.costs}
+        unpriced={data.unpriced}
+      />
       <TrendChart
         data={data}
         since={since}

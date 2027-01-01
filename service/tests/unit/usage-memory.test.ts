@@ -150,8 +150,8 @@ describe("memory usage ledger isolation and pricing", () => {
         cacheRead: 600,
         cacheWrite: 0,
         output: 120,
-        unpriced: 2,
-        costs: { reported: null, "channel-estimate": null, "api-equivalent": null },
+        unpriced: 1,
+        costs: { reported: null, "channel-estimate": null, "api-equivalent": 0.00005 },
       },
       byRole: [
         {
@@ -163,8 +163,8 @@ describe("memory usage ledger isolation and pricing", () => {
           cacheRead: 0,
           cacheWrite: 0,
           output: 0,
-          usd: null,
-          unpricedCalls: 1,
+          usd: 0.00005,
+          unpricedCalls: 0,
         },
         {
           role: "extract",

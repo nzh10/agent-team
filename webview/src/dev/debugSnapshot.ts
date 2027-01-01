@@ -189,8 +189,9 @@ function isActiveTurnElement(el: Element): boolean {
       if (container && directChild(container, "streaming-dot")) return true;
     }
   }
-  if (body && directChild(body, "turn-footer")) return true;
-  return el.querySelector(".turn-footer") !== null;
+  const footer =
+    (body ? directChild(body, "turn-footer") : null) ?? el.querySelector(".turn-footer");
+  return footer !== null && !footer.classList.contains("turn-footer-done");
 }
 
 function measureLineCount(el: Element): number {
@@ -318,17 +319,18 @@ export function collectActiveTurn(root: ParentNode = document): ActiveTurnDiagno
   const body = directChild(activeTurn, "message-body");
   const footerEl =
     (body ? directChild(body, "turn-footer") : null) ?? activeTurn.querySelector(".turn-footer");
-  if (footerEl) {
+  if (footerEl && !footerEl.classList.contains("turn-footer-done")) {
     const activityEl = footerEl.querySelector(".turn-activity");
     const liveChipEl = footerEl.querySelector(".chip-live");
     const text = boundedText(footerEl, MAX_STATUS_TEXT_CHARS);
-    const state: NonNullable<ActiveTurnDiagnostics["turnFooter"]>["state"] = activityEl
-      ? "activity"
-      : liveChipEl
+    const state: NonNullable<ActiveTurnDiagnostics["turnFooter"]>["state"] =
+      liveChipEl || (activityEl && /^Thinking\b/.test(text))
         ? "thinking"
-        : text
-          ? "waiting"
-          : "quiet";
+        : activityEl
+          ? "activity"
+          : text
+            ? "waiting"
+            : "quiet";
     diag.turnFooter = {
       ...geometryOf(footerEl, ".turn-footer"),
       state,

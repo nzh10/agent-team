@@ -13,7 +13,6 @@ import {
 import { dialogSessionId, uiDialogKey } from "../state/uiDialogs";
 import { recordTelemetry } from "../ui/telemetry";
 import { LazyOverlay } from "../workspace/LazyOverlay";
-import { UiDialogModal } from "../workspace/UiDialogModal";
 import { WorkspaceDialogAlert } from "../workspace/WorkspaceDialogAlert";
 import type { ModalControls } from "../workspace/WorkspaceModals";
 import { isAgentActive } from "../workspace/agents";
@@ -21,6 +20,9 @@ import { PageFallback } from "./PageFallback";
 
 const loadBoardPage = () =>
   import("../project/BoardPage").then((module) => ({ default: module.BoardPage }));
+const LazyUiDialogModal = lazy(() =>
+  import("../workspace/UiDialogModal").then((module) => ({ default: module.UiDialogModal })),
+);
 const LazyWorkspaceModals = lazy(() =>
   import("../workspace/WorkspaceModals").then((module) => ({ default: module.WorkspaceModals })),
 );
@@ -164,15 +166,17 @@ function WorkspaceModalsOpen(
     <>
       {board}
       {currentDialog && (
-        <UiDialogModal
-          key={uiDialogKey(currentDialog)}
-          dialog={currentDialog}
-          onDraftChange={client.setUiDialogDraft}
-          onRespond={client.respondUiDialog}
-          onStop={() =>
-            client.interrupt(currentDialog.workspaceId, [currentDialog.agentId], currentDialog)
-          }
-        />
+        <Suspense fallback={null}>
+          <LazyUiDialogModal
+            key={uiDialogKey(currentDialog)}
+            dialog={currentDialog}
+            onDraftChange={client.setUiDialogDraft}
+            onRespond={client.respondUiDialog}
+            onStop={() =>
+              client.interrupt(currentDialog.workspaceId, [currentDialog.agentId], currentDialog)
+            }
+          />
+        </Suspense>
       )}
       {hasBaseDialog && (
         <Suspense fallback={null}>

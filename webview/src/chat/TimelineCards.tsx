@@ -1,4 +1,4 @@
-import { memo, useContext, useMemo } from "react";
+import { lazy, memo, Suspense, useContext, useMemo } from "react";
 import { isOutstandingSubagentStatus, type SubagentStatus } from "../../../shared/subagent-status";
 import { traceBytes, type TraceRow, type TraceWindow } from "../../../shared/subagent-trace";
 import { type StreamEvent } from "../domain/client";
@@ -20,6 +20,10 @@ import { ChatFoldBody, useChatFold } from "./useChatFold";
 
 import { EventItem } from "./EventItem";
 import { BottomCollapse } from "./TraceCollapse";
+
+const LazyQuestionsCard = lazy(() =>
+  import("./QuestionsCard").then((module) => ({ default: module.QuestionsCard })),
+);
 const SUBAGENT_STATUS_ICONS: Record<SubagentStatus, IconName> = {
   queued: "clock",
   running: "refresh",
@@ -398,6 +402,12 @@ export function TimelineBlockItem({
       return <PanelActionItem ev={block.ev} action={block.action} onLoadDetails={onLoadDetails} />;
     case "schedule":
       return <ScheduleBannerItem ev={block.ev} onLoadDetails={onLoadDetails} />;
+    case "questions":
+      return (
+        <Suspense fallback={null}>
+          <LazyQuestionsCard ev={block.ev} onLoadDetails={onLoadDetails} />
+        </Suspense>
+      );
     case "subagent":
       return (
         <SubAgentItem

@@ -3,6 +3,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 4px 8px;
+  font-family: var(--font-ui);
 }
 .journal-toggle {
   color: var(--accent-text);
@@ -23,10 +24,12 @@
   border-inline-start: 2px solid var(--border-strong);
   padding: 4px 10px;
   background: var(--bg-secondary);
+  font-family: var(--font-mono);
   font-size: var(--fs-text);
   line-height: 1.58;
   & strong {
     display: block;
+    font-family: var(--font-ui);
     font-size: var(--fs-meta);
   }
   & > span {

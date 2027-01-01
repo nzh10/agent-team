@@ -1,14 +1,35 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import {
   MEMORY_USAGE_ROLES,
   type MemoryUsageOverview,
   type MemoryUsageRole,
 } from "../../../shared/usage";
 import { Icon } from "../ui/Icon";
-import { RollingText } from "../ui/RollingText";
 import { useMedia } from "../ui/useMedia";
 import { PHONE } from "../ui/viewportFacts";
-import { compact, count, formatUsd, share } from "./UsageOverview";
+import {
+  chartHeight,
+  compact,
+  computeGroupSize,
+  computeXTicks,
+  count,
+  fmtCachePct,
+  fmtCalls,
+  formatBucketLabel,
+  formatChartInterval,
+  formatUsd,
+  hourOnly,
+  hoverTipLeft,
+  roundedTopBarPath,
+  share,
+  shortDate,
+  totalTokens,
+  UsageChartTooltip,
+  UsageKpis,
+  useColumnGlide,
+  useContainerWidth,
+  useReducedMotion,
+} from "./UsageShared";
 import "./UsageOverview.css";
 
 const ROLE_META: Record<MemoryUsageRole, { label: string; paint: string }> = {
@@ -20,20 +41,22 @@ const ROLE_META: Record<MemoryUsageRole, { label: string; paint: string }> = {
   embed_query: { label: "Embed query", paint: "var(--usage-family-5)" },
 };
 
-const tokenKeys = ["input", "cacheRead", "cacheWrite", "output"] as const;
+const isEmbeddingRole = (role: MemoryUsageRole) => role === "embed_index" || role === "embed_query";
+
 type TrendRow = MemoryUsageOverview["trend"][number];
 
-const totalTokens = (row: Pick<MemoryUsageOverview["totals"], (typeof tokenKeys)[number]>) =>
-  row.input + row.cacheRead + row.cacheWrite + row.output;
-
-const dtf = (options: Intl.DateTimeFormatOptions) =>
-  new Intl.DateTimeFormat("en-GB", { ...options, timeZone: "UTC" });
-const shortDate = dtf({ month: "short", day: "numeric" });
-const shortHour = dtf({ month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-const hourOnly = dtf({ hour: "2-digit", minute: "2-digit" });
-const fmtCalls = (calls: number) => (calls >= 10_000 ? compact.format(calls) : count.format(calls));
-const fmtCachePct = (cacheRead: number, prompt: number) =>
-  prompt > 0 ? `${((cacheRead / prompt) * 100).toFixed(1)}%` : "—";
+function bucketLlmPrompt(row: TrendRow, embedsAreInputOnly: boolean): number {
+  if (!row.roles.some((e) => !isEmbeddingRole(e.role) && e.tokens > 0)) return 0;
+  const prompt = row.input + row.cacheRead + row.cacheWrite;
+  const hasEmbeds = row.roles.some((e) => isEmbeddingRole(e.role) && e.tokens > 0);
+  if (!hasEmbeds) return prompt;
+  if (!embedsAreInputOnly) return 0;
+  const embedTokens = row.roles
+    .filter((e) => isEmbeddingRole(e.role))
+    .reduce((sum, e) => sum + e.tokens, 0);
+  const llmPrompt = prompt - embedTokens;
+  return llmPrompt > 0 && row.cacheRead <= llmPrompt ? llmPrompt : 0;
+}
 
 function MemoryTrendChart({
   data,
@@ -52,34 +75,20 @@ function MemoryTrendChart({
 }) {
   const chartId = useId();
   const mobile = useMedia(PHONE);
+  const reduced = useReducedMotion();
   const wrapRef = useRef<HTMLDivElement>(null);
-  const [measuredW, setMeasuredW] = useState(0);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const step = granularity === "hour" ? 3_600_000 : 86_400_000;
   const first = Math.floor(since / step) * step;
   const bucketCount = Math.ceil((until - first) / step);
   const valid = until > since && (granularity !== "hour" || bucketCount <= 169);
+  const measuredW = useContainerWidth(wrapRef, valid);
 
-  useLayoutEffect(() => {
-    const el = wrapRef.current;
-    if (!el) return;
-    const measure = () => {
-      const w = Math.round(el.clientWidth);
-      if (w > 0) setMeasuredW((prev) => (prev === w ? prev : w));
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [valid]);
-
-  const groupSize = Math.max(
-    granularity === "hour" && bucketCount > 48 ? (mobile ? 6 : 4) : 1,
-    granularity === "hour" && mobile && bucketCount > 12 ? 2 : 1,
-    granularity === "day" && mobile && bucketCount > 45 ? 7 : 1,
-    granularity === "day" ? Math.ceil(bucketCount / 90) : 1,
+  const embedsAreInputOnly = !data.byRole.some(
+    (r) => isEmbeddingRole(r.role) && (r.cacheRead > 0 || r.cacheWrite > 0 || r.output > 0),
   );
+
+  const groupSize = computeGroupSize(granularity, bucketCount, mobile);
   const rawCount = valid ? bucketCount : 0;
   const groups = new Map<number, TrendRow[]>();
   for (const row of data.trend) {
@@ -121,7 +130,7 @@ function MemoryTrendChart({
   const peak = Math.max(0, ...presentRows.map((r) => totalTokens(r)));
 
   const W = measuredW > 0 ? measuredW : mobile ? 364 : 1080;
-  const H = mobile ? 190 : 210;
+  const H = chartHeight(mobile);
   const padL = mobile ? 40 : 52;
   const padR = 16;
   const padT = 14;
@@ -141,13 +150,8 @@ function MemoryTrendChart({
     const width = right - left;
     const center = (left + right) / 2;
     const bar = Math.min(mobile ? 24 : 26, Math.max(mobile ? 4 : 6, width * 0.66), width * 0.88);
-    const startLabel = (granularity === "hour" ? shortHour : shortDate).format(start);
     const end = Math.min(start + (groupSize - 1) * step, first + (bucketCount - 1) * step);
-    const lastLabel = (granularity === "hour" ? shortHour : shortDate).format(end);
-    const label =
-      groupSize === 1
-        ? (row?.day ?? startLabel)
-        : [startLabel, lastLabel].filter((v, i, a) => i === 0 || v !== a[0]).join(" – ");
+    const label = formatBucketLabel(start, end, groupSize, granularity);
     const isShortHourly = granularity === "hour" && until - since <= 36 * 3_600_000;
     const xTick = isShortHourly ? hourOnly.format(start) : shortDate.format(start);
     let stacked = 0;
@@ -170,6 +174,7 @@ function MemoryTrendChart({
           };
         })
       : [];
+    const llmPrompt = row ? bucketLlmPrompt(row, embedsAreInputOnly) : 0;
     return {
       iso: new Date(start).toISOString(),
       row,
@@ -179,17 +184,12 @@ function MemoryTrendChart({
       label,
       xTick,
       parts,
+      llmPrompt,
     };
   });
 
-  const interval =
-    groupSize === 1
-      ? granularity
-      : granularity === "hour"
-        ? `${groupSize}h · hourly`
-        : groupSize === 7
-          ? "week"
-          : `${groupSize} days`;
+  const glide = useColumnGlide(buckets, W, reduced);
+  const interval = formatChartInterval(groupSize, granularity);
   const totalPresent = presentRows.reduce((s, r) => s + totalTokens(r), 0);
   const spotTokens = spot
     ? presentRows.reduce(
@@ -199,58 +199,20 @@ function MemoryTrendChart({
     : 0;
   const descText = `${new Date(since).toISOString()} to ${new Date(until).toISOString()} (end exclusive). ${bucketCount} UTC ${granularity} buckets. ${peak > 0 ? `Peak ${count.format(peak)} memory tokens.` : "No dated memory tokens returned."}`;
 
-  const xTicks: { key: string; x: number; anchor: "start" | "middle" | "end"; text: string }[] = [];
-  if (buckets.length > 0) {
-    const isMultiDayHourly = granularity === "hour" && until - since > 36 * 3_600_000;
-    if (isMultiDayHourly) {
-      const dayStep = 86_400_000;
-      const firstMid = Math.ceil(since / dayStep) * dayStep;
-      let lastRight = -Infinity;
-      for (let t = firstMid; t <= until; t += dayStep) {
-        const frac = (t - since) / (until - since);
-        const x = padL + frac * plotW;
-        const text = shortDate.format(t);
-        const estW = text.length * 6.2;
-        const anchor: "start" | "middle" | "end" =
-          x - estW / 2 < padL ? "start" : x + estW / 2 > W - padR ? "end" : "middle";
-        const clampedX = anchor === "start" ? padL : anchor === "end" ? W - padR : x;
-        const leftEdge =
-          anchor === "start" ? clampedX : anchor === "end" ? clampedX - estW : clampedX - estW / 2;
-        if (leftEdge < lastRight + 10) continue;
-        lastRight = leftEdge + estW;
-        xTicks.push({ key: `mid-${t}`, x: clampedX, anchor, text });
-      }
-    }
-    if (xTicks.length === 0) {
-      const midIdx = Math.floor(buckets.length / 2);
-      const lastIdx = buckets.length - 1;
-      let lastRight = -Infinity;
-      const rightReserve = W - padR - 46;
-      buckets.forEach((b, i) => {
-        const want =
-          i === 0 ||
-          i === lastIdx ||
-          i === midIdx ||
-          (!mobile && buckets.length <= 24 && i % 4 === 0);
-        if (!want) return;
-        const anchor: "start" | "middle" | "end" =
-          i === 0 ? "start" : i === lastIdx ? "end" : "middle";
-        const x = i === 0 ? padL : i === lastIdx ? W - padR : b.center;
-        const estW = b.xTick.length * 6.2;
-        const leftEdge = anchor === "start" ? x : anchor === "end" ? x - estW : x - estW / 2;
-        const rightEdge = leftEdge + estW;
-        if (i !== lastIdx && i !== 0 && (leftEdge < lastRight + 8 || rightEdge > rightReserve))
-          return;
-        if (i === lastIdx && leftEdge < lastRight + 6 && xTicks.length > 1) xTicks.pop();
-        lastRight = rightEdge;
-        xTicks.push({ key: b.iso, x, anchor, text: b.xTick });
-      });
-    }
-  }
+  const xTicks = computeXTicks({
+    buckets,
+    granularity,
+    since,
+    until,
+    padL,
+    padR,
+    W,
+    plotW,
+    mobile,
+    reserveRightAxis: false,
+  });
 
   const hovered = hoverIdx !== null && hoverIdx < buckets.length ? buckets[hoverIdx] : null;
-  const hoverTotal = hovered?.row ? totalTokens(hovered.row) : 0;
-  const hoverLeft = hovered ? Math.min(Math.max(8, hovered.center - 98), Math.max(8, W - 208)) : 0;
 
   return (
     <figure className="usage-chart">
@@ -345,40 +307,51 @@ function MemoryTrendChart({
                 ))}
               </g>
               {buckets.map((bucket, idx) => {
+                const offset = glide?.get(bucket.iso);
+                const gStyle =
+                  offset !== undefined
+                    ? { transform: `translateX(${offset}px)`, transition: "none" }
+                    : undefined;
                 const nonZero = bucket.parts.filter((p) => p.value > 0 && peak > 0);
                 const topSeg = nonZero.at(-1);
                 const clipId = topSeg ? `${chartId}-bar-${idx}` : undefined;
-                let clipD = "";
-                if (topSeg) {
-                  const r = Math.min(2, topSeg.bar / 2, Math.max(0, baseY - topSeg.yTop));
-                  const x0 = bucket.center - topSeg.bar / 2;
-                  const x1 = x0 + topSeg.bar;
-                  const y0 = topSeg.yTop;
-                  clipD = `M ${x0.toFixed(1)} ${baseY.toFixed(1)} L ${x0.toFixed(1)} ${(y0 + r).toFixed(1)} Q ${x0.toFixed(1)} ${y0.toFixed(1)} ${(x0 + r).toFixed(1)} ${y0.toFixed(1)} L ${(x1 - r).toFixed(1)} ${y0.toFixed(1)} Q ${x1.toFixed(1)} ${y0.toFixed(1)} ${x1.toFixed(1)} ${(y0 + r).toFixed(1)} L ${x1.toFixed(1)} ${baseY.toFixed(1)} Z`;
-                }
-                const bucketSummary = `${bucket.label} UTC — ${nonZero.length > 0 ? nonZero.map((p) => `${p.label}: ${count.format(p.value)}`).join(", ") : "No tokens"}`;
+                const clipD = topSeg
+                  ? roundedTopBarPath(
+                      bucket.center - topSeg.bar / 2,
+                      topSeg.bar,
+                      topSeg.yTop,
+                      baseY,
+                    )
+                  : "";
+                const cacheSuffix =
+                  bucket.row && bucket.llmPrompt > 0
+                    ? `; Cache read share: ${share(bucket.row.cacheRead, bucket.llmPrompt)}`
+                    : "";
+                const bucketSummary = `${bucket.label} UTC — ${nonZero.length > 0 ? nonZero.map((p) => `${p.label}: ${count.format(p.value)}`).join(", ") : "No tokens"}${cacheSuffix}`;
                 return (
-                  <g key={bucket.iso} className="usage-col">
+                  <g key={bucket.iso} className="usage-col" style={gStyle}>
                     <title>{bucketSummary}</title>
-                    {clipId && clipD && (
-                      <defs>
-                        <clipPath id={clipId}>
-                          <path d={clipD} />
-                        </clipPath>
-                      </defs>
-                    )}
-                    <g clipPath={clipId ? `url(#${clipId})` : undefined}>
-                      {nonZero.map((p) => (
-                        <rect
-                          key={p.role}
-                          x={bucket.center - p.bar / 2}
-                          y={p.yTop}
-                          width={p.bar}
-                          height={p.height}
-                          style={{ fill: p.paint }}
-                          opacity={spot && p.role !== spot ? 0.22 : undefined}
-                        />
-                      ))}
+                    <g className="usage-col-morph">
+                      {clipId && clipD && (
+                        <defs>
+                          <clipPath id={clipId}>
+                            <path d={clipD} />
+                          </clipPath>
+                        </defs>
+                      )}
+                      <g clipPath={clipId ? `url(#${clipId})` : undefined}>
+                        {nonZero.map((p) => (
+                          <rect
+                            key={p.role}
+                            x={bucket.center - p.bar / 2}
+                            y={p.yTop}
+                            width={p.bar}
+                            height={p.height}
+                            style={{ fill: p.paint }}
+                            opacity={spot && p.role !== spot ? 0.22 : undefined}
+                          />
+                        ))}
+                      </g>
                     </g>
                     <rect
                       className="usage-bucket-hit"
@@ -413,22 +386,17 @@ function MemoryTrendChart({
             {peak === 0 && <span className="usage-chart-empty">No dated tokens returned</span>}
           </div>
           {hovered && (
-            <div className="usage-chart-tip" style={{ left: hoverLeft }} aria-hidden="true">
-              <div className="usage-tip-head">
-                <span>{hovered.label} (UTC)</span>
-                <span>{hoverTotal > 0 ? compact.format(hoverTotal) : "No tokens"}</span>
-              </div>
-              {hovered.row &&
-                hoverTotal > 0 &&
-                hovered.parts
-                  .filter((p) => p.value > 0)
-                  .map((p) => (
-                    <div className="usage-tip-row" key={p.role}>
-                      <span>{p.label}</span>
-                      <strong>{compact.format(p.value)}</strong>
-                    </div>
-                  ))}
-            </div>
+            <UsageChartTooltip
+              left={hoverTipLeft(hovered.center, W)}
+              label={hovered.label}
+              total={hovered.row ? totalTokens(hovered.row) : 0}
+              parts={hovered.parts.map(({ role, label, value }) => ({ key: role, label, value }))}
+              cacheShare={
+                hovered.row && hovered.llmPrompt > 0
+                  ? share(hovered.row.cacheRead, hovered.llmPrompt)
+                  : undefined
+              }
+            />
           )}
         </div>
       ) : (
@@ -452,95 +420,34 @@ export function UsageMemoryView({
   const [spotlight, setSpotlight] = useState<MemoryUsageRole | null>(null);
   const { totals, byRole } = data;
 
-  if (totals.calls === 0) {
-    return (
-      <section className="usage-memory-empty bp-empty" aria-label="Memory usage">
-        <p role="status">No Memory provider calls in this window.</p>
-      </section>
-    );
-  }
+  const llmRows = byRole.filter((row) => !isEmbeddingRole(row.role));
+  const llmCacheRead = llmRows.reduce((sum, row) => sum + row.cacheRead, 0);
+  const llmPrompt = llmRows.reduce(
+    (sum, row) => sum + row.input + row.cacheRead + row.cacheWrite,
+    0,
+  );
+  const cache =
+    llmRows.length === 0
+      ? { value: "—", sub: "No LLM calls" }
+      : {
+          value: llmPrompt > 0 ? share(llmCacheRead, llmPrompt) : "—",
+          sub: `${compact.format(llmCacheRead)} / ${compact.format(llmPrompt)} LLM prompt tokens`,
+          title: `${count.format(llmCacheRead)} / ${count.format(llmPrompt)} LLM prompt tokens`,
+        };
 
-  const prompt = totals.input + totals.cacheRead + totals.cacheWrite;
-  const total = totalTokens(totals);
-  const priced = (["reported", "channel-estimate", "api-equivalent"] as const).flatMap((kind) => {
-    const amount = totals.costs[kind];
-    if (amount === null || (kind === "reported" && amount <= 0)) return [];
-    const label =
-      kind === "reported" ? "Reported" : kind === "channel-estimate" ? "Channel" : "API-equiv";
-    return [{ kind, label, amount }];
-  });
+  const maxTokens = Math.max(0, ...byRole.map((row) => totalTokens(row)));
   const toggleSpotlight = (role: MemoryUsageRole) =>
     setSpotlight((prev) => (prev === role ? null : role));
 
-  const sub1 = `${compact.format(prompt)} prompt · ${compact.format(totals.output)} output`;
-  const sub2 = `${compact.format(totals.cacheRead)} / ${compact.format(prompt)} prompt tokens`;
-  const sub2Exact = `${count.format(totals.cacheRead)} / ${count.format(prompt)} prompt tokens`;
-  const sub3 = `${count.format(totals.calls - totals.unpriced)} / ${count.format(totals.calls)} priced`;
-
   return (
     <section className="usage-overview usage-memory tnum" aria-label="Memory usage">
-      <div className="usage-kpis">
-        <div className="usage-kpi">
-          <div className="usage-kpi-label">
-            <span>Total tokens</span>
-            <span>{`${count.format(totals.calls)} ${totals.calls === 1 ? "call" : "calls"}`}</span>
-          </div>
-          <div className="usage-kpi-val" title={count.format(total)}>
-            <RollingText value={compact.format(total)} />
-          </div>
-          <div className="usage-kpi-sub">{sub1}</div>
-          <div className="meter usage-mini-stack" aria-hidden="true">
-            {total > 0 &&
-              tokenKeys
-                .filter((key) => key !== "cacheWrite" || totals.cacheWrite > 0)
-                .map((key) => (
-                  <span
-                    key={key}
-                    style={{
-                      width: `${(totals[key] / total) * 100}%`,
-                      background: `var(--usage-${key})`,
-                    }}
-                  />
-                ))}
-          </div>
-        </div>
-        <div className="usage-kpi">
-          <div className="usage-kpi-label">
-            <span>Cached prompt share</span>
-          </div>
-          <div className="usage-kpi-val">
-            <RollingText value={share(totals.cacheRead, prompt)} />
-          </div>
-          <div className="usage-kpi-sub" title={sub2Exact}>
-            {sub2}
-          </div>
-        </div>
-        <div className="usage-kpi">
-          <div className="usage-kpi-label">
-            <span>Cost</span>
-            <span>USD</span>
-          </div>
-          {priced.length === 1 ? (
-            <div className="usage-kpi-val">
-              <RollingText value={formatUsd(priced[0].amount)} />
-            </div>
-          ) : priced.length > 1 ? (
-            <div className="usage-cost-rows">
-              {priced.map(({ kind, label, amount }) => (
-                <div className="usage-cost-row" key={kind}>
-                  <span>{label}</span>
-                  <strong>
-                    <RollingText value={formatUsd(amount)} />
-                  </strong>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="usage-cost-amt">{totals.costs.reported === 0 ? "$0" : "unpriced"}</div>
-          )}
-          <div className="usage-kpi-sub">{sub3}</div>
-        </div>
-      </div>
+      <UsageKpis
+        calls={totals.calls}
+        totals={totals}
+        cache={cache}
+        costs={totals.costs}
+        unpriced={totals.unpriced}
+      />
 
       <MemoryTrendChart
         data={data}
@@ -554,68 +461,81 @@ export function UsageMemoryView({
       <div className="usage-rank-pane usage-memory-pane">
         <div className="usage-rank-head">
           <h3>Role &amp; model</h3>
-          <span>Select a role to highlight it in the chart</span>
+          {byRole.length > 0 && <span>Select a role to highlight it in the chart</span>}
         </div>
-        <div className="usage-mem-columns" aria-hidden="true">
-          <span>Role</span>
-          <span>Model</span>
-          <span className="r">Calls</span>
-          <span className="r col-cache">Cache</span>
-          <span className="r">Tokens</span>
-          <span className="r">Cost</span>
-        </div>
-        <div className="usage-rank-rows" aria-label="Memory usage by role and model">
-          {byRole.map((row) => {
-            const meta = ROLE_META[row.role];
-            const rowPrompt = row.input + row.cacheRead + row.cacheWrite;
-            const rowTotal = totalTokens(row);
-            const active = spotlight === row.role;
-            const partialCostTitle =
-              row.usd !== null && row.unpricedCalls > 0
-                ? `${count.format(row.calls - row.unpricedCalls)} / ${count.format(row.calls)} calls priced`
-                : undefined;
-            return (
-              <button
-                key={`${row.role}:${row.model ?? ""}:${row.channel ?? ""}`}
-                type="button"
-                className={`usage-mem-row${active ? " active" : ""}`}
-                aria-pressed={active}
-                onClick={() => toggleSpotlight(row.role)}
-              >
-                <span className="usage-rank-name">
-                  <span className="usage-rank-dot" style={{ background: meta.paint }} />
-                  <span className="usage-rank-name-text">{meta.label}</span>
-                </span>
-                <span className="usage-rank-name">
-                  <span
-                    className="usage-rank-name-text"
-                    title={
-                      row.channel
-                        ? `${row.model ?? "Unknown model"} (${row.channel})`
-                        : (row.model ?? "Unknown model")
-                    }
+        {byRole.length > 0 ? (
+          <>
+            <div className="usage-mem-columns" aria-hidden="true">
+              <span>Role</span>
+              <span>Model</span>
+              <span className="r">Calls</span>
+              <span className="r col-cache">Cache</span>
+              <span className="col-share">Share</span>
+              <span className="r">Tokens</span>
+              <span className="r">Cost</span>
+            </div>
+            <div className="usage-rank-rows" aria-label="Memory usage by role and model">
+              {byRole.map((row) => {
+                const meta = ROLE_META[row.role];
+                const isEmbed = isEmbeddingRole(row.role);
+                const rowPrompt = row.input + row.cacheRead + row.cacheWrite;
+                const rowTotal = totalTokens(row);
+                const barPct = maxTokens > 0 ? (rowTotal / maxTokens) * 100 : 0;
+                const active = spotlight === row.role;
+                const modelLabel = row.model ?? "Unknown model";
+                const partialCostTitle =
+                  row.usd !== null && row.unpricedCalls > 0
+                    ? `${count.format(row.calls - row.unpricedCalls)} / ${count.format(row.calls)} calls priced`
+                    : undefined;
+                return (
+                  <button
+                    key={`${row.role}:${row.model ?? ""}:${row.channel ?? ""}`}
+                    type="button"
+                    className={`usage-mem-row${active ? " active" : ""}`}
+                    aria-pressed={active}
+                    onClick={() => toggleSpotlight(row.role)}
                   >
-                    {row.model ?? "Unknown model"}
-                  </span>
-                  {row.channel && <span className="usage-rank-tag">{row.channel}</span>}
-                </span>
-                <span className="usage-rank-num">{fmtCalls(row.calls)}</span>
-                <span className="usage-rank-num col-cache">
-                  {fmtCachePct(row.cacheRead, rowPrompt)}
-                </span>
-                <span className="usage-rank-tok" title={count.format(rowTotal)}>
-                  {compact.format(rowTotal)}
-                </span>
-                <span
-                  className={`usage-rank-num usage-mem-cost${row.usd === null ? " usage-mem-unpriced" : ""}`}
-                  title={partialCostTitle}
-                >
-                  {row.usd !== null ? formatUsd(row.usd) : "unpriced"}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+                    <span className="usage-rank-name">
+                      <span className="usage-rank-dot" style={{ background: meta.paint }} />
+                      <span className="usage-rank-name-text">{meta.label}</span>
+                    </span>
+                    <span className="usage-mem-model">
+                      <span className="usage-rank-name-text" title={modelLabel}>
+                        {modelLabel}
+                      </span>
+                      {row.channel && (
+                        <span className="usage-mem-channel" title={row.channel}>
+                          {row.channel}
+                        </span>
+                      )}
+                    </span>
+                    <span className="usage-rank-num">{fmtCalls(row.calls)}</span>
+                    <span
+                      className={`usage-rank-num col-cache${isEmbed ? " usage-mem-muted" : ""}`}
+                      title={isEmbed ? "Not applicable to embeddings" : undefined}
+                    >
+                      {isEmbed ? "—" : fmtCachePct(row.cacheRead, rowPrompt)}
+                    </span>
+                    <span className="meter usage-rank-bar" aria-hidden="true">
+                      <span style={{ width: `${barPct}%`, background: meta.paint }} />
+                    </span>
+                    <span className="usage-rank-tok" title={count.format(rowTotal)}>
+                      {compact.format(rowTotal)}
+                    </span>
+                    <span
+                      className={`usage-rank-num usage-mem-cost${row.usd === null ? " usage-mem-unpriced" : ""}`}
+                      title={partialCostTitle}
+                    >
+                      {row.usd !== null ? formatUsd(row.usd) : "unpriced"}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        ) : (
+          <p>No role totals returned</p>
+        )}
       </div>
     </section>
   );

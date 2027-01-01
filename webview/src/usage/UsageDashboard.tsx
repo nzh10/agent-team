@@ -299,7 +299,8 @@ export function UsageDashboard({ onClose, onSelectWorkspace, workspaces }: Dashb
   const emptyText =
     fetching || !isFailed ? "Loading usage…" : "Could not load usage. Use Refresh to try again.";
   const canBoxCapture = useBoxCaptureAvailable();
-  const partialTitle = `${data?.incompleteSources ?? 0} source(s) unavailable or partially read`;
+  const activeSource = tab === "memory" ? memoryData : data;
+  const partialTitle = `${activeSource?.incompleteSources ?? 0} source(s) unavailable or partially read`;
   const scanChip = (
     <span className="bp-chip warn" role="status">
       Scan pending
@@ -327,13 +328,13 @@ export function UsageDashboard({ onClose, onSelectWorkspace, workspaces }: Dashb
             options={TABS}
             onChange={selectTab}
           />
-          {tab === "chat" && data && (data.sourcesPending || data.incompleteSources > 0) && (
+          {activeSource && (activeSource.sourcesPending || activeSource.incompleteSources > 0) && (
             <span className="bp-statuses">
-              {data.sourcesPending && scanChip}
-              {data.incompleteSources > 0 && (
+              {activeSource.sourcesPending && scanChip}
+              {activeSource.incompleteSources > 0 && (
                 <span className="bp-chip warn" title={partialTitle}>
-                  {data.incompleteSources} partial{" "}
-                  {data.incompleteSources === 1 ? "source" : "sources"}
+                  {activeSource.incompleteSources} partial{" "}
+                  {activeSource.incompleteSources === 1 ? "source" : "sources"}
                 </span>
               )}
             </span>

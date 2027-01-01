@@ -331,9 +331,13 @@ export class PiSubagents {
       : count(usage.totalTokens ?? data.totalTokens);
     const prior = previous?.usage?.totalTokens;
     const tokens = reported == null ? prior : Math.max(prior ?? 0, reported);
+    const reportedToolUses = count(
+      usage.toolUses ?? data.toolUses ?? data.toolCount ?? activity.toolCount,
+    );
     const toolUses =
-      count(usage.toolUses ?? data.toolUses ?? data.toolCount ?? activity.toolCount) ??
-      trace?.toolUses;
+      reportedToolUses != null && trace?.toolUses != null
+        ? Math.max(reportedToolUses, trace.toolUses)
+        : (reportedToolUses ?? trace?.toolUses);
     const duration = count(data.durationMs ?? activity.durationMs);
     const since = card?.since ?? (count(data.startedAt) || Date.now() - (duration ?? 0));
     const observedMs = Date.now() - since;

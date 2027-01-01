@@ -7,6 +7,7 @@ import {
   type AsideQuoteSource,
 } from "./aside";
 import type { ContextUsage } from "./context-usage";
+import type { MemoryCard, MessageMemorySummary } from "./memory";
 import type { ScheduledMessage } from "./schedule";
 import type { StreamEvent, ThinkingStats } from "./stream-events";
 import type { SubagentStatus } from "./subagent-status";
@@ -133,24 +134,6 @@ export interface MessageQuote {
   anchorStale?: boolean;
 }
 
-export interface MessageMemoryEntry {
-  cardId: string;
-  version: number;
-  title: string;
-  action: "injected" | "updated" | "revoked";
-}
-
-export interface MessageMemorySummary {
-  traceId: string;
-  /** All active cards in this reply's context, including earlier deliveries. */
-  active: number;
-  /** Active cards carried unchanged from earlier turns, computed before display truncation. */
-  carried?: number;
-  entries: MessageMemoryEntry[];
-  fallback?: "timeout" | "unavailable";
-  vectorMs?: number;
-}
-
 export interface WireMessage {
   reviewProxy?: {
     projectId: string;
@@ -167,6 +150,8 @@ export interface WireMessage {
   agentId: string | null;
   content: string;
   timestamp: number;
+  /** Epoch milliseconds when the agent reply first settled. */
+  completedAt?: number;
   status: MessageStatus;
   events?: StreamEvent[];
   turnId?: string;
@@ -572,7 +557,7 @@ export interface SearchScope {
 
 export interface SearchHit {
   memory?: Pick<
-    import("./memory").MemoryCard,
+    MemoryCard,
     "title" | "content" | "track" | "scopeCondition" | "durability" | "version"
   >;
   /** Prose relevance, lower is better. Tiers 3+ are CJK bigram fallback hits. */

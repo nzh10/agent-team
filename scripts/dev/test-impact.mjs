@@ -192,7 +192,7 @@ const owners = {
   board: /^(board-|issues|objectives|notes-|projects|project-|cross-project|server-projects)/,
   usage: /^(usage|telemetry)/,
   memory: /^memory-/,
-  reader: /^(chat-|markdown|diagram-|viewport|view-image|replayFixture)/,
+  reader: /^(chat-|markdown|diagram-|viewport|view-image|replayFixture|questions-card|turn-footer)/,
   diff: /^(diff|git|dirs|files-panel|filesystem-)/,
   push: /^web-push$/,
   acp: /^(acp-|agy-|ccpa-)/,

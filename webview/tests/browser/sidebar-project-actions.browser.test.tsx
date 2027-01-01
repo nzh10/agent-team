@@ -375,3 +375,157 @@ it("keeps isolated, unreported, and combined worker role icons visible in narrow
   await expect.element(detailPanel.getByRole("img", { name: COMBINED_LABEL })).toBeVisible();
   expect(get(".ap-header-actions .task-role-icon")).not.toBeNull();
 });
+
+it("shows archived selections, follows active worker and chat switches, and keeps Archive rows aligned", async () => {
+  await themedViewport(1280, 800, "light");
+  const now = Date.now();
+  const root = "/repo/yaat";
+  const archivedRoot = "/repo/old";
+  const proj = project("p-arch", {
+    name: "yaat-ui-polish",
+    leadWorkspaceId: "ws-lead",
+    root,
+  });
+  const archProj = project("p-old", {
+    name: "archived-legacy-project",
+    leadWorkspaceId: "ws-old-lead",
+    root: archivedRoot,
+    archivedAt: now - 3 * 86400_000,
+  });
+  const lead = workspace("ws-lead", {
+    name: proj.name,
+    cwd: root,
+    projectLink: { projectId: proj.id, role: "lead" },
+  });
+  const oldLead = workspace("ws-old-lead", {
+    name: archProj.name,
+    cwd: archivedRoot,
+    projectLink: { projectId: archProj.id, role: "lead" },
+    archivedAt: archProj.archivedAt,
+  });
+  const worker = (id: string, name: string) =>
+    workspace(id, { name, cwd: root, projectLink: { projectId: proj.id, role: "worker" } });
+  const w1 = worker("ws-w1", "Worker Alpha");
+  const w2 = worker("ws-w2", "Worker Beta");
+  const c1 = workspace("ws-c1", { name: "Chat Alpha", cwd: "/tmp/c1" });
+  const c2 = workspace("ws-c2", { name: "Chat Beta", cwd: "/tmp/c2" });
+  const archSession = {
+    ...worker("ws-as1", "Investigate archive row right padding and truncation"),
+    archivedAt: now - 30 * 60_000,
+    lastMessageAt: now - 30 * 60_000,
+  };
+  const archChat = workspace("ws-ac1", {
+    name: "Old archived chat",
+    cwd: "/tmp/old-chat",
+    archivedAt: now - 29 * 60_000,
+    lastMessageAt: now - 29 * 60_000,
+  });
+  const snapshot = initFrame([lead, oldLead, w1, w2, c1, c2, archSession, archChat], {
+    projects: [proj, archProj],
+  });
+
+  // Archive rows open Peek, so each archived selection is entered through a fresh mount.
+  mountSocketApp(archChat.id, snapshot);
+  const archivedChat = get(".task-item.task-item-archived.active");
+  expect(archivedChat.getAttribute("title")).toMatch(/^Archived · .+ · \/tmp\/old-chat$/);
+  const chatRow = page.elementLocator(archivedChat);
+  const chatIcon = page.elementLocator(get(".task-archived-icon", archivedChat));
+  await chatRow.getByText(archChat.name, { exact: true }).hover();
+  const restoreChat = chatRow.getByRole("button", { name: "Restore session", exact: true });
+  await expect.element(restoreChat).toBeVisible();
+  await expect.element(chatIcon).toBeVisible();
+  expect(box(chatIcon.element()).right).toBeLessThan(box(restoreChat.element()).left);
+  await chatRow.getByTitle(`Actions for ${archChat.name}`).click();
+  await expect
+    .element(page.getByRole("region", { name: `Actions for ${archChat.name}` }))
+    .toBeVisible();
+  await userEvent.keyboard("{Escape}");
+
+  const sidebar = page.elementLocator(get("#workspace-sidebar"));
+  await sidebar.getByText(w1.name, { exact: true }).click();
+  for (const { name } of [w2, c1, c2]) {
+    const title = sidebar.getByText(name, { exact: true });
+    await title.click();
+    const row = title.element().closest(".task-item")!;
+    await expect
+      .poll(
+        () => {
+          const pill = document.querySelector(".sidebar-active-pill");
+          if (!pill || !row.matches(".active")) return Infinity;
+          const selected = box(row);
+          const indicator = box(pill);
+          return Math.max(
+            ...(["top", "right", "bottom", "left"] as const).map((edge) =>
+              Math.abs(indicator[edge] - selected[edge]),
+            ),
+          );
+        },
+        { message: `active indicator covers ${name}` },
+      )
+      .toBeLessThanOrEqual(1);
+  }
+
+  await sidebar.getByRole("button", { name: /Archived/i }).click();
+  await page.getByRole("button", { name: /^All/ }).click();
+  const projectTab = page.getByTitle(`Archived sessions in ${proj.name}`).getByText(proj.name);
+  await expect.element(projectTab).toBeVisible();
+  const name = projectTab.element();
+  expect(name.scrollWidth - name.clientWidth, "project tab text overflow").toBeLessThanOrEqual(1);
+
+  const entries = [
+    page.getByRole("button", { name: archProj.name, exact: true }),
+    page.getByRole("button", { name: `Open archived ${archChat.name}`, exact: true }),
+    page.getByRole("button", { name: `Open archived ${archSession.name}`, exact: true }),
+  ];
+  for (const entry of entries) {
+    await expect.element(entry).toBeVisible();
+    await expect
+      .poll(() => entry.element().checkVisibility({ contentVisibilityAuto: true }))
+      .toBe(true);
+  }
+  const rightGaps = entries.map((entry) => {
+    const button = entry.element();
+    return box(button.closest(".archive-row")!).right - box(button).right;
+  });
+  expect(
+    Math.max(...rightGaps) - Math.min(...rightGaps),
+    `idle row right gaps: ${rightGaps.join(", ")}`,
+  ).toBeLessThanOrEqual(1);
+
+  const session = entries[2];
+  const sessionRow = session.element().closest(".archive-row")!;
+  const heightBefore = box(sessionRow).height;
+  await session.hover();
+  const restore = page.getByRole("button", { name: `Restore ${archSession.name}`, exact: true });
+  const remove = page.getByRole("button", {
+    name: `Delete archived ${archSession.name}`,
+    exact: true,
+  });
+  for (const control of [restore, remove]) {
+    await expect.element(control).toBeVisible();
+    await expect
+      .poll(() => {
+        const button = control.element();
+        const { x, y, width, height } = box(button);
+        return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      })
+      .toBe(true);
+  }
+  expect(box(session.element()).right).toBeLessThanOrEqual(box(restore.element()).left);
+  expect(box(restore.element()).right).toBeLessThanOrEqual(box(remove.element()).left);
+  expect(
+    Math.abs(box(sessionRow).height - heightBefore),
+    "hover row height delta",
+  ).toBeLessThanOrEqual(1);
+
+  cleanupSocketApp();
+  document.documentElement.dataset.theme = "light";
+  mountSocketApp(archSession.id, snapshot);
+  const archivedWorker = get(
+    `[data-focus-project="${proj.id}"] .task-item.task-item-archived.active`,
+  );
+  expect(archivedWorker.getAttribute("title")).toMatch(/^Archived · .+ · \/repo\/yaat$/);
+  await expect
+    .element(page.elementLocator(get(".task-archived-icon", archivedWorker)))
+    .toBeVisible();
+});

@@ -35,7 +35,6 @@
     "summarize": "node scripts/dev/summarize-capture.ts",
     "demo": "tsx scripts/dev/seed-demo.ts",
     "vscode-icons": "node scripts/dev/vscode-icons.ts",
-    "sarasa-font": "node scripts/dev/sarasa-font.ts",
     "smoke:codex": "tsx scripts/dev/smoke-codex.ts"
   },
   "devDependencies": {

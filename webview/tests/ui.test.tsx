@@ -1,12 +1,19 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { describe, it, expect, vi } from "vitest";
 import { render, fireEvent } from "@testing-library/react";
 import { trimmedHtml } from "../src/dev/debugSnapshot";
 import { imageDownloadLink } from "../src/ui/downloadUrl";
-import { MessageItem, EventItem, BannerItem } from "../src/chat/messages";
+import { MessageItem, EventItem, BannerItem, SubAgentItem } from "../src/chat/messages";
+import { SubagentTraceContext } from "../src/chat/subagentTrace";
 import type { Message, StreamEvent } from "../src/domain/client";
+import { readTracePage } from "../../shared/subagent-trace";
+import { PiSubagents } from "../../service/src/session/pi-subagents";
+import { projectSubagentEvent } from "../../service/src/workspace/stream-projection";
 import {
   summarizeEvent,
   summarizeMessages,
+  toWireEvent,
   toWireStreamEvent,
   wireMessage,
 } from "../../service/src/workspace/summary";
@@ -18,6 +25,9 @@ import {
 } from "../../service/tests/snap/harness";
 import { captures } from "../../service/tests/snap/pi-captures";
 import { nativeTape } from "../../service/tests/snap/native-tools";
+import acpNativeChild from "../../service/tests/unit/fixtures/pi-acp-native-child.json";
+import { testDirectory } from "../../service/tests/unit/helpers/temp-directory";
+import { historyMessage } from "../../service/tests/unit/helpers/history";
 import { applyEventsToMessage } from "../src/state/stream";
 import { agent as makeAgent, message } from "./helpers/fixtures";
 import { advanceTime, event as ev, messageView } from "./helpers/appTestKit";
@@ -60,6 +70,87 @@ describe("EventItem", () => {
       );
       view.unmount();
     }
+  });
+
+  it("renders recorded ACP child native file reads as Read/Write tool chips instead of Thinking", async () => {
+    const root = fs.realpathSync(testDirectory("acp-child-ui-"));
+    const owner = path.join(root, "parent.jsonl");
+    const sessionFile = path.join(root, "parent", "run", "run-0", "session.jsonl");
+    fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
+    const child = structuredClone(acpNativeChild.child);
+    (child[0] as { parentSession: string }).parentSession = owner;
+    fs.writeFileSync(sessionFile, child.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+
+    const asyncDir = path.join(root, "run");
+    fs.mkdirSync(asyncDir);
+    const status = structuredClone(acpNativeChild.status);
+    status.sessionId = owner;
+    status.sessionFile = sessionFile;
+    status.steps[0].sessionFile = sessionFile;
+    fs.writeFileSync(path.join(asyncDir, "status.json"), JSON.stringify(status));
+
+    const emitted: Parameters<typeof projectSubagentEvent>[1][] = [];
+    const cards = new PiSubagents(
+      (e) => emitted.push(e),
+      () => {
+        throw new Error("Unexpected live child request");
+      },
+      [{ asyncDir, runId: "run", taskId: "pi:run/step%3A0" }],
+      () => owner,
+    );
+    await cards.recover(owner);
+
+    const msg = historyMessage("reply", "");
+    msg.events = [
+      {
+        kind: "subagent_start",
+        content: "",
+        subagent: { taskId: "pi:run/step%3A0", description: "scout task", status: "running" },
+      },
+    ];
+    for (const event of emitted) projectSubagentEvent(msg, event);
+    const cardEvent = toWireEvent(msg.events[0]);
+    const page = readTracePage(1, msg.events, "pi:run/step%3A0", {});
+
+    const view = render(
+      <SubagentTraceContext.Provider
+        value={{
+          workspaceId: "w",
+          epoch: 1,
+          requestPage: (_target, _window, receive) => {
+            receive(page);
+            return () => {};
+          },
+        }}
+      >
+        <SubAgentItem ev={cardEvent} messageId="reply" />
+      </SubagentTraceContext.Provider>,
+    );
+    expect(view.getByText("gemini helium")).toBeTruthy();
+    expect(view.getByText("high")).toBeTruthy();
+    fireEvent.click(view.getByRole("button", { name: "Expand subagent: scout task" }));
+
+    const chips = [...view.container.querySelectorAll(".subagent-events .event-chip")].map(
+      (el) => el.textContent,
+    );
+    expect(chips.filter((c) => c === "Read")).toHaveLength(6);
+    expect(chips.filter((c) => c === "Write")).toHaveLength(1);
+    expect(chips.filter((c) => c === "bash")).toHaveLength(8);
+    expect(chips.filter((c) => c === "Thinking")).toHaveLength(7);
+
+    const thinkingBodies = [
+      ...view.container.querySelectorAll(".subagent-events .event-thinking .event-content"),
+    ].map((el) => el.textContent ?? "");
+    expect(thinkingBodies.some((t) => /\[(Read|Write)\s/.test(t))).toBe(false);
+
+    const summaryPaths = [
+      ...view.container.querySelectorAll(".subagent-events .event-tool_use .event-summary-line"),
+    ].map((el) => el.textContent?.trim());
+    expect(summaryPaths).toContain("/tmp/shot-3");
+    expect(summaryPaths).toContain("/tmp/shot-6");
+    expect(summaryPaths).toContain("/tmp/report-1");
+    expect(view.container.querySelector(".subagent-usage")?.textContent).toContain("15 tools");
+    view.unmount();
   });
 });
 
@@ -284,9 +375,13 @@ it("keeps Pi thinking expandable through settlement and shows the reported conte
     const box = view.container.querySelector(".step-group")!;
     const header = box.querySelector(".step-header")!;
     expect(view.queryByRole("button", { name: "Expand steps" })).toBeNull();
+    expect(view.container.querySelector(".turn-footer .turn-shimmer")?.textContent).toBe(
+      "Thinking",
+    );
     advance(first);
     expect(view.container.querySelector(".step-group")).toBe(box);
     expect(box.querySelector(".step-header")).toBe(header);
+    expect(header.querySelector(".step-thinking-label")?.textContent).toBe("Reasoning");
     const toggle = view.getByRole("button", { name: "Expand steps" });
     if (open) {
       fireEvent.click(toggle);
@@ -304,7 +399,9 @@ it("keeps Pi thinking expandable through settlement and shows the reported conte
     expect(toggle.getAttribute("aria-expanded")).toBe(String(open));
     expect(box.querySelector(".chip-live, .step-summary")).toBeNull();
     expect(box.querySelector(".live-thinking")?.textContent).toBe(open ? draft : undefined);
-    expect(view.container.querySelector(".turn-footer")).toBeNull();
+    expect(view.container.querySelector(".turn-footer .turn-shimmer")?.textContent).toBe(
+      "Thinking",
+    );
     advance(final);
     expect(view.container.querySelector(".step-group")).toBe(box);
     expect(toggle.getAttribute("aria-expanded")).toBe(String(open));

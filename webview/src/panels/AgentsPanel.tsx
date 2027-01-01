@@ -1,4 +1,4 @@
-import { Fragment, memo, useId, useLayoutEffect, useRef, useState } from "react";
+import { memo, useId, useLayoutEffect, useRef, useState } from "react";
 import { SessionReviews } from "./SessionReviews";
 import {
   type AgentInfo,
@@ -259,8 +259,16 @@ function SessionCard({
   const reviewTag = w.pendingLeadReview || w.reviewStatus;
   const tag = ((decision && !questions.length) || w.needsReview || !!reviewTag) && (
     <>
-      {decision && !questions.length && <span className="decision-tag">decision</span>}
-      {w.needsReview && <span className="review-tag">Your review</span>}
+      {decision && !questions.length && (
+        <span className="decision-tag" title="Decision needed">
+          decision
+        </span>
+      )}
+      {w.needsReview && (
+        <span className="review-tag" title="Your review">
+          Your review
+        </span>
+      )}
       <ReviewTag session={w} />
     </>
   );
@@ -343,7 +351,6 @@ function SessionCard({
             <span className="clip" title={w.name}>
               {name}
             </span>
-            {tag}
           </button>
           {open && !readOnly && state !== "archived" ? (
             <button
@@ -361,7 +368,7 @@ function SessionCard({
           )}
         </header>
       )}
-      {flat && tag && <div className="ap-info">{tag}</div>}
+      {!flat && tag && <div className="ap-card-tags">{tag}</div>}
       {questions.map((dialog) => (
         <DialogPreview
           key={uiDialogKey(dialog)}
@@ -402,10 +409,11 @@ function SessionCard({
         <div inert={moving}>
           {(open || moving) && (
             <div className="ap-detail">
+              {flat && tag && <div className="ap-status-bar">{tag}</div>}
               <div className="ap-agents">
                 {w.agents.length === 0 && <div className="ap-none">No agents.</div>}
                 {w.agents.map((a) => (
-                  <Fragment key={a.id}>
+                  <div key={a.id} className="ap-agent-block">
                     <AgentRow
                       agent={a}
                       connected={connected}
@@ -428,7 +436,7 @@ function SessionCard({
                     {!readOnly && state !== "archived" && hasWork(a) && (
                       <AgentTasks session={w} agent={a} actions={actions} />
                     )}
-                  </Fragment>
+                  </div>
                 ))}
               </div>
               {work.length > 0 && (

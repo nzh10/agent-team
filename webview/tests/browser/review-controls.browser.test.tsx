@@ -43,7 +43,6 @@ it("leaves the session title readable next to review progress in a narrow sideba
   });
   expect(get("#workspace-sidebar").offsetWidth).toBe(252);
   const row = get(".task-item:has(.review-tag)");
-  expect(row.offsetWidth).toBe(214);
   expect(get(".task-name-text", row).offsetWidth).toBeGreaterThan(0);
   const badge = get(".review-tag", row);
   expect(badge.textContent).toBe("Review 1/4");

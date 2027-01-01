@@ -1,5 +1,45 @@
 import type { ContextUsage } from "./context-usage";
 
+export interface MessageMemoryEntry {
+  cardId: string;
+  version: number;
+  title: string;
+  action: "injected" | "updated" | "revoked";
+}
+
+export interface MessageMemorySummary {
+  traceId: string;
+  /** All active cards in this reply's context, including earlier deliveries. */
+  active: number;
+  /** Active cards carried unchanged from earlier turns, computed before display truncation. */
+  carried?: number;
+  entries: MessageMemoryEntry[];
+  fallback?: "timeout" | "unavailable";
+  vectorMs?: number;
+}
+
+export const MESSAGE_MEMORY_ENTRY_CAP = 12;
+
+/**
+ * Bound persisted MessageMemorySummary entries to at most `MESSAGE_MEMORY_ENTRY_CAP` items while
+ * prioritizing active deliveries (`injected`/`updated`) ahead of `revoked` rows
+ * so a burst of revocations never wipes out what actually took effect.
+ */
+export function capMessageMemoryEntries(
+  entries: Iterable<MessageMemoryEntry>,
+): MessageMemoryEntry[] {
+  const active: MessageMemoryEntry[] = [];
+  const revoked: MessageMemoryEntry[] = [];
+  for (const item of entries) {
+    if (item.action === "revoked") revoked.push(item);
+    else active.push(item);
+  }
+  const keptActive = active.slice(-MESSAGE_MEMORY_ENTRY_CAP);
+  const remaining = MESSAGE_MEMORY_ENTRY_CAP - keptActive.length;
+  const keptRevoked = remaining > 0 ? revoked.slice(-remaining) : [];
+  return [...keptActive, ...keptRevoked];
+}
+
 // ---- Section 1: Current-session token summary ------------------------------
 
 export type SessionAccountingStatus = "ok" | "missing" | "pending" | "ambiguous" | "unavailable";

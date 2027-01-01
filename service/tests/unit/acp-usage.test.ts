@@ -207,7 +207,7 @@ describe("readAcpUsage", () => {
     expect(readAcpUsage(source())).toEqual({ status: "missing" });
   });
 
-  it("decodes and reopens native ACP counters once per bound session without pricing or exposing text", () => {
+  it("decodes raw ACP counters and queries priced usage once per bound session without exposing text", () => {
     const base = join(home, ".yaat");
     const sessions = join(base, "logs/pi-sessions/ws-sample");
     const parent = join(sessions, `sample_${piId}.jsonl`);
@@ -262,7 +262,10 @@ describe("readAcpUsage", () => {
     expect(syncSources(base)).toBe(0);
     const rows = queryUsage(base);
     expect(rows.map((row) => row.source)).toEqual(["acp", "acp"]);
-    expect(rows.map((r) => r.price)).toEqual(Array(2).fill({ kind: "unpriced", usd: null }));
+    expect(rows.map((r) => r.price)).toEqual([
+      { kind: "api-equivalent", usd: 0.0945549, asOf: "2026-11-18" },
+      { kind: "api-equivalent", usd: 0.23004, asOf: "2026-11-18" },
+    ]);
     const bindings = withLedger(base, (db) =>
       db
         .prepare(
@@ -463,7 +466,10 @@ describe("ACP parser generation replay", () => {
     expect(cursor(base)).toEqual({ idx: 19, partial: 0, generation: 1 });
     const rows = queryUsage(base);
     expect(rows).toHaveLength(20);
-    expect(rows.find(({ id }) => id === "1")).toMatchObject(complete);
+    expect(rows.find(({ id }) => id === "1")).toMatchObject({
+      ...complete,
+      price: { kind: "api-equivalent", usd: 0.004575, asOf: "2026-11-18" },
+    });
     for (const row of rows.filter(({ id }) => id !== "1"))
       expect(row).toMatchObject({ timestamp: 30000, model });
     expect(syncAcp(base)).toBe(0);
@@ -492,6 +498,7 @@ describe("ACP parser generation replay", () => {
     expect(queryUsage(base).find(({ id }) => id === "1")).toMatchObject({
       ...old,
       timestamp: 30000,
+      price: { kind: "api-equivalent", usd: 0.004575, asOf: "2026-11-18" },
     });
   });
 

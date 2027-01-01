@@ -68,6 +68,7 @@
   background: transparent;
   border: 0;
   padding: calc((var(--composer-control) - 1lh) / 2) 6px;
+  font-family: var(--font-mono);
   font-size: 13px;
   outline: none;
   min-height: var(--composer-control);
@@ -99,6 +100,7 @@
   background: var(--accent-soft);
   color: var(--accent-action-text);
   font-size: var(--fs-meta);
+  font-weight: 500;
   border: 1px solid transparent;
   &.ghost {
     background: transparent;
@@ -575,8 +577,9 @@
   font-variant-numeric: tabular-nums;
 }
 .mention-name {
-  font-size: 13px;
+  font-size: var(--fs-name);
   font-weight: 600;
+  letter-spacing: -0.01em;
 }
 .mention-context {
   flex-shrink: 0;
@@ -630,14 +633,16 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--fs-text);
   font-weight: 600;
+  letter-spacing: -0.008em;
   line-height: 16px;
   color: var(--text-primary);
 }
 .quote-bar-preview {
   min-width: 0;
-  font-size: 12px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-text);
   line-height: 16px;
   color: var(--text-secondary);
   overflow: hidden;
@@ -937,9 +942,14 @@
   :is(.btn-voice, .btn-primary-slot) {
   display: none;
 }
-/* Keep composer menus clear of the top-layer toolbar. */
+/* Keep composer menus clear of the top-layer toolbar without pushing the
+   transcript up in normal flow. */
 .input-area[data-picking] {
   --pick-space: 69px;
+  & .command-popup,
+  & .mention-popup {
+    bottom: calc(100% + var(--pick-space) + 6px);
+  }
   & .stop-popover,
   & .schedule-popover {
     bottom: calc(100% + var(--pick-space) + var(--composer-inset) + 6px);

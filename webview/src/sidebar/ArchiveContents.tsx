@@ -1,4 +1,4 @@
-import { memo, useRef, useState } from "react";
+import { memo, useDeferredValue, useMemo, useRef, useState } from "react";
 import type { ArchivedTarget } from "../../../shared/ws-protocol";
 import type { Project, Workspace } from "../domain/client";
 import { formatRelative } from "../ui/format";
@@ -39,31 +39,43 @@ function ArchiveContents({
 }) {
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState(defaultTab);
+  const deferredQuery = useDeferredValue(query);
+  const deferredTab = useDeferredValue(tab);
   const input = useRef<HTMLInputElement>(null);
-  const keyword = query.trim();
-  const parsed = parseSearchQuery(keyword);
-  const all = tab === "All";
+  const keyword = deferredQuery.trim();
+  const { projects, chats, sessions, local } = useMemo(() => {
+    const parsed = parseSearchQuery(keyword);
+    const ownerOf = (ws: Workspace) => ws.projectLink && owners.get(ws.projectLink.projectId);
+    const matchedProjects = groups
+      .flatMap((g) => {
+        if (g.project.archivedAt == null) return [];
+        const score = scoreLocalQuery(parsed, [g.project.name]);
+        return score === null ? [] : [{ g, score, at: g.project.archivedAt }];
+      })
+      .sort((a, b) => b.score - a.score || b.at - a.at)
+      .map(({ g }) => g);
+    // groupWorkspaces already supplies newest first, preserved for tied scores.
+    const matches = archived
+      .flatMap((ws) => {
+        const score = scoreLocalQuery(parsed, sessionFields(ws, ownerOf(ws)?.name));
+        return score === null ? [] : [{ ws, score }];
+      })
+      .sort((a, b) => b.score - a.score);
+    const nextChats: Workspace[] = [];
+    const nextSessions: Workspace[] = [];
+    for (const { ws } of matches) (ownerOf(ws) ? nextSessions : nextChats).push(ws);
+    const nextLocal = current ? nextSessions.filter((ws) => ownerOf(ws) === current) : [];
+    return {
+      projects: matchedProjects,
+      chats: nextChats,
+      sessions: nextSessions,
+      local: nextLocal,
+    };
+  }, [groups, archived, owners, current, keyword]);
   const owner = (ws: Workspace) => ws.projectLink && owners.get(ws.projectLink.projectId);
-  const projects = groups
-    .flatMap((g) => {
-      if (g.project.archivedAt == null) return [];
-      const score = scoreLocalQuery(parsed, [g.project.name]);
-      return score === null ? [] : [{ g, score, at: g.project.archivedAt }];
-    })
-    .sort((a, b) => b.score - a.score || b.at - a.at)
-    .map(({ g }) => g);
-  // groupWorkspaces already supplies newest first, preserved for tied scores.
-  const matches = archived
-    .flatMap((ws) => {
-      const score = scoreLocalQuery(parsed, sessionFields(ws, owner(ws)?.name));
-      return score === null ? [] : [{ ws, score }];
-    })
-    .sort((a, b) => b.score - a.score);
-  const chats: Workspace[] = [];
-  const sessions: Workspace[] = [];
-  for (const { ws } of matches) (owner(ws) ? sessions : chats).push(ws);
-  const local = current ? sessions.filter((ws) => owner(ws) === current) : [];
+  const all = deferredTab === "All";
   const scoped = tab === "Current";
+  const listScoped = deferredTab === "Current";
   const tabs = [
     ...(current
       ? [
@@ -72,13 +84,24 @@ function ArchiveContents({
             title: `Archived sessions in ${current.name}`,
             label: (
               <>
-                <span className="clip">{current.name}</span> {local.length}
+                <span className="clip">{current.name}</span>
+                <span className="archive-tab-count">{local.length}</span>
               </>
             ),
           },
         ]
       : []),
-    { value: "All", label: `All ${matches.length + projects.length}` },
+    {
+      value: "All",
+      label: (
+        <>
+          <span>All</span>
+          <span className="archive-tab-count">
+            {chats.length + sessions.length + projects.length}
+          </span>
+        </>
+      ),
+    },
     ...(scoped ? [] : categories),
   ];
   const recent = all && !keyword && sessions.length > 3;
@@ -86,11 +109,11 @@ function ArchiveContents({
     { tab: "Projects", title: "Archived projects", rows: projects },
     { tab: "Chats", title: "Archived chats", rows: chats },
     {
-      tab: scoped ? "Current" : "Sessions",
+      tab: listScoped ? "Current" : "Sessions",
       title: recent ? "Recent archived sessions" : "Archived sessions",
-      rows: scoped ? local : recent ? sessions.slice(0, 3) : sessions,
+      rows: listScoped ? local : recent ? sessions.slice(0, 3) : sessions,
     },
-  ].filter((section) => (all || tab === section.tab) && section.rows.length);
+  ].filter((section) => (all || deferredTab === section.tab) && section.rows.length);
 
   function deletionForView(): { label: string; request: ArchiveDeletion } | undefined {
     if (keyword) {
@@ -118,17 +141,17 @@ function ArchiveContents({
         request: {
           kind: "deleteMatches",
           query: keyword,
-          projectName: scoped ? current?.name : undefined,
+          projectName: listScoped ? current?.name : undefined,
           targets,
         },
       };
     }
-    if (scoped && current && current.status !== "sealed" && local.length)
+    if (listScoped && current && current.status !== "sealed" && local.length)
       return {
         label: `Delete all archived sessions in ${current.name}…`,
         request: { kind: "purge", projectId: current.id },
       };
-    if ((all || tab === "Chats") && chats.length)
+    if ((all || deferredTab === "Chats") && chats.length)
       return { label: "Delete all archived chats…", request: { kind: "purge", projectId: null } };
   }
   const deletion = deletionForView();
@@ -142,7 +165,7 @@ function ArchiveContents({
     const folder = !isProject && project?.root ? archivedFolderLabel(item, project) : null;
     const detail = isProject
       ? item.project.root || "No repo"
-      : [!scoped && project?.name, folder].filter(Boolean).join(" · ") ||
+      : [!listScoped && project?.name, folder].filter(Boolean).join(" · ") ||
         agents.map((a) => a.name).join(" + ") ||
         "Chat";
     return (
@@ -167,7 +190,7 @@ function ArchiveContents({
               <span className="clip">{name}</span>
               {archivedAt != null && <small>{formatRelative(archivedAt, now)}</small>}
             </span>
-            {!isProject && scoped && !folder ? (
+            {!isProject && listScoped && !folder ? (
               <SessionSummary ws={item}>
                 <small className="clip">{detail}</small>
               </SessionSummary>
@@ -184,7 +207,7 @@ function ArchiveContents({
             Sealed
           </span>
         ) : (
-          <>
+          <span className="archive-actions">
             <button
               type="button"
               className="btn-inline icon-btn"
@@ -206,7 +229,7 @@ function ArchiveContents({
                 <Icon name="trash" />
               </button>
             )}
-          </>
+          </span>
         )}
       </div>
     );
@@ -254,7 +277,7 @@ function ArchiveContents({
         value={tab}
         onChange={setTab}
       />
-      <div key={tab} className="archive-entries">
+      <div key={deferredTab} className="archive-entries">
         {sections.map((section) => (
           <div key={section.tab}>
             {all && (

@@ -1431,6 +1431,7 @@ export class ClientStore {
             : keepRecord(m, {
                 ...(status === "streaming" ? m : withoutLiveTiming(m)),
                 status,
+                ...(msg.completedAt !== undefined && { completedAt: msg.completedAt }),
                 ...(msg.fast !== undefined && { fast: msg.fast || undefined }),
                 content,
                 ...("to" in msg && { to: msg.to ?? undefined }),

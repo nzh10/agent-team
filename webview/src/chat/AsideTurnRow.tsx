@@ -30,7 +30,7 @@ import { messageSegments } from "./messageSegments";
 import { MessageAttachments, renderMentionContent } from "./messages";
 import { TranscriptChoiceScope } from "./transcriptChoices";
 
-const COPYABLE_STATUSES = new Set(["done", "error", "outcome_unknown"]);
+const SETTLED_STATUSES = new Set(["done", "error", "outcome_unknown"]);
 
 export function isAdvisorStreaming(agent: AgentInfo, messages: readonly Message[]): boolean {
   if (agentQueues(agent) || (agent.busy && agent.lastStreamAt != null)) return true;
@@ -167,6 +167,7 @@ export function AsideTurnRow({
   const msg = item.message;
   const advisor = aside.agents.find((a) => a.id === msg.agentId);
   const streaming = msg.status === "streaming";
+  const settled = SETTLED_STATUSES.has(msg.status);
   const body = msg.content ?? "";
   const time = formatMessageTime(msg.timestamp, now);
   const timeTitle = formatFullDateTime(msg.timestamp);
@@ -175,9 +176,7 @@ export function AsideTurnRow({
     (e) => e.kind !== "text" && e.kind !== "text_delta" && e.kind !== "thinking_delta",
   );
   const { segments, tailAt, prose } = messageSegments(body, detailEvents, streaming);
-  const liveSince = msg.liveThinkingSince;
-  const headerLiveSince = advisor?.activity ? undefined : liveSince;
-  const liveBlock = headerLiveSince != null ? (msg.liveThinking ?? "") : msg.closingThinking;
+  const liveBlock = msg.liveThinkingSince != null ? (msg.liveThinking ?? "") : msg.closingThinking;
   const tailBlocks = tailAt >= 0 ? timelineBlocks(segments[tailAt].events) : [];
   const modelLabel = advisor && shortModel(msg.model ?? advisor.model);
   const menuOpen = openMenuKey?.id === msg.id ? openMenuKey.align : null;
@@ -307,7 +306,7 @@ export function AsideTurnRow({
                       <Icon name="quote" />
                     </button>
                   )}
-                  {COPYABLE_STATUSES.has(msg.status) && prose.trim() && (
+                  {settled && prose.trim() && (
                     <CopyButton
                       className="btn-inline icon-btn btn-copy-message"
                       label="Copy"
@@ -364,7 +363,6 @@ export function AsideTurnRow({
                               : undefined
                           }
                           live={si === tailAt ? liveBlock : undefined}
-                          liveSince={si === tailAt ? headerLiveSince : undefined}
                         />
                       )}
                     </TranscriptChoiceScope>
@@ -372,10 +370,11 @@ export function AsideTurnRow({
                 ))}
               </div>
             )}
-            {streaming && (
+            {(streaming || settled) && (
               <TurnFooter
                 compacting={advisor?.compacting}
                 msg={msg}
+                streaming={streaming}
                 activity={advisor?.activity}
                 detailEvents={detailEvents}
               />

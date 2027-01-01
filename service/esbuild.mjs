@@ -73,6 +73,10 @@ const releaseMarker = (name) => ({
             path.resolve(import.meta.dirname, "../scripts", file),
             path.join(outdir, file),
           );
+        fs.copyFileSync(
+          path.resolve(import.meta.dirname, "data/pricing.toml"),
+          path.join(outdir, "pricing.toml"),
+        );
       }
       // Both the server and standalone ESM bundles must be present.
       if (built.size === 3) {

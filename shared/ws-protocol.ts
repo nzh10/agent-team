@@ -307,6 +307,7 @@ export interface MessageDoneFrame extends SessionPreview {
   workspaceId: string;
   messageId: string;
   status: MessageStatus;
+  completedAt?: number;
   content: string;
   events?: StreamEvent[];
   queued?: boolean;

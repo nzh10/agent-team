@@ -92,6 +92,7 @@ export function yaatLayout(instanceDir: string) {
     stateDir,
     usageFile: path.join(stateDir, "usage.sqlite"),
     usagePendingDir: path.join(stateDir, "usage-pending"),
+    pricingCatalogFile: path.join(stateDir, "pricing.toml"),
     lifecycleFile: path.join(stateDir, "lifecycle.sqlite"),
     lifecyclePendingDir,
     lifecycleRecoveryDir: (id: string) =>
@@ -294,6 +295,7 @@ export function initializePrivateStorage(layout: YaatLayout, memoryEnabled = fal
   for (const file of [
     layout.workspaceIndexFile,
     layout.schedulesFile,
+    layout.pricingCatalogFile,
     ...(memoryEnabled ? [layout.memorySettingsFile] : []),
     layout.proxyMetricsFile,
     layout.proxyMetricsRotatedFile,

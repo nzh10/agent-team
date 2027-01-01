@@ -565,6 +565,8 @@ const FenceText = memo(function FenceText({ lang, text }: { lang: string; text: 
   return syntax ? syntax.highlighted(lang, text) : text;
 });
 
+const isAtomicCode = (t: string | null) => !!t && t.length <= 28 && !t.includes("\n");
+
 // Inline code naming a file ("src/a.ts:12", "/tmp/report.md") opens it.
 function InlineCode({ children, node: _node, ...rest }: ComponentProps<"code"> & ExtraProps) {
   const openable = useOpenable();
@@ -580,6 +582,11 @@ function InlineCode({ children, node: _node, ...rest }: ComponentProps<"code"> &
       </code>
     );
   }
+  const cls = isAtomicCode(text)
+    ? rest.className
+      ? `${rest.className} code-atomic`
+      : "code-atomic"
+    : rest.className;
   if (
     openable &&
     !inLink &&
@@ -589,9 +596,17 @@ function InlineCode({ children, node: _node, ...rest }: ComponentProps<"code"> &
     parseFileRef(text) &&
     openable(text)
   ) {
-    return <FileRefCode target={text}>{children}</FileRefCode>;
+    return (
+      <FileRefCode target={text} className={cls}>
+        {children}
+      </FileRefCode>
+    );
   }
-  return <code {...rest}>{children}</code>;
+  return (
+    <code {...rest} className={cls}>
+      {children}
+    </code>
+  );
 }
 
 // Transcripts and file previews resolve local images through their scoped raw-file endpoints.
@@ -938,12 +953,13 @@ function InlineCodeText({ children }: { children?: ReactNode }) {
   const inCodeLink = useContext(InCodeLink);
   const text = typeof children === "string" ? children : null;
   if (inCodeLink) return <>{children}</>;
+  const cls = isAtomicCode(text) ? "inline-code code-atomic" : "inline-code";
   return paths && openable && !inLink && text && parseFileRef(text) && openable(text) ? (
-    <FileRefCode target={text} className="inline-code">
+    <FileRefCode target={text} className={cls}>
       {children}
     </FileRefCode>
   ) : (
-    <code className="inline-code">{children}</code>
+    <code className={cls}>{children}</code>
   );
 }
 const inlineComponents: Options["components"] = {

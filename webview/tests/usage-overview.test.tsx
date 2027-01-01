@@ -39,6 +39,9 @@ it("plots UTC day buckets against the half-open window, including interior and a
   const data = mkData({ trend: [first, row("2026-06-03", {}, 1), row("2026-06-04", {}, 1)] });
   const { props, rerender } = mount({ data });
   const day = chart(DAY_CHART);
+  const descId = day.getAttribute("aria-describedby");
+  expect(descId).toBeTruthy();
+  expect(day.querySelector("desc")?.id).toBe(descId);
   expect(day.querySelector("desc")?.textContent).toContain("3 UTC day buckets");
   const titles = [...day.querySelectorAll("title")].map((t) => t.textContent);
   expect(titles).toHaveLength(3);
@@ -48,7 +51,7 @@ it("plots UTC day buckets against the half-open window, including interior and a
   expect(screen.getByRole("heading", { name: "Token usage over time" })).toBeTruthy();
   const firstHit = day.querySelectorAll(".usage-bucket-hit")[0];
   fireEvent.mouseEnter(firstHit);
-  expect(document.querySelector(".usage-chart-tip")?.textContent).toContain("2026-06-01 (UTC)");
+  expect(document.querySelector(".usage-chart-tip")?.textContent).toContain("1 Jun (UTC)");
   fireEvent.mouseLeave(firstHit);
   expect(document.querySelector(".usage-chart-tip")).toBeNull();
   const zero = { prompt: 0, cacheRead: 0, input: 0, cacheWrite: 0, output: 0 };

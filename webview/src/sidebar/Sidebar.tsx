@@ -304,6 +304,8 @@ function activate(e: React.KeyboardEvent<HTMLElement>) {
   e.currentTarget.click();
 }
 
+type PillRect = { left: number; top: number; width: number; height: number };
+
 export const Sidebar = memo(function Sidebar(p: SidebarProps) {
   const now = p.now ?? Date.now();
   const [deleteId, setDeleteId] = useState<string | null>(null);
@@ -418,6 +420,156 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
     }
     lastPositions.current = next;
   }, [p.committedProjectId, model, p.peekWsId]);
+
+  const [activePill, setActivePill] = useState<PillRect | null>(null);
+  const pillRef = useRef<HTMLSpanElement>(null);
+  const pillAnimRef = useRef<Animation | null>(null);
+  const pillRectRef = useRef<PillRect | null>(null);
+  const pendingGlideRef = useRef<{ from: PillRect; to: PillRect } | null>(null);
+  const prevActive = useRef<{ wsId: string | null; projectId: string | null }>({
+    wsId: null,
+    projectId: null,
+  });
+
+  const cancelPillAnimation = useCallback(() => {
+    if (pillAnimRef.current) {
+      pillAnimRef.current.cancel();
+      pillAnimRef.current = null;
+    }
+    pendingGlideRef.current = null;
+  }, []);
+
+  const measureActivePill = useCallback(
+    (animate: boolean) => {
+      const root = list.current;
+      if (!root) return;
+      const row = root.querySelector<HTMLElement>(
+        ":is(.ws-group-header, .task-item).active:not(.task-item-archived)",
+      );
+      if (!row || !row.offsetWidth || !row.offsetHeight) {
+        cancelPillAnimation();
+        pillRectRef.current = null;
+        setActivePill(null);
+        return;
+      }
+      let left = 0;
+      let top = 0;
+      let cur: HTMLElement | null = row;
+      while (cur && cur !== root) {
+        left += cur.offsetLeft;
+        top += cur.offsetTop;
+        cur = cur.offsetParent as HTMLElement | null;
+      }
+      if (cur !== root) {
+        cancelPillAnimation();
+        pillRectRef.current = null;
+        setActivePill(null);
+        return;
+      }
+      const next = { left, top, width: row.offsetWidth, height: row.offsetHeight };
+      const prev = pillRectRef.current;
+      if (
+        prev &&
+        prev.left === next.left &&
+        prev.top === next.top &&
+        prev.width === next.width &&
+        prev.height === next.height
+      ) {
+        return;
+      }
+      if (animate && prev) {
+        const pill = pillRef.current;
+        let from = prev;
+        if (pill && pillAnimRef.current) {
+          const rootRect = root.getBoundingClientRect();
+          const curRect = pill.getBoundingClientRect();
+          from = {
+            left: curRect.left - rootRect.left + root.scrollLeft - root.clientLeft,
+            top: curRect.top - rootRect.top + root.scrollTop - root.clientTop,
+            width: curRect.width,
+            height: curRect.height,
+          };
+        }
+        pendingGlideRef.current = { from, to: next };
+      } else {
+        cancelPillAnimation();
+      }
+      pillRectRef.current = next;
+      setActivePill(next);
+    },
+    [cancelPillAnimation],
+  );
+
+  useLayoutEffect(() => {
+    const sameProject = prevActive.current.projectId === p.committedProjectId;
+    const changedWs = prevActive.current.wsId !== null && prevActive.current.wsId !== p.activeWsId;
+    prevActive.current = { wsId: p.activeWsId, projectId: p.committedProjectId };
+    if (!sameProject) cancelPillAnimation();
+    measureActivePill(sameProject && changedWs);
+  }, [
+    p.activeWsId,
+    p.committedProjectId,
+    model,
+    p.peekWsId,
+    renaming,
+    measureActivePill,
+    cancelPillAnimation,
+  ]);
+
+  useLayoutEffect(() => {
+    const pending = pendingGlideRef.current;
+    const pill = pillRef.current;
+    if (!pending || !pill) return;
+    pendingGlideRef.current = null;
+    if (pillAnimRef.current) {
+      pillAnimRef.current.cancel();
+      pillAnimRef.current = null;
+    }
+    if (!pill.animate || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const { from, to } = pending;
+    const dy = Math.abs(to.top - from.top);
+    const sameSize =
+      Math.abs(from.width - to.width) < 0.5 && Math.abs(from.height - to.height) < 0.5;
+    const duration = Math.round(Math.min(360, Math.max(250, 240 + dy * 0.22)));
+    const keyframes: Keyframe[] = sameSize
+      ? [
+          { transform: `translate3d(${from.left}px, ${from.top}px, 0)` },
+          { transform: `translate3d(${to.left}px, ${to.top}px, 0)` },
+        ]
+      : [
+          {
+            transform: `translate3d(${from.left}px, ${from.top}px, 0)`,
+            width: `${from.width}px`,
+            height: `${from.height}px`,
+          },
+          {
+            transform: `translate3d(${to.left}px, ${to.top}px, 0)`,
+            width: `${to.width}px`,
+            height: `${to.height}px`,
+          },
+        ];
+    const anim = pill.animate(keyframes, {
+      duration,
+      easing: "cubic-bezier(0.32, 0.72, 0, 1)",
+    });
+    pillAnimRef.current = anim;
+    const clear = () => {
+      if (pillAnimRef.current === anim) pillAnimRef.current = null;
+    };
+    anim.addEventListener("finish", clear);
+    anim.addEventListener("cancel", clear);
+  }, [activePill]);
+
+  useLayoutEffect(() => {
+    const root = list.current;
+    if (!root || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => measureActivePill(false));
+    ro.observe(root);
+    return () => {
+      ro.disconnect();
+      cancelPillAnimation();
+    };
+  }, [measureActivePill, cancelPillAnimation]);
 
   const dragImage = useRef<HTMLSpanElement>(null);
   const drag = useRef<{ id: string; project?: string } | null>(null);
@@ -585,7 +737,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
       owner?.status !== "sealed" &&
       state === "idle" &&
       !ws.queued;
-    const time = formatRelative(ws.lastMessageAt ?? ws.createdAt, now);
+    const time = archived ? formatRelative(ws.lastMessageAt ?? ws.createdAt, now) : "";
     const folder = archived && owner?.root ? archivedFolderLabel(ws, owner) : null;
     return (
       <div
@@ -595,7 +747,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
         {...(group && !archived && !peek ? reorder(ws.id, group) : { onKeyDown: activate })}
         {...(!archived ? longPressProps(ws.name, [ws], rowMode) : {})}
         className={`task-item ${archived ? "task-item-archived " : ""}${ws.id === p.activeWsId ? "active" : ""}`}
-        title={ws.cwd}
+        title={archived ? `Archived · ${time} · ${ws.cwd}` : ws.cwd}
         onContextMenu={contextMenu}
         onClick={() => {
           if (suppressClick.current) {
@@ -611,7 +763,11 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
         <div className="task-info">
           <div className="task-name">
             <span className="task-name-text">
-              {!archived && <RoleTag link={ws.projectLink} />}
+              {archived ? (
+                <Icon name="archive" className="task-archived-icon" />
+              ) : (
+                <RoleTag link={ws.projectLink} />
+              )}
               <span
                 className="clip"
                 title={ws.name}
@@ -621,11 +777,7 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
               </span>
             </span>
             {!archived && <ReviewTag session={ws} />}
-            {archived ? (
-              <span className="task-time">{time}</span>
-            ) : (
-              <SessionCue workspace={ws} connected={p.connected} />
-            )}
+            {!archived && <SessionCue workspace={ws} connected={p.connected} />}
           </div>
           {folder && <div className="task-meta">{folder}</div>}
         </div>
@@ -836,7 +988,23 @@ export const Sidebar = memo(function Sidebar(p: SidebarProps) {
         </button>
         <NeedsYou attention={p.attention} sidebarOpen={p.sidebarOpen} onPeek={p.onPeek} />
         <span ref={dragImage} aria-hidden="true" className="ws-drag-image" />
-        <div className="task-list" ref={list} data-offline={!p.connected ? "" : undefined}>
+        <div
+          className={`task-list${activePill ? " has-active-pill" : ""}`}
+          ref={list}
+          data-offline={!p.connected ? "" : undefined}
+        >
+          {activePill && (
+            <span
+              ref={pillRef}
+              className="sidebar-active-pill"
+              aria-hidden="true"
+              style={{
+                transform: `translate3d(${activePill.left}px, ${activePill.top}px, 0)`,
+                width: activePill.width,
+                height: activePill.height,
+              }}
+            />
+          )}
           <h3 className="ws-section">
             {current ? "Current project" : "Projects"}
             {rowAction("plus", "New project", p.onCreateProject, "btn-inline icon-btn")}

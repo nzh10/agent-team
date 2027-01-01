@@ -1,10 +1,15 @@
+import { isAskQuestions, isScheduleCreate, panelActionOf } from "../../../shared/panel-actions";
+import {
+  parseAskQuestionsContent,
+  redactSecretQuestionResult,
+  type QuestionSummaryItem,
+} from "../../../shared/questions";
 import { isReplyWorkflowCall } from "../../../shared/reply-workflow";
 import { isBackgroundToolActivity } from "../../../shared/stream-events";
 import { isOutstandingSubagentStatus } from "../../../shared/subagent-status";
 import type { Message } from "./types";
 import { canPromoteQueued, type PromotionOptions } from "./delivery-queue";
 import { definedFields, type StreamEvent } from "../session/types";
-import { isScheduleCreate, panelActionOf } from "../../../shared/panel-actions";
 
 // History pages carry only what the collapsed view needs: kinds, chips,
 // counts, banners. Bodies (thinking text, tool output, subagent transcripts)
@@ -13,6 +18,7 @@ import { isScheduleCreate, panelActionOf } from "../../../shared/panel-actions";
 
 const FIRST_LINE_MAX = 200;
 const BANNER_MAX = 600;
+const QUESTIONS_RESULT_MAX = 8192;
 
 // Cut to BANNER_MAX with the ellipsis inside it, so a cut text is always
 // shorter than its recorded length.
@@ -102,8 +108,15 @@ export function summarizeEvent(e: StreamEvent): StreamEvent {
       // message sent, a scheduled message created): what was sent and answered, like a banner's text.
       const panel = panelActionOf(e);
       const scheduleCreate = isScheduleCreate(e);
+      const askQuestions = isAskQuestions(e);
       const inlineBanner = !!panel || scheduleCreate;
-      if (e.toolInput?.tool === "schedule_message") {
+      let questions: QuestionSummaryItem[] = [];
+      if (askQuestions) {
+        questions = e.toolInput?.questions?.length
+          ? e.toolInput.questions
+          : parseAskQuestionsContent(e.content);
+        if (questions.length > 0) base.toolInput = { tool: "ask_questions", questions };
+      } else if (e.toolInput?.tool === "schedule_message") {
         base.toolInput = definedFields({
           tool: e.toolInput.tool,
           scheduleAction: e.toolInput.scheduleAction,
@@ -118,13 +131,19 @@ export function summarizeEvent(e: StreamEvent): StreamEvent {
       if (viewImage && body.includes("\n") && !base.content.endsWith("…")) base.content += "…";
       base.bodyLength = body.length;
       if (e.toolResult != null) {
-        // A length-only summary cannot tell legacy "done" from real
-        // four-character output. Keep just the placeholders the row hides.
-        if (panel || (scheduleCreate && e.toolResultIsError))
-          base.toolResult = capped(e.toolResult);
         base.resultLength = e.toolResult.length;
-        if (viewImage && (e.toolResult === "" || e.toolResult === "done"))
+        if (askQuestions) {
+          const safeResult = redactSecretQuestionResult(e.toolResult, questions);
+          if (safeResult != null) {
+            base.toolResult =
+              safeResult.length <= QUESTIONS_RESULT_MAX ? safeResult : capped(safeResult);
+          }
+        } else if (panel || (scheduleCreate && e.toolResultIsError)) {
+          base.toolResult = capped(e.toolResult);
+        } else if (viewImage && (e.toolResult === "" || e.toolResult === "done")) {
+          // A length-only summary cannot tell legacy "done" from real four-character output.
           base.toolResult = e.toolResult;
+        }
       } else if (e.liveOutput != null) {
         base.liveOutput = e.liveOutput;
       }

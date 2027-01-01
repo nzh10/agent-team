@@ -60,7 +60,14 @@
 }
 .messages.is-pick-mode
   .message-content
-  :is(.step-header, .trace-header-toggle, .step-rail-skip, .subagent-header, .banner-toggle) {
+  :is(
+    .step-header,
+    .trace-header-toggle,
+    .step-rail-skip,
+    .subagent-header,
+    .questions-header,
+    .banner-toggle
+  ) {
   cursor: pointer;
 }
 
@@ -117,10 +124,12 @@
   transition: none;
 }
 
-/* The slot and the top-layer toolbar share the same two endpoints. */
+/* Anchor the floating/fused selection toolbar to the composer's top edge
+   without reserving flow height so entering selection mode never pushes the
+   transcript upward. */
 .input-area[data-picking] .pick-slot {
   anchor-name: --pick-slot;
-  height: var(--pick-space);
+  height: 0;
 }
 .pick-shell {
   container-type: inline-size;

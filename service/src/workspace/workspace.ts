@@ -5,6 +5,7 @@ import {
   summarizeTurnProgress,
 } from "../../../shared/peek-summary";
 import { isQuestionDialog } from "../../../shared/ui-dialog";
+import { capMessageMemoryEntries } from "../../../shared/memory";
 import { routeMessage } from "../../../shared/mentions";
 import type { ReportKind, SessionPreview } from "../../../shared/workspace-types";
 import { isAdmittedIntentId, MAX_ADMITTED_REQUEST_IDS } from "../../../shared/ws-protocol";
@@ -165,7 +166,10 @@ export interface WorkspaceCallbacks extends DispatchCallbacks {
     content: string,
     events?: StreamEvent[],
     patch?: Partial<
-      Pick<Message, "context" | "memory" | "effort" | "fast" | "thinking" | "interrupted">
+      Pick<
+        Message,
+        "context" | "memory" | "effort" | "fast" | "thinking" | "interrupted" | "completedAt"
+      >
     > & {
       to?: string | null;
       queuedFor?: string | null;
@@ -632,6 +636,12 @@ export class Workspace {
     if (!target) return;
     const prev = target.memory;
     const entries = new Map((prev?.entries ?? []).map((e) => [e.cardId, e]));
+    if (detail) {
+      // Drop prior entries superseded by complete turn sets even when the
+      // incoming summary was capped and omitted the replacement/revocation row.
+      for (const id of detail.revokedIds) entries.delete(id);
+      for (const id of detail.touchedIds) entries.delete(id);
+    }
     for (const item of summary.entries) {
       entries.delete(item.cardId);
       entries.set(item.cardId, item);
@@ -667,7 +677,7 @@ export class Workspace {
     target.memory = {
       ...summary,
       ...(carried !== undefined && { carried }),
-      entries: [...entries.values()].slice(-12),
+      entries: capMessageMemoryEntries(entries.values()),
     };
     if (!pending && message && message.status !== "streaming")
       this.finishMessage(message, message.status);
@@ -819,6 +829,12 @@ export class Workspace {
     },
   ): void {
     const { id } = message;
+    if (
+      message.kind === "agent" &&
+      (status === "done" || status === "error" || status === "outcome_unknown")
+    ) {
+      message.completedAt ??= Date.now();
+    }
     this.changed.add(id);
     const msg = this.findMessage(id);
     const queue =
@@ -842,6 +858,7 @@ export class Workspace {
     this.cb?.onMessageDone(this.id, id, status, content, events, {
       ...patch,
       ...queue,
+      ...(message.completedAt != null && { completedAt: message.completedAt }),
       ...(message.memory && { memory: message.memory }),
     });
   }
@@ -1873,6 +1890,7 @@ export class Workspace {
         const agentMsg = this.makeAgentMsg(agent.info.id);
         agentMsg.content = cmdResult;
         agentMsg.status = "done";
+        agentMsg.completedAt = agentMsg.timestamp;
         agentMsg.localCommand = true;
         clearLiveTiming(agentMsg);
 

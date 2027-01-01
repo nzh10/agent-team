@@ -14,6 +14,7 @@ import {
 import { loadUsagePricing, type UsagePricingConfig } from "../config/config";
 import { withReadOnlySqliteUnderRoot } from "../storage/regular";
 import { channelEstimate } from "./pricing";
+import { loadMergedPricingCatalog, type PricingCatalog } from "./pricing-catalog";
 import { isValidUsageFilterValue } from "./request";
 const prep = (db: DatabaseSync, sql: string) => db.prepare(sql);
 const SCHEMA_VERSION = 4;
@@ -124,6 +125,7 @@ export function insertObservation(
   db: DatabaseSync,
   obs: UsageObservation,
   prices: UsagePricingConfig,
+  catalog?: PricingCatalog,
 ): void {
   const { input, cacheRead, cacheWrite, output } = obs;
   const valid = [input, cacheRead, cacheWrite, output].every(
@@ -141,7 +143,7 @@ export function insertObservation(
       const model = old.model ?? obs.model;
       if (timestamp !== old.timestamp || model !== old.model) {
         const repaired = { ...old, timestamp, model };
-        const price = channelEstimate(repaired, prices) ?? repaired.price;
+        const price = channelEstimate(repaired, prices, catalog) ?? repaired.price;
         prep(
           db,
           `UPDATE observations
@@ -160,12 +162,16 @@ export function insertObservation(
       return;
     }
   }
-  const price = channelEstimate(obs, prices);
+  const price = channelEstimate(obs, prices, catalog);
   insertLive(db, price ? { ...obs, price } : obs);
 }
 export function recordUsage(baseDir: string, obs: UsageObservation): void {
   try {
-    const price = channelEstimate(obs, () => loadUsagePricing(baseDir));
+    const price = channelEstimate(
+      obs,
+      () => loadUsagePricing(baseDir),
+      () => loadMergedPricingCatalog(baseDir),
+    );
     if (price) obs = { ...obs, price };
   } catch {}
   storeLive(baseDir, obs);
@@ -311,13 +317,19 @@ function recover(baseDir: string, db: DatabaseSync) {
     unlinkSync(file);
   }
 }
-function priceUnpriced(db: DatabaseSync, prices: UsagePricingConfig): void {
-  if (!prices.schedules.length) return;
+function priceUnpriced(
+  db: DatabaseSync,
+  prices: UsagePricingConfig,
+  catalog?: PricingCatalog,
+): void {
+  const hasCatalog = Boolean(catalog && Object.keys(catalog.models).length > 0);
+  if (!prices.schedules.length && !hasCatalog) return;
+  // Include channel IS NULL rows so model-only user schedules and catalog rates backfill them too.
   const rows = db
     .prepare(
       `SELECT rowid, timestamp, model, channel, input, cache_read, cache_write, output
        FROM observations
-       WHERE price_kind = 'unpriced' AND timestamp IS NOT NULL AND channel IS NOT NULL`,
+       WHERE price_kind = 'unpriced' AND timestamp IS NOT NULL`,
     )
     .all();
   if (!rows.length) return;
@@ -327,7 +339,7 @@ function priceUnpriced(db: DatabaseSync, prices: UsagePricingConfig): void {
       {
         timestamp: Number(row.timestamp),
         model: row.model === null ? null : String(row.model),
-        channel: String(row.channel),
+        channel: row.channel === null ? undefined : String(row.channel),
         input: Number(row.input),
         cacheRead: Number(row.cache_read),
         cacheWrite: Number(row.cache_write),
@@ -335,6 +347,7 @@ function priceUnpriced(db: DatabaseSync, prices: UsagePricingConfig): void {
         price: { kind: "unpriced", usd: null },
       },
       prices,
+      catalog,
     );
     if (price)
       updates.push([
@@ -361,11 +374,12 @@ export function maintainUsageLedger(
   baseDir: string,
   prices = loadUsagePricing(baseDir),
   beforePrice?: (db: DatabaseSync) => void,
+  catalog = loadMergedPricingCatalog(baseDir),
 ): void {
   withLedger(baseDir, (db) => {
     recover(baseDir, db);
     beforePrice?.(db);
-    priceUnpriced(db, prices);
+    priceUnpriced(db, prices, catalog);
     if (!prices.receipts.length) return;
     const reconcile = db.prepare(`INSERT INTO receipts VALUES(?,?,?,?,?)
       ON CONFLICT(source,session,id) DO UPDATE SET dated=excluded.dated,usd=excluded.usd

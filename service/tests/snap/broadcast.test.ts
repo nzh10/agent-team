@@ -253,13 +253,44 @@ describe("broadcast parity", () => {
     expect(isContextClearedMessage(clear)).toBe(true);
   });
 
+  it("preserves the reply's completedAt across a late context patch and history reload", async () => {
+    const { frames, workspace, workspaceState } = await replayBroadcast("pi", "tools-bash-edit");
+    const reply = workspace.messages.find((m) => m.kind === "agent")!;
+    const [settled, contextUpdate] = frames.filter(
+      (f) => f.type === "message_done" && f.messageId === reply.id,
+    );
+    expect(settled).toMatchObject({ status: "done", completedAt: settled.t });
+    expect(settled.t).toBeGreaterThanOrEqual(reply.timestamp);
+    expect(contextUpdate.t).toBeGreaterThan(settled.t);
+    expect(contextUpdate).toMatchObject({ completedAt: settled.t, context: { tokens: 1556 } });
+    expect(reply.completedAt).toBe(settled.t);
+    expect(clientFold(frames, "each").msgs.find((m) => m.id === reply.id)?.completedAt).toBe(
+      settled.t,
+    );
+
+    const dir = testDirectory("completed-at-history-");
+    onTestFinished(() => closeHistory(dir));
+    saveWorkspace(dir, { ...workspaceState, messages: workspace.messages });
+    saveIndex(dir, [workspaceState.id]);
+    closeHistory(dir);
+    const [reloaded] = loadAll(dir);
+    const registry = new HostRegistry();
+    registry.register(new LocalHost("local", "Local"));
+    const reopened = Workspace.fromState(reloaded, registry);
+    expect(workspaceMessagesFrame(reopened, undefined, undefined).messages).toContainEqual(
+      expect.objectContaining({ id: reply.id, detail: "summary", completedAt: settled.t }),
+    );
+  });
+
   it("merges streaming and late recall plans across live delivery, reconnect and history.db", async () => {
     const first = { cardId: "one", version: 1, title: "First", action: "injected" as const };
-    const second = { ...first, cardId: "two", title: "Second" };
+    const second = { ...first, cardId: "L1-0001", title: "在自用工具上坚持 graph-first" };
+    const legacy = { cardId: "L1-LEGACY", version: 1, title: "", action: "injected" as const };
     const initial = {
       traceId: "plan1",
-      active: 2,
-      entries: [first, second],
+      active: 3,
+      carried: 0,
+      entries: [first, second, legacy],
       fallback: "timeout" as const,
       vectorMs: 1801,
     };
@@ -283,13 +314,20 @@ describe("broadcast parity", () => {
       reply.agentId!,
       {
         traceId: "plan2",
-        active: 3,
+        active: 4,
+        carried: 3,
         entries: [update],
         vectorMs: 2,
       },
       workspace.agentInput(reply.agentId!),
     );
-    const expected = { traceId: "plan2", active: 3, entries: [second, update], vectorMs: 2 };
+    const expected = {
+      traceId: "plan2",
+      active: 4,
+      carried: 0,
+      entries: [second, legacy, update],
+      vectorMs: 2,
+    };
     for (const batch of [frames, reconnectFrames(workspace)]) {
       expect(clientFold(batch, "each").msgs.find((m) => m.id === reply.id)?.memory).toEqual(
         expected,
@@ -355,6 +393,110 @@ describe("broadcast parity", () => {
       cardId: "carried-1",
       action: "updated",
     });
+  });
+
+  it("prioritizes active entries and drops superseded entries across capped memory plans", async () => {
+    const { workspace } = await replayBroadcast("pi", "panel-question-roundtrip");
+    const reply = workspace.messages.filter((m) => m.kind === "agent").at(-1)!;
+    const owner = workspace.agentInput(reply.agentId!)!;
+    const active = new Set(["card-x", "a-2", "a-3", "a-4", "a-5"]);
+    workspace.recordMemory(
+      reply.agentId!,
+      {
+        traceId: "plan-1",
+        active: active.size,
+        carried: 0,
+        entries: [...active].map((cardId) => ({
+          cardId,
+          version: 2,
+          title: `Active ${cardId}`,
+          action: "updated",
+        })),
+      },
+      owner,
+      { activeIds: active, touchedIds: active, revokedIds: new Set() },
+    );
+    const revokedIds = Array.from({ length: 10 }, (_, idx) => `rev-${idx + 1}`);
+    workspace.recordMemory(
+      reply.agentId!,
+      {
+        traceId: "plan-2",
+        active: active.size,
+        carried: 0,
+        entries: revokedIds.map((cardId) => ({
+          cardId,
+          version: 1,
+          title: `Revoked ${cardId}`,
+          action: "revoked",
+        })),
+      },
+      owner,
+      { activeIds: active, touchedIds: new Set(), revokedIds: new Set(revokedIds) },
+    );
+    expect(reply.memory?.entries).toHaveLength(12);
+    expect(
+      reply.memory?.entries.filter((e) => e.action === "updated").map((e) => e.cardId),
+    ).toEqual([...active]);
+    expect(reply.memory?.entries.filter((e) => e.action === "revoked")).toHaveLength(7);
+
+    // Keep updating the other four active cards while revoking card-x.
+    const updates = [
+      ...Array.from(active).slice(1),
+      ...Array.from({ length: 7 }, (_, i) => `u-${i + 1}`),
+    ];
+    workspace.recordMemory(
+      reply.agentId!,
+      {
+        traceId: "plan-3",
+        active: updates.length,
+        carried: 0,
+        // Capped at 12: 11 updates + card-y revocation; card-x revocation was truncated out.
+        entries: [
+          ...updates.map((cardId) => ({
+            cardId,
+            version: 2,
+            title: `Updated ${cardId}`,
+            action: "updated" as const,
+          })),
+          { cardId: "card-y", version: 1, title: "Card Y", action: "revoked" as const },
+        ],
+      },
+      owner,
+      {
+        activeIds: new Set(updates),
+        touchedIds: new Set(updates),
+        revokedIds: new Set(["card-x", "card-y"]),
+      },
+    );
+    expect(reply.memory?.entries.find((e) => e.cardId === "card-x")).toBeUndefined();
+    expect(reply.memory?.entries.filter((e) => e.action === "updated")).toHaveLength(11);
+    expect(reply.memory?.entries.find((e) => e.cardId === "card-y")?.action).toBe("revoked");
+
+    // Inverse direction: card-y is re-injected in plan-4 alongside 12 other active cards
+    // so card-y itself is capped out of summary.entries, yet its stale revoked row must vanish.
+    const reinjected = Array.from({ length: 12 }, (_, idx) => `n-${idx + 1}`);
+    workspace.recordMemory(
+      reply.agentId!,
+      {
+        traceId: "plan-4",
+        active: 13,
+        carried: 0,
+        entries: reinjected.map((cardId) => ({
+          cardId,
+          version: 1,
+          title: `New ${cardId}`,
+          action: "injected" as const,
+        })),
+      },
+      owner,
+      {
+        activeIds: new Set(["card-y", ...reinjected]),
+        touchedIds: new Set(["card-y", ...reinjected]),
+        revokedIds: new Set(),
+      },
+    );
+    expect(reply.memory?.entries.find((e) => e.cardId === "card-y")).toBeUndefined();
+    expect(reply.memory?.entries.filter((e) => e.action === "revoked")).toHaveLength(0);
   });
 
   it("keeps native cards and media warnings identical on the wire and in reopened history", async () => {

@@ -40,6 +40,9 @@
   --bg-hover-strong: color-mix(in srgb, var(--text-primary) 10%, transparent);
   --bg-active: color-mix(in srgb, var(--accent) 10%, transparent);
   --bg-highlight: color-mix(in srgb, var(--accent) 22%, transparent);
+  --code-inline-bg: color-mix(in srgb, var(--accent) 5%, var(--bg-tertiary));
+  --code-inline-border: color-mix(in srgb, var(--text-primary) 9%, transparent);
+  --code-inline-fg: color-mix(in srgb, var(--accent-text) 28%, var(--text-strong));
   --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
   --success-soft: color-mix(in srgb, var(--success) 10%, transparent);
   --warning-soft: color-mix(in srgb, var(--warning) 10%, transparent);
@@ -86,16 +89,16 @@
   --chrome-bg: var(--bg-secondary);
   --focus-halo: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
-  --font-mono: "Sarasa Mono SC", "Cascadia Code", Consolas, "JetBrains Mono", Menlo, monospace;
+  --font-mono: "JetBrains Mono", "Noto Sans SC Mono", Consolas, monospace;
   --font-ui: var(--font-mono);
   --shadow-elevated: 0 6px 20px
     color-mix(in srgb, var(--shadow-ink) var(--shadow-strength), transparent);
   --shadow-small: 0 2px 8px
     color-mix(in srgb, var(--shadow-ink) var(--shadow-strength), transparent);
-  --fs-name: 13px;
-  --fs-text: 12px;
-  --fs-meta: 11px;
-  --fs-tag: 10px;
+  --fs-name: 13.5px;
+  --fs-text: 12.5px;
+  --fs-meta: 11.5px;
+  --fs-tag: 10.5px;
   --hit-row: 28px;
   --hit-control: 32px;
   --z-float: 10;
@@ -176,6 +179,9 @@
   --shadow-strength: 42%;
   --bg-hover: color-mix(in srgb, var(--text-primary) 8%, transparent);
   --bg-hover-strong: color-mix(in srgb, var(--text-primary) 13%, transparent);
+  --code-inline-bg: color-mix(in srgb, var(--accent) 8%, var(--bg-tertiary));
+  --code-inline-border: color-mix(in srgb, var(--text-primary) 12%, transparent);
+  --code-inline-fg: color-mix(in srgb, var(--accent-text) 22%, var(--text-primary));
   /* Google Material Dark (300) tonal data-viz tokens. */
   --cat-system: #c58af9;
   --cat-schema: #fdd663;

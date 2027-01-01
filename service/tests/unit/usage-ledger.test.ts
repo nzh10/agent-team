@@ -67,16 +67,56 @@ describe("durable usage", () => {
       output: 4_000_000,
     };
     const cases = [
-      ["2026-01-31", "Gemini-4-Neon-High", "gateway", 48.2, rate.effective],
-      ["2026-11-30", "gEMINI-4-neon-xHIGH", "gateway", 63.3, neon.effective],
-      ["2026-12-01", "gemini-4-neon-low", "gateway", 126.6, newer.effective],
-      ["2026-12-01", "gemini-4-neon-custom-high", "gateway", 50.2, "2026-11-01"],
-      ["2026-12-01", "prefix-gemini-4-neon", "gateway", 50.2, "2026-11-01"],
-      ["2026-12-01", "provider/gemini-4-neon", "gateway", 50.2, "2026-11-01"],
-      ["2026-12-01", null, "gateway", 50.2, "2026-11-01"],
-      ["2026-12-01", "gemini-4-neon", "Gateway", null, undefined],
-      ["2025-12-31", "gemini-4-neon", "gateway", null, undefined],
-      [null, "gemini-4-neon", "gateway", null, undefined],
+      [
+        "2026-01-31",
+        "Gemini-4-Neon-High",
+        "gateway",
+        { kind: "channel-estimate", usd: 48.2, asOf: "2026-01-01" },
+      ],
+      [
+        "2026-11-30",
+        "gEMINI-4-neon-xHIGH",
+        "gateway",
+        { kind: "channel-estimate", usd: 63.3, asOf: "2026-02-01" },
+      ],
+      [
+        "2026-12-01",
+        "gemini-4-neon-low",
+        "gateway",
+        { kind: "channel-estimate", usd: 126.6, asOf: "2026-12-01" },
+      ],
+      [
+        "2026-12-01",
+        "gemini-4-neon-custom-high",
+        "gateway",
+        { kind: "channel-estimate", usd: 50.2, asOf: "2026-11-01" },
+      ],
+      [
+        "2026-12-01",
+        "prefix-gemini-4-neon",
+        "gateway",
+        { kind: "channel-estimate", usd: 50.2, asOf: "2026-11-01" },
+      ],
+      [
+        "2026-12-01",
+        "provider/gemini-4-neon",
+        "gateway",
+        { kind: "channel-estimate", usd: 50.2, asOf: "2026-11-01" },
+      ],
+      ["2026-12-01", null, "gateway", { kind: "channel-estimate", usd: 50.2, asOf: "2026-11-01" }],
+      [
+        "2026-12-01",
+        "gemini-4-neon",
+        "Gateway",
+        { kind: "api-equivalent", usd: 63.3, asOf: "2026-11-18" },
+      ],
+      [
+        "2025-12-31",
+        "gemini-4-neon",
+        "gateway",
+        { kind: "api-equivalent", usd: 63.3, asOf: "2026-11-18" },
+      ],
+      [null, "gemini-4-neon", "gateway", { kind: "unpriced", usd: null }],
     ] as const;
     for (const [i, [day, model, channel]] of cases.entries())
       recordUsage(dir, {
@@ -87,9 +127,7 @@ describe("durable usage", () => {
         model,
         channel,
       });
-    expect(readUsage(dir).map(({ price }) => price)).toEqual(
-      cases.map(([, , , usd, asOf]) => (asOf ? estimate(usd, asOf) : obs.price)),
-    );
+    expect(readUsage(dir).map(({ price }) => price)).toEqual(cases.map(([, , , price]) => price));
   });
 
   it("sync prices existing unpriced facts in place without overwriting priced facts or mixing units", () => {

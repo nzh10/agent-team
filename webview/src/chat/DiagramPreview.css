@@ -76,6 +76,7 @@ button.diagram-preview {
 }
 .diagram-preview-error {
   margin: 4px 0;
+  font-family: var(--font-ui);
   font-size: var(--fs-meta);
   color: var(--error);
   overflow-wrap: anywhere;

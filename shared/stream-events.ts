@@ -1,4 +1,5 @@
 import type { ContextUsage } from "./context-usage";
+import type { QuestionSummaryItem } from "./questions";
 import type { SubagentStatus } from "./subagent-status";
 import type { TraceUsage } from "./subagent-trace";
 
@@ -11,6 +12,7 @@ export interface ToolInput {
   new_string?: string;
   scheduleAction?: ScheduleToolAction;
   runAt?: number;
+  questions?: QuestionSummaryItem[];
 }
 
 // Schedule and wakeup are notifications; skill marks an expanded user command.

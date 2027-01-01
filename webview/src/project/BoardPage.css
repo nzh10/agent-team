@@ -597,6 +597,9 @@
   font-family: var(--font-mono);
   font-size: var(--fs-tag);
   color: var(--text-muted);
+  & :is(.bp-stage, .bp-pill, .bp-hidden) {
+    font-family: var(--font-ui);
+  }
 }
 
 /* Details pane */

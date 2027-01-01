@@ -318,9 +318,7 @@ export const MessageItem = memo(function MessageItem({
           ? " message-error"
           : "";
   const reportLabel = from?.role === "worker" ? reportKindLabel(msg.reportKind) : undefined;
-  const liveSince = msg.liveThinkingSince;
-  const headerLiveSince = agent?.activity ? undefined : liveSince;
-  const liveBlock = headerLiveSince != null ? (msg.liveThinking ?? "") : msg.closingThinking;
+  const liveBlock = msg.liveThinkingSince != null ? (msg.liveThinking ?? "") : msg.closingThinking;
 
   const timeTitle = formatFullDateTime(msg.timestamp);
 
@@ -527,7 +525,6 @@ export const MessageItem = memo(function MessageItem({
                               onExpand={handleExpand}
                               onLoadDetails={handleLoadDetails}
                               live={si === tailAt ? liveBlock : undefined}
-                              liveSince={si === tailAt ? headerLiveSince : undefined}
                             />
                           )}
                         </TranscriptChoiceScope>
@@ -535,10 +532,11 @@ export const MessageItem = memo(function MessageItem({
                     ))}
                   </div>
                 )}
-            {!isUser && streaming && (
+            {!isUser && (streaming || settled) && (
               <TurnFooter
                 compacting={agent?.compacting}
                 msg={msg}
+                streaming={streaming}
                 activity={agent?.activity}
                 detailEvents={detailEvents}
               />

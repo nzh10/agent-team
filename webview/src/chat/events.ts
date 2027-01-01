@@ -1,7 +1,12 @@
 import { isSubagentEvent, isTerminalSubagent, mergeSubagentInfo } from "../domain/streamEvents";
 import { isOutstandingSubagentStatus } from "../../../shared/subagent-status";
 import type { StreamEvent } from "../domain/client";
-import { isScheduleCreate, PANEL_ACTIONS, panelActionOf } from "../../../shared/panel-actions";
+import {
+  isAskQuestions,
+  isScheduleCreate,
+  PANEL_ACTIONS,
+  panelActionOf,
+} from "../../../shared/panel-actions";
 
 // One-line status banners that render inline rather than inside the
 // collapsed step box: compaction, CLI notices, API retries.
@@ -87,7 +92,14 @@ function spawnToolUseIds(events: StreamEvent[]): Set<string> {
 export type TimelineEvent = StreamEvent & { workflowScript?: string };
 
 function isOrdinary(e: TimelineEvent, spawns: Set<string>): boolean {
-  if (isSubagentEvent(e) || isBannerEvent(e) || panelAction(e) || isScheduleCreate(e)) return false;
+  if (
+    isSubagentEvent(e) ||
+    isBannerEvent(e) ||
+    panelAction(e) ||
+    isScheduleCreate(e) ||
+    isAskQuestions(e)
+  )
+    return false;
   // Child cards show their own tasks. The parent workflow call owns its script.
   return (
     !!e.workflowScript || !(e.kind === "tool_use" && e.toolUseId != null && spawns.has(e.toolUseId))
@@ -114,6 +126,7 @@ export type TimelineBlock =
   | { kind: "banner"; ev: StreamEvent }
   | { kind: "action"; ev: StreamEvent; action: string }
   | { kind: "schedule"; ev: StreamEvent }
+  | { kind: "questions"; ev: StreamEvent }
   | { kind: "subagent"; ev: StreamEvent };
 
 export function timelineBlocks(events: TimelineEvent[]): TimelineBlock[] {
@@ -142,6 +155,9 @@ export function timelineBlocks(events: TimelineEvent[]): TimelineBlock[] {
     } else if (isScheduleCreate(e)) {
       flush();
       blocks.push({ kind: "schedule", ev: e });
+    } else if (isAskQuestions(e)) {
+      flush();
+      blocks.push({ kind: "questions", ev: e });
     } else if (isOrdinary(e, spawns)) {
       // `step` is per content block, not per model step, so it is not a
       // boundary: cutting on it gave one box per thinking/tool event.

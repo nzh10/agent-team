@@ -17,9 +17,15 @@
 .message-content {
   position: relative;
   color: var(--text-body);
+  font-family: var(--font-mono);
   word-break: break-word;
   overflow-wrap: anywhere;
   font-size: 13px;
+  line-height: 1.66;
+  font-variant-ligatures: none;
+  & :is(em, i) {
+    font-weight: 500;
+  }
   & p {
     margin: 4px 0;
     &:first-child {
@@ -47,13 +53,22 @@
     font-size: 13px;
   }
   & code {
-    background: var(--bg-tertiary);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-xs);
-    padding: 1px 5px;
-    font-size: 12px;
-    -webkit-box-decoration-break: clone;
-    box-decoration-break: clone;
+    background: var(--code-inline-bg);
+    color: var(--code-inline-fg);
+    border: none;
+    box-shadow: inset 0 0 0 1px var(--code-inline-border);
+    border-radius: 4px;
+    padding: 0.06em 0.36em;
+    margin-inline: 0.14em;
+    font-size: 1em;
+    line-height: inherit;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    -webkit-box-decoration-break: slice;
+    box-decoration-break: slice;
+    &.code-atomic {
+      white-space: nowrap;
+    }
   }
   & pre {
     position: relative;
@@ -63,7 +78,7 @@
     padding: 10px 12px;
     overflow-x: auto;
     font-size: 12px;
-    line-height: 1.5;
+    line-height: 1.55;
   }
   & :is(pre, .code-block):not(:where(.code-block > pre, .code-card > pre)) {
     margin: 8px 0;
@@ -117,8 +132,12 @@ code code,
 .event-content code code {
   background: none;
   border: 0;
+  box-shadow: none;
   padding: 0;
+  margin-inline: 0;
+  color: inherit;
   font-size: inherit;
+  white-space: inherit;
 }
 
 .raw-excerpt .raw-excerpt-btn {
@@ -327,6 +346,7 @@ span.katex-display {
   border-bottom: 1px solid var(--glass-divider);
   background: var(--glass-well);
   color: var(--text-secondary);
+  font-family: var(--font-ui);
   font-size: var(--fs-meta);
   user-select: none;
   & .code-card-label {

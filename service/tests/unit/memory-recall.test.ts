@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { MemoryService, type MemoryServiceOptions } from "../../src/memory/service";
-import type { MessageMemorySummary } from "../../../shared/workspace-types";
+import type { MessageMemorySummary } from "../../../shared/memory";
 import { searchMemories, type QueryVectorMemo } from "../../src/memory/retrieval";
 import { cardContentHash } from "../../src/memory/render";
 import { closeLoopback, listenOnLoopback } from "./helpers/http-test-scenarios";
@@ -520,4 +520,168 @@ it("persists carried: 0 on a cold turn injecting more than 12 cards despite disp
     carried: 0,
   });
   expect(settled.at(-1)?.entries).toHaveLength(12);
+});
+
+it("derives safe recall titles and revokes matching and replaced cards after restart", async () => {
+  const state: {
+    clearCount: number;
+    memoryDelivery?: import("../../src/workspace/types").AgentState["memoryDelivery"];
+  } = { clearCount: 0 };
+  const settled: MessageMemorySummary[] = [];
+  const service = new MemoryService(testDirectory("memory-derived-title-"), {
+    onTurnSettled: (_, __, summary) => settled.push(summary),
+    sessionState: () => state,
+  });
+  onTestFinished(() => service.close());
+  await service.updateSettings({
+    embedderMode: "fts-only",
+    retrieval: { maxCards: 10, budgetChars: 4000, minScoreFts: 0.01 },
+  });
+  service.createCard({
+    id: "L1-0001",
+    track: "behavior",
+    title: "",
+    content:
+      "在自用工具服务 HarborFlow（C# 同栈维护前后端）上，用户坚持 graph-first：前端任何功能在后端都由统一图引擎执行，并且必须保持契约一致。",
+  });
+  service.createCard({
+    id: "ALMA-S0001",
+    track: "behavior",
+    title: "",
+    content: "## **Trigger:** Keep `main` linear via rebase.\nNever force-push shared history.",
+  });
+  service.createCard({
+    id: "L1-CRED",
+    track: "fact",
+    title: "",
+    content: "Legacy note mentioning HarborFlow api_key = sk_live_1234567890abcdef",
+  });
+  service.createCard({
+    id: "L1-MD-CRED",
+    track: "fact",
+    title: "",
+    content: "**password**: example123 for HarborFlow",
+  });
+  service.createCard({
+    id: "reuse-id",
+    track: "behavior",
+    title: "",
+    content: "Original card body",
+    alwaysOnCore: true,
+  });
+  const { memory } = service.recall.tools(
+    "w",
+    "a",
+    undefined,
+    () => true,
+    () => ({ id: "q1", recentTurns: ["HarborFlow main rebase"] }),
+  );
+  const epoch = "acp:derived";
+  const first = (await memory!({ ...plan, epoch }, "a"))!;
+  await memory!({ kind: "delivered", epoch, traceId: first.traceId, injected: true }, "a");
+  const byId = new Map(settled.at(-1)!.entries.map((e) => [e.cardId, e]));
+  expect(byId.get("L1-0001")?.title).toBe(
+    "在自用工具服务 HarborFlow（C# 同栈维护前后端）上，用户坚持 graph-first",
+  );
+  expect(byId.get("ALMA-S0001")?.title).toBe("Keep main linear via rebase");
+  expect(byId.get("L1-CRED")?.title).toBe("");
+  expect(byId.get("L1-MD-CRED")?.title).toBe("");
+  expect(byId.get("reuse-id")?.action).toBe("injected");
+  expect(JSON.stringify(settled.at(-1))).not.toMatch(/sk_live_|example123/);
+
+  // Hard-delete and reimport a different card reusing the same ID and version, oversized for Core
+  // so only the "Replaced in library" revocation lands after restart (empty trace history).
+  service.deleteCard("reuse-id", true);
+  service.createCard({
+    id: "reuse-id",
+    track: "behavior",
+    title: "Unrelated replacement title",
+    content: "Z".repeat(520),
+    alwaysOnCore: true,
+  });
+  // Even after a restart (empty in-memory trace history), blocking a delivered card
+  // still derives its clean label for the revocation entry.
+  const restarted = new MemoryService(service.baseDir, {
+    onTurnSettled: (_, __, summary) => settled.push(summary),
+    sessionState: () => state,
+  });
+  onTestFinished(() => restarted.close());
+  restarted.recall.block("w", "a", "ALMA-S0001");
+  const nextTools = restarted.recall.tools(
+    "w",
+    "a",
+    undefined,
+    () => true,
+    () => ({ id: "q2", recentTurns: ["unrelated"] }),
+  );
+  const second = (await nextTools.memory!({ ...plan, epoch }, "a"))!;
+  await nextTools.memory!(
+    { kind: "delivered", epoch, traceId: second.traceId, injected: true },
+    "a",
+  );
+  const revocations = [...(settled.at(-1)?.entries ?? [])].sort((a, b) =>
+    a.cardId.localeCompare(b.cardId),
+  );
+  expect(revocations).toEqual([
+    {
+      cardId: "ALMA-S0001",
+      version: 1,
+      title: "Keep main linear via rebase",
+      action: "revoked",
+    },
+    { cardId: "reuse-id", version: 1, title: "", action: "revoked" },
+  ]);
+  expect(JSON.stringify(settled.at(-1))).not.toContain("Unrelated replacement title");
+});
+
+it("preserves updated entries ahead of overflow revocations and resolves titles on in-place omit revokes", async () => {
+  const settled: MessageMemorySummary[] = [];
+  const service = setup((_, __, summary) => settled.push(summary));
+  await service.updateSettings({
+    embedderMode: "fts-only",
+    retrieval: { maxCards: 30, budgetChars: 12000, minScoreFts: 0.01 },
+  });
+  for (let i = 1; i <= 24; i++) {
+    service.createCard({
+      id: `L1-${String(i).padStart(4, "0")}`,
+      track: "behavior",
+      title: "",
+      content: `alpha rule ${i} ${"detail ".repeat(40)}`,
+    });
+  }
+  const { memory } = service.recall.tools(
+    "w",
+    "a",
+    undefined,
+    () => true,
+    () => ({ id: "q1", recentTurns: ["alpha rule"] }),
+  );
+  const epoch = "acp:batch";
+  const first = (await memory!({ ...plan, epoch, availableTokens: 16000 }, "a"))!;
+  await memory!({ kind: "delivered", epoch, traceId: first.traceId, injected: true }, "a");
+  expect(settled.at(-1)?.active).toBe(24);
+
+  // Batch-update all 24 cards from blank-title v1 to titled v2 and tighten the recall budget
+  // so only 5 fit as `updated` while the other 19 overflow into "Replacement omitted" revocations.
+  for (let i = 1; i <= 24; i++) {
+    const id = `L1-${String(i).padStart(4, "0")}`;
+    service.patchCard(id, {
+      title: `规范标题 ${i}`,
+      content: `updated rule ${i} ${"payload ".repeat(48)}`,
+    });
+  }
+  await service.updateSettings({
+    retrieval: { maxCards: 30, budgetChars: 2400, minScoreFts: 0.01 },
+  });
+  const second = (await memory!({ ...plan, epoch, availableTokens: 16000 }, "a"))!;
+  await memory!({ kind: "delivered", epoch, traceId: second.traceId, injected: true }, "a");
+  const summary = settled.at(-1)!;
+  const updated = summary.entries.filter((e) => e.action === "updated");
+  const revoked = summary.entries.filter((e) => e.action === "revoked");
+  expect(summary.active).toBe(5);
+  expect(summary.entries).toHaveLength(12);
+  expect(updated).toHaveLength(5);
+  expect(revoked).toHaveLength(7);
+  expect(updated.every((e) => e.title.startsWith("规范标题 "))).toBe(true);
+  expect(revoked.every((e) => e.title.startsWith("规范标题 "))).toBe(true);
 });

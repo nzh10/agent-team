@@ -1,6 +1,14 @@
 import { createHash } from "node:crypto";
 import type { MemoryTrack } from "../../../shared/memory";
 
+// Imports may contain pasted metadata even inside a prose field. Do not
+// partially rewrite a card (the missing text might be its scope condition).
+export function hasMemoryReceipts(text: string): boolean {
+  return /\b(?:source_?ids|memory_?lineage|import_?record_?key)\b|\b(?:receipts?|lineage|sources)["']?\s*[:=]\s*\[/iu.test(
+    text,
+  );
+}
+
 export interface PromptRenderableCard {
   id: string;
   track: MemoryTrack;

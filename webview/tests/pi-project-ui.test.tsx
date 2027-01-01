@@ -122,7 +122,7 @@ it(
       };
       await openDialog(() => native.play(requests(dialogs).find((f) => f.method === "select")!));
       const selection = holdHubReply(hub.sockets.at(-1)!, (f) => f.type === "ui_dialog_resolved");
-      fireEvent.click(app.getByRole("button", { name: "Deny" }));
+      fireEvent.click(await app.findByRole("button", { name: "Deny" }));
       const releaseSelection = await selection;
       fireEvent.click(app.getByText("Archive", { selector: ".sidebar *", exact: true }));
       fireEvent.click(app.getByTitle("w2"));

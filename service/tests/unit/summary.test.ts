@@ -88,6 +88,143 @@ describe("summarizeEvent", () => {
     });
   });
 
+  it("summarizes both pending structured and answered fenced ask_questions checklists", () => {
+    const toolName = "mcp__panel__ask_questions";
+    const heading = "**ask_questions**";
+    const checks = {
+      id: "checks",
+      question: "Which checks should run?",
+      options: [{ label: "Lint" }, { label: "Tests" }],
+      multiSelect: true,
+    };
+    const token = { id: "token", question: "What is the token?", options: [], isSecret: true };
+    const toolInput: StreamEvent["toolInput"] = {
+      tool: "ask_questions",
+      questions: [checks, token],
+    };
+    const pending = summarizeEvent(ev("tool_use", { toolName, content: heading, toolInput }));
+    expect(pending.toolInput).toEqual(toolInput);
+    expect(pending).not.toHaveProperty("toolResult");
+    expect(pending).not.toHaveProperty("resultLength");
+
+    const content = [
+      heading,
+      "```json",
+      JSON.stringify({
+        questions: [
+          {
+            ...checks,
+            options: [
+              { label: "Lint", description: "Check style" },
+              { label: "Tests", description: "Check behavior" },
+            ],
+          },
+          token,
+        ],
+      }),
+      "```",
+    ].join("\n");
+    const toolResult = JSON.stringify({
+      status: "answered",
+      answers: [
+        { id: "checks", selected: ["Lint", "Tests"] },
+        { id: "token", selected: ["Prod"], other: "plain-secret-value" },
+      ],
+    });
+    const redactedResult = JSON.stringify({
+      status: "answered",
+      answers: [
+        { id: "checks", selected: ["Lint", "Tests"] },
+        { id: "token", selected: [], other: "••••••••" },
+      ],
+    });
+
+    const summarized = tool(toolName, content, toolResult);
+    expect(summarized).toEqual({
+      kind: "tool_use",
+      toolName,
+      toolInput,
+      content: heading,
+      bodyLength: content.length,
+      toolResult: redactedResult,
+      resultLength: toolResult.length,
+    });
+    expect(summarized.toolResult).not.toContain("plain-secret-value");
+    expect(summarized.toolResult).not.toContain("Prod");
+
+    // Unparseable result on a secret question is omitted from summary pages.
+    const unparseableSecret = tool(toolName, content, "raw plain-secret-value");
+    expect(unparseableSecret).not.toHaveProperty("toolResult");
+    expect(unparseableSecret.resultLength).toBe("raw plain-secret-value".length);
+
+    // Trimmed execution IDs and unmatched answers still redact when any secret question is present.
+    const paddedContent = [
+      heading,
+      "```json",
+      JSON.stringify({
+        questions: [
+          { id: " checks ", question: "Keep?", options: [{ label: "Yes" }] },
+          { id: " token ", question: "Token?", options: [], isSecret: true },
+        ],
+      }),
+      "```",
+    ].join("\n");
+    const paddedResult = JSON.stringify({
+      status: "answered",
+      answers: [
+        { id: "checks", selected: ["Yes"] },
+        { id: "token", selected: [], other: "trimmed-secret" },
+        { id: "orphan", selected: [], other: "unmatched-secret" },
+      ],
+    });
+    const paddedSummarized = tool(toolName, paddedContent, paddedResult);
+    expect(paddedSummarized.toolResult).toBe(
+      JSON.stringify({
+        status: "answered",
+        answers: [
+          { id: "checks", selected: ["Yes"] },
+          { id: "token", selected: [], other: "••••••••" },
+          { id: "orphan", selected: [], other: "••••••••" },
+        ],
+      }),
+    );
+    expect(paddedSummarized.toolResult).not.toContain("trimmed-secret");
+    expect(paddedSummarized.toolResult).not.toContain("unmatched-secret");
+  });
+
+  it("preserves cancelled and timed_out ask_questions results", () => {
+    for (const status of ["cancelled", "timed_out"]) {
+      const toolResult = JSON.stringify({ status, message: "No answer obtained." });
+      expect(tool("mcp__panel__ask_questions", "**ask_questions**", toolResult)).toMatchObject({
+        toolResult,
+        resultLength: toolResult.length,
+      });
+    }
+  });
+
+  it("preserves ask_questions results up to 8192 characters and caps larger results", () => {
+    const result = (lastAnswer: string) =>
+      JSON.stringify({
+        status: "answered",
+        answers: Array.from({ length: 16 }, (_, i) => ({
+          id: `q${i}`,
+          selected: [],
+          other: i === 15 ? lastAnswer : "x".repeat(450),
+        })),
+      });
+    const remaining = 8192 - result("").length;
+    const atLimit = result("x".repeat(remaining));
+    const oversized = result("x".repeat(remaining + 1));
+    expect(tool("mcp__panel__ask_questions", "**ask_questions**", atLimit)).toMatchObject({
+      toolResult: atLimit,
+      resultLength: 8192,
+    });
+    expect(tool("mcp__panel__ask_questions", "**ask_questions**", oversized)).toMatchObject({
+      toolResult: oversized.slice(0, 599) + "…",
+      resultLength: 8193,
+    });
+  });
+
   it("preserves schedule_message toolInput and caps create banners while keeping other actions as steps", () => {
     const runAt = Date.parse("2030-01-01T15:10:00.000Z");
     const createContent = "**schedule_message** Schedule message\n\n> Check the build";

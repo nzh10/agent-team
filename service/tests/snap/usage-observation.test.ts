@@ -221,7 +221,13 @@ it("keeps stable Codex usage identity across restore", async () => {
     for (const row of usage) recordUsage(baseDir, row);
     const stored = queryUsage(baseDir);
     expect(stored).toHaveLength(counts.size);
-    expect(stored.filter((row) => row.id === redeliveredId)).toEqual([pair[0]]);
+    const matches = stored.filter((row) => row.id === redeliveredId);
+    expect(matches).toHaveLength(1);
+    const { price, ...rest } = matches[0];
+    const { price: _unpriced, ...expected } = pair[0];
+    expect(rest).toEqual(expected);
+    expect(price.kind).toBe("api-equivalent");
+    expect(typeof price.usd).toBe("number");
   } finally {
     rmSync(baseDir, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
   }

@@ -1,22 +1,28 @@
 import type { AgentState, DeliveredMemory, TurnInput } from "../workspace/types";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import type {
-  MemoryCard,
-  MemoryRetrievalSettings,
-  MemoryCardCreate,
-  MemoryWsEvent,
-  MemoryTraceEntry,
-  MemoryTraceTurn,
-  SessionMemoryTrace,
+import {
+  capMessageMemoryEntries,
+  type MemoryCard,
+  type MemoryRetrievalSettings,
+  type MemoryCardCreate,
+  type MemoryWsEvent,
+  type MemoryTraceEntry,
+  type MemoryTraceTurn,
+  type MessageMemoryEntry,
+  type MessageMemorySummary,
+  type SessionMemoryTrace,
 } from "../../../shared/memory";
-import type { MessageMemoryEntry, MessageMemorySummary } from "../../../shared/workspace-types";
 import type { PanelToolset, MemoryPlan } from "../session/panel-tools";
 import { replayTextTokens } from "../session/pi-token-estimate";
 import { resolveMemoryCandidate, type MemoryCandidateSearch } from "./candidate-resolution";
 import type { MemoryUsageSink } from "./provider";
-import { cleanMemoryText, type MemoryExtractionTarget } from "./extraction-evidence";
-import { renderCardForPrompt, versionedMemory, revokeMemory } from "./render";
+import {
+  cleanMemoryText,
+  hasLikelyCredential,
+  type MemoryExtractionTarget,
+} from "./extraction-evidence";
+import { hasMemoryReceipts, renderCardForPrompt, versionedMemory, revokeMemory } from "./render";
 import {
   blockedMemoryIds,
   searchMemories,
@@ -90,12 +96,106 @@ function entry(
   };
 }
 
-// Imports may contain pasted metadata even inside a prose field. Do not
-// partially rewrite a card (the missing text might be its scope condition).
-function hasReceipts(text: string) {
-  return /\b(?:source_?ids|memory_?lineage|import_?record_?key)\b|\b(?:receipts?|lineage|sources)["']?\s*[:=]\s*\[/iu.test(
-    text,
-  );
+const EXPLICIT_TITLE_MAX = 80;
+const DERIVED_TITLE_MAX = 64;
+const BLOCK_PREFIX = /^(?:#{1,6}\s+|>\s*|[-*•]\s+|(?:\d+[.)]|[①-⑩])\s+)+/u;
+const TRIGGER_PREFIX = /^(?:trigger|触发(?:条件)?)\s*[:：]\s*/iu;
+const GENERIC_COLON_LEAD = /(?:为|是|如下|包括|如下几点|如下标准|教训|结论|注意|说明)$/u;
+
+function stripInlineMarkdown(line: string): string {
+  return line
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/(\*\*|__)(.+?)\1/g, "$2")
+    .replace(
+      /(^|[\s(（【「『“"'`])([*_])(?=\S)(.+?)(?<=\S)\2(?=$|[\s.,;:!?()）】，。；：！？」』”"'`])/gu,
+      "$1$3",
+    )
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function firstMeaningfulClause(line: string): string {
+  const match = /^(.+?)(?:[。；！？]|[.!?](?=\s|$))/u.exec(line);
+  let clause = line;
+  if (match) {
+    const candidate = match[1].trim();
+    const isWholeLine = match[0].length === line.length;
+    clause =
+      candidate && (candidate.length >= 12 || isWholeLine)
+        ? candidate
+        : line.replace(/[。；！？.!?]+$/u, "").trim();
+  }
+  if ([...clause].length > DERIVED_TITLE_MAX) {
+    const colon = /^(.+?)(?:：|:\s)/u.exec(clause);
+    const lead = colon?.[1]?.trim();
+    if (
+      lead &&
+      [...lead].length >= 10 &&
+      [...lead].length <= DERIVED_TITLE_MAX &&
+      !GENERIC_COLON_LEAD.test(lead)
+    ) {
+      return lead;
+    }
+  }
+  return clause;
+}
+
+function truncateDerivedTitle(text: string, maxChars = DERIVED_TITLE_MAX): string {
+  const chars = [...text];
+  if (chars.length <= maxChars && text.length <= EXPLICIT_TITLE_MAX) return text;
+  let cut = Math.min(chars.length, maxChars - 1);
+  // Keep UTF-16 length strictly inside EXPLICIT_TITLE_MAX even with surrogate pairs.
+  while (cut > 1 && chars.slice(0, cut).join("").length >= EXPLICIT_TITLE_MAX) cut--;
+  const slice = chars.slice(0, cut).join("");
+  if (/[A-Za-z0-9]$/.test(slice) && /^[A-Za-z0-9]/.test(chars[cut] ?? "")) {
+    const lastSpace = slice.lastIndexOf(" ");
+    if (lastSpace >= Math.floor(cut * 0.6)) cut = lastSpace;
+  }
+  const head = chars
+    .slice(0, cut)
+    .join("")
+    .replace(/[\s,，、:：;；—–-]+$/u, "");
+  return `${head || chars.slice(0, Math.max(1, cut)).join("").trimEnd()}…`;
+}
+
+/**
+ * Derive a bounded, human-readable label for persisted MessageMemoryEntry rows.
+ * Explicit titles take precedence verbatim (bounded to 80 chars). When title is
+ * blank (e.g. imported Behavior cards), derive from the first clean clause/line
+ * while refusing likely credentials or receipt metadata.
+ */
+export function deriveMemoryEntryTitle(title: string, content: string): string {
+  const explicit = title.trim();
+  if (explicit) return explicit.slice(0, EXPLICIT_TITLE_MAX);
+  const body = content.trim();
+  if (!body || hasLikelyCredential(body) || hasMemoryReceipts(body)) return "";
+  const normalizedLines = body.split(/\r?\n/).map((rawLine) => {
+    let cleaned = rawLine.trim();
+    let prev = "";
+    while (cleaned && cleaned !== prev) {
+      prev = cleaned;
+      cleaned = cleaned.replace(BLOCK_PREFIX, "").trim();
+      cleaned = stripInlineMarkdown(cleaned);
+      cleaned = cleaned.replace(TRIGGER_PREFIX, "").trim();
+    }
+    return cleaned;
+  });
+  const normalizedBody = normalizedLines.filter(Boolean).join("\n");
+  if (!normalizedBody || hasLikelyCredential(normalizedBody) || hasMemoryReceipts(normalizedBody))
+    return "";
+  for (const cleaned of normalizedLines) {
+    if (!cleaned) continue;
+    const clause = firstMeaningfulClause(cleaned)
+      .replace(/[:：]+$/u, "")
+      .trim();
+    if (!clause) continue;
+    const candidate = truncateDerivedTitle(clause);
+    if (hasLikelyCredential(candidate) || hasMemoryReceipts(candidate)) return "";
+    return candidate;
+  }
+  return "";
 }
 
 const CORE_BUDGET = 500;
@@ -125,7 +225,7 @@ function memoryProjection(
     if (prior === card.version) return;
     const body = renderCardForPrompt(card);
     const text = delivered ? versionedMemory(card, body, prior) : body;
-    if (hasReceipts(text)) return skipped?.(card, "Contains source metadata");
+    if (hasMemoryReceipts(text)) return skipped?.(card, "Contains source metadata");
     if (seen.has(body)) return skipped?.(card, "Already included");
     const part = core ? "core" : "relevant";
     const next = parts[part]
@@ -227,7 +327,10 @@ export class SessionRecall {
       blockedTitles: Object.fromEntries(
         (state?.memoryBlockedIds ?? []).map((id) => {
           const card = this.service.store.getCard(id);
-          return [id, card?.title || card?.content.slice(0, 80) || "Removed card"];
+          return [
+            id,
+            card ? deriveMemoryEntryTitle(card.title, card.content) || `#${id}` : "Removed card",
+          ];
         }),
       ),
       blockedIds: state?.memoryBlockedIds ?? [],
@@ -279,9 +382,14 @@ export class SessionRecall {
     ) => {
       if (!this.options.onTurnSettled) return;
       const entries = new Map<string, MessageMemoryEntry>();
-      for (const { cardId, version, title, action } of turn.entries) {
+      for (const { cardId, version, title, content, action } of turn.entries) {
         if (action === "skipped") continue;
-        entries.set(cardId, { cardId, version, title: title.slice(0, 80), action });
+        entries.set(cardId, {
+          cardId,
+          version,
+          title: deriveMemoryEntryTitle(title, content),
+          action,
+        });
       }
       // Pi rebuilds the full projection on each request. Stateful providers
       // send only deltas, so count their acknowledged ledger before truncation.
@@ -308,7 +416,7 @@ export class SessionRecall {
           traceId: turn.id,
           active,
           carried,
-          entries: [...entries.values()].slice(-12),
+          entries: capMessageMemoryEntries(entries.values()),
           ...(turn.vectorFallback && { fallback: turn.vectorFallback }),
           ...(turn.vectorMs !== undefined && { vectorMs: turn.vectorMs }),
         },
@@ -385,7 +493,7 @@ export class SessionRecall {
           }
           history.turns.unshift(turn);
           settle(state, pending, history.epoch);
-          // Only the detailed, session-local trace may use card prose as a title.
+          // Populate session-local trace titles for revocations that had no explicit title.
           for (const row of turn.entries) {
             if (row.action === "revoked" && !row.title)
               row.title = row.content.split("\n")[0] || "Previous memory";
@@ -473,7 +581,7 @@ export class SessionRecall {
                 },
               );
               for (const { card, renderedText } of hits) {
-                if (!hasReceipts(card.id + "\n" + renderedText))
+                if (!hasMemoryReceipts(card.id + "\n" + renderedText))
                   results.push({
                     id: card.id,
                     card,
@@ -669,7 +777,7 @@ export class SessionRecall {
       delivered,
     );
     const updates: [MemoryCard, number][] = [];
-    const revoke = (id: string, version: number, reason: string) => {
+    const revoke = (id: string, version: number, reason: string, fallbackCard?: MemoryCard) => {
       const text = revokeMemory(id, version);
       if (!appendRevocation(text + "\n")) return;
       (result.invalidations ??= []).push({ id, text });
@@ -691,8 +799,8 @@ export class SessionRecall {
         version,
         action: "revoked",
         reason,
-        title: prior?.title ?? "",
-        content: prior?.content ?? "",
+        title: prior?.title.trim() ? prior.title : (fallbackCard?.title ?? ""),
+        content: prior?.content.trim() ? prior.content : (fallbackCard?.content ?? ""),
       });
     };
     if (delivered) {
@@ -712,8 +820,11 @@ export class SessionRecall {
                   : settings.layout === "off"
                     ? "Recall disabled"
                     : "";
-        if (reason) revoke(id, version, reason);
-        else if (
+        if (reason) {
+          const matchingCard =
+            card && card.version === version && revision(card).digest === digest ? card : undefined;
+          revoke(id, version, reason, matchingCard);
+        } else if (
           card &&
           (card.version < version || (card.version === version && revision(card).digest !== digest))
         ) {
@@ -725,7 +836,7 @@ export class SessionRecall {
     if (settings.layout !== "off") {
       for (const [card, version] of updates) {
         if (include(card, false, "Edited") !== "included")
-          revoke(card.id, version, "Replacement omitted");
+          revoke(card.id, version, "Replacement omitted", card);
       }
       // Determine Core membership before delta filtering so a warm turn
       // cannot silently promote overflow cards into a second Core.

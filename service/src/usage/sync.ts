@@ -12,6 +12,7 @@ import {
 } from "./acp";
 import { reconcileCodexUsage } from "./codex-native";
 import { insertObservation, maintainUsageLedger, withLedger } from "./ledger";
+import { loadMergedPricingCatalog, type PricingCatalog } from "./pricing-catalog";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { pruneArchivedAcp } from "./acp-prune";
 import { importPiFile } from "./pi-history";
@@ -93,27 +94,37 @@ function syncCodexWorkspaceBindings(baseDir: string): void {
 
 export function syncSources(baseDir: string): number {
   const prices = loadUsagePricing(baseDir);
-  maintainUsageLedger(baseDir, prices, reconcileCodexUsage);
+  const catalog = loadMergedPricingCatalog(baseDir);
+  maintainUsageLedger(baseDir, prices, reconcileCodexUsage, catalog);
   syncCodexWorkspaceBindings(baseDir);
   const sessions = managedSessions(baseDir);
-  return syncManagedPi(baseDir, sessions, prices) + syncManagedAcp(baseDir, sessions, prices);
+  return (
+    syncManagedPi(baseDir, sessions, prices, catalog) +
+    syncManagedAcp(baseDir, sessions, prices, catalog)
+  );
 }
 
 export function syncPi(baseDir: string): number {
-  return syncManagedPi(baseDir, managedSessions(baseDir), loadUsagePricing(baseDir));
+  return syncManagedPi(
+    baseDir,
+    managedSessions(baseDir),
+    loadUsagePricing(baseDir),
+    loadMergedPricingCatalog(baseDir),
+  );
 }
 
 function syncManagedPi(
   baseDir: string,
   sessions: Map<string, ManagedPiSession>,
   prices: UsagePricingConfig,
+  catalog: PricingCatalog,
 ): number {
   if (!sessions.size) return 0;
   return withLedger(baseDir, (db) => {
     let incomplete = 0;
     for (const [id, { file, workspaceId, subagent }] of sessions) {
       try {
-        if (!importPiFile(db, prices, file, id, subagent)) incomplete++;
+        if (!importPiFile(db, prices, file, id, subagent, catalog)) incomplete++;
         if (workspaceId) recordWorkspaceBinding(db, "pi", id, workspaceId);
       } catch {
         incomplete++;
@@ -124,7 +135,12 @@ function syncManagedPi(
 }
 
 export function syncAcp(baseDir: string): number {
-  return syncManagedAcp(baseDir, managedSessions(baseDir), loadUsagePricing(baseDir));
+  return syncManagedAcp(
+    baseDir,
+    managedSessions(baseDir),
+    loadUsagePricing(baseDir),
+    loadMergedPricingCatalog(baseDir),
+  );
 }
 
 // Earlier cursors can point past valid inferences from an unsupported envelope.
@@ -155,6 +171,7 @@ function repairLateAcpSteps(
   source: AcpUsageSource,
   afterIdx: number,
   prices: UsagePricingConfig,
+  catalog: PricingCatalog,
   readCursor: StatementSync,
   writeCursor: StatementSync,
 ): boolean {
@@ -177,7 +194,7 @@ function repairLateAcpSteps(
   if (!dated.length) return true;
   db.exec("BEGIN IMMEDIATE");
   try {
-    for (const row of dated) insertObservation(db, acpObservation(source, row), prices);
+    for (const row of dated) insertObservation(db, acpObservation(source, row), prices, catalog);
     const current = readCursor.get(session);
     const incomplete = db
       .prepare(
@@ -210,6 +227,7 @@ function syncManagedAcp(
   baseDir: string,
   sessions: Map<string, ManagedPiSession>,
   prices: UsagePricingConfig,
+  catalog: PricingCatalog,
 ): number {
   const discovery = discoverAcpUsageSources({
     dataDir: baseDir,
@@ -234,7 +252,15 @@ function syncManagedAcp(
       let partial = !replay && Boolean(cursor?.partial);
       let afterIdx = replay ? -1 : Number(cursor?.idx ?? -1);
       if (!replay && partial && afterIdx >= 0) {
-        partial = repairLateAcpSteps(db, source, afterIdx, prices, readCursor, writeCursor);
+        partial = repairLateAcpSteps(
+          db,
+          source,
+          afterIdx,
+          prices,
+          catalog,
+          readCursor,
+          writeCursor,
+        );
       }
       // Commit in 16-row pages so large ACP backfills yield the SQLite write lock between pages
       // and advance `acp_cursor` atomically with inserted observations.
@@ -250,7 +276,8 @@ function syncManagedAcp(
           page.rows.some((row) => row.timestampMs === null || row.modelId === null);
         db.exec("BEGIN IMMEDIATE");
         try {
-          for (const row of page.rows) insertObservation(db, acpObservation(source, row), prices);
+          for (const row of page.rows)
+            insertObservation(db, acpObservation(source, row), prices, catalog);
           const current = readCursor.get(session);
           const currentDecoder = current?.generation === ACP_PARSER_GENERATION;
           if (!currentDecoder || Number(current.idx) <= page.nextAfterIdx) {

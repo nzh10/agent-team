@@ -1,6 +1,7 @@
 import { piFrames } from "../snap/pi-wire";
 import { foregroundCompletion } from "../../src/session/panel-dispatch";
 import incident from "./fixtures/pi-detached.json";
+import acpNativeChild from "./fixtures/pi-acp-native-child.json";
 import { describe, expect, it } from "vitest";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -17,6 +18,7 @@ import { PiSubagents } from "../../src/session/pi-subagents";
 import type { StreamEvent } from "../../src/session/types";
 import { testDirectory } from "./helpers/temp-directory";
 import { assistant as acpMessages } from "../snap/agy-slices.json";
+import { readTracePage } from "../../../shared/subagent-trace";
 
 const dir = () => testDirectory("pi-card-test-");
 const writeStatus = (dir: string, value: object) =>
@@ -136,6 +138,92 @@ describe("Pi child cards", () => {
     const { cards, events } = harness(targets, owner);
     await cards.recover(owner);
     expect(events.at(-1)?.subagent?.usage).toMatchObject({ toolUses: 1, totalTokens: undefined });
+  });
+
+  it("replays recorded ACP child nativeActivity file blocks as tool_use without leaking thinking", async () => {
+    const root = fs.realpathSync(dir());
+    const owner = path.join(root, "parent.jsonl");
+    const sessionFile = path.join(root, "parent", "run", "run-0", "session.jsonl");
+    fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
+    const child = structuredClone(acpNativeChild.child);
+    (child[0] as { parentSession: string }).parentSession = owner;
+    fs.writeFileSync(sessionFile, jsonl(...child));
+
+    const asyncDir = path.join(root, "run");
+    fs.mkdirSync(asyncDir);
+    const status = structuredClone(acpNativeChild.status);
+    status.sessionId = owner;
+    status.sessionFile = sessionFile;
+    status.steps[0].sessionFile = sessionFile;
+    writeStatus(asyncDir, status);
+
+    const targets = [{ asyncDir, runId: "run", taskId: "pi:run/step%3A0" }];
+    const { cards, events } = harness(targets, owner);
+    await cards.recover(owner);
+
+    const msg = historyMessage("reply", "");
+    const startEvent: StreamEvent = {
+      kind: "subagent_start",
+      content: "",
+      subagent: { taskId: "pi:run/step%3A0", description: "scout task", status: "running" },
+    };
+    msg.events = [startEvent];
+    const client = new StreamProjection<StreamEvent>({ content: "" });
+    client.fold(toWireEvent(startEvent));
+    for (const event of events) {
+      const projected = projectSubagentEvent(msg, event);
+      if (projected) client.fold(toWireEvent(projected));
+    }
+    expect(client.events).toEqual(msg.events.map(toWireEvent));
+
+    const terminal = events.at(-1)?.subagent;
+    expect(terminal).toMatchObject({
+      status: "completed",
+      model: "antigravity-acp/gemini-helium",
+      effort: "high",
+      lastTool: "Write",
+      summary: "Final summary.",
+      durationMs: 169173,
+      usage: { totalTokens: 103183, toolUses: 15, durationMs: 169173 },
+    });
+
+    const page = readTracePage(1, msg.events, "pi:run/step%3A0", {});
+    expect(page.totalEvents).toBe(22);
+    const thinkings = page.events.filter((e) => e.kind === "thinking");
+    expect(thinkings.map((e) => e.content)).toEqual([
+      "thinking-1",
+      "thinking-2",
+      "thinking-3",
+      "thinking-4",
+      "thinking-5",
+      "thinking-6",
+      "thinking-7",
+    ]);
+    const nativeTools = page.events.filter(
+      (e) => e.kind === "tool_use" && (e.toolName === "Read" || e.toolName === "Write"),
+    );
+    expect(nativeTools.map((e) => [e.toolName, e.content])).toEqual([
+      ["Read", "**Read** `/tmp/shot-1`"],
+      ["Read", "**Read** `/tmp/shot-2`"],
+      ["Read", "**Read** `/tmp/shot-3`"],
+      ["Read", "**Read** `/tmp/shot-4`"],
+      ["Read", "**Read** `/tmp/shot-5`"],
+      ["Read", "**Read** `/tmp/shot-6`"],
+      ["Write", "**Write** `/tmp/report-1`"],
+    ]);
+    const bashTools = page.events.filter((e) => e.kind === "tool_use" && e.toolName === "bash");
+    expect(bashTools).toHaveLength(8);
+    expect(bashTools.filter((e) => e.failed)).toHaveLength(2);
+    expect(page.events.some((e) => e.kind === "text")).toBe(false);
+
+    // Higher runner-reported toolCount (e.g. past MAX_EVENTS or non-file tools) is preserved.
+    const higher = structuredClone(status);
+    higher.toolCount = 20;
+    higher.steps[0].toolCount = 20;
+    writeStatus(asyncDir, higher);
+    const second = harness(targets, owner);
+    await second.cards.recover(owner);
+    expect(second.events.at(-1)?.subagent?.usage?.toolUses).toBe(20);
   });
 
   it("recovers owned output and refuses linked output on disk", async () => {

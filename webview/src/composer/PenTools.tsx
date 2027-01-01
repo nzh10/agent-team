@@ -94,8 +94,10 @@ export function PenTools({
       const rect = trigger.getBoundingClientRect();
       popup.style.left =
         Math.max(8, Math.min(rect.left - 5, window.innerWidth - popup.offsetWidth - 8)) + "px";
-      const slot = trigger.closest(".input-area[data-picking]")?.querySelector(".pick-slot");
-      const top = slot?.getBoundingClientRect().top ?? rect.top;
+      const picking = Boolean(trigger.closest(".input-area[data-picking]"));
+      const shell = picking ? document.querySelector<HTMLElement>(".pick-shell") : null;
+      const shellTop = shell?.getBoundingClientRect().top;
+      const top = shellTop != null && shellTop > 0 ? Math.min(rect.top, shellTop) : rect.top;
       popup.style.bottom = window.innerHeight - top + 10 + "px";
     };
     const outside = (event: Event) => {

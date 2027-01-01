@@ -18,7 +18,7 @@ export function SessionReviews({ session }: { session: Workspace }) {
   return (
     <div className="session-reviews">
       {pendingReviewItems?.map(({ reportId, taskIds, issueIds }) => (
-        <div key={reportId} title={reportId}>
+        <div key={reportId} className="review-pending" title={reportId}>
           Pending Lead review · {[...taskIds, ...issueIds].join(", ") || reportId}
         </div>
       ))}

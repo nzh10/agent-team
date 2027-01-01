@@ -26,3 +26,7 @@ export function isScheduleCreate(event: {
     event.toolInput?.scheduleAction === "create"
   );
 }
+
+export function isAskQuestions(event: { kind: string; toolName?: string }): boolean {
+  return event.kind === "tool_use" && event.toolName === "mcp__panel__ask_questions";
+}

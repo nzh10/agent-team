@@ -219,16 +219,34 @@ function checkTelemetryActions() {
 }
 
 function checkFontAssets() {
-  for (const face of ["regular", "bold", "italic", "bold-italic"]) {
-    const folder = resolve(REPO_ROOT, "webview/src/fonts/sarasa-mono-sc", face);
-    const css = readFileSync(resolve(folder, "result.css"), "utf8");
-    const slices = [...css.matchAll(/url\(\s*["']?([^"')]+?\.woff2)["']?\s*\)/gi)];
-    assert(slices.length, `No .woff2 slices referenced by ${face}/result.css`);
-    for (const [, slice] of slices) {
-      assert(
-        statSync(resolve(folder, slice), { throwIfNoEntry: false })?.isFile(),
-        `${face}: ${slice}`,
-      );
+  const families: readonly [string, readonly string[]][] = [
+    [
+      "jetbrains-mono",
+      [
+        "regular",
+        "medium",
+        "semibold",
+        "bold",
+        "italic",
+        "medium-italic",
+        "semibold-italic",
+        "bold-italic",
+      ],
+    ],
+    ["noto-sans-sc-mono", ["regular", "medium", "semibold", "bold", "italic"]],
+  ];
+  for (const [family, faces] of families) {
+    for (const face of faces) {
+      const folder = resolve(REPO_ROOT, "webview/src/fonts", family, face);
+      const css = readFileSync(resolve(folder, "result.css"), "utf8");
+      const slices = [...css.matchAll(/url\(\s*["']?([^"')]+?\.woff2)["']?\s*\)/gi)];
+      assert(slices.length, `No .woff2 slices referenced by ${family}/${face}/result.css`);
+      for (const [, slice] of slices) {
+        assert(
+          statSync(resolve(folder, slice), { throwIfNoEntry: false })?.isFile(),
+          `${family}/${face}: ${slice}`,
+        );
+      }
     }
   }
 }

@@ -16,7 +16,7 @@ import { EventItem, hasVisibleEventBody } from "./EventItem";
 import { chipClassFor, chipLabelFor } from "./toolPresentation";
 import { TimelineBlockItem, timelineBlockKey } from "./TimelineCards";
 import { BottomCollapse } from "./TraceCollapse";
-import { useElapsed } from "./TurnStatus";
+
 function stepSummary(regular: StreamEvent[]): string {
   const count = (kind: string) => regular.filter((e) => e.kind === kind).length;
   const thinkingCount = count("thinking");
@@ -103,13 +103,11 @@ function StepTools({ tools }: { tools: string[] }) {
 const StepBox = memo(function StepBox({
   events,
   live,
-  liveSince,
   onLoadDetails,
   onExpand,
 }: {
   events: TimelineEvent[];
   live?: string;
-  liveSince?: number;
   onLoadDetails?: () => void;
   onExpand?: () => void;
 }) {
@@ -194,7 +192,7 @@ const StepBox = memo(function StepBox({
       ro?.disconnect();
     };
   }, [open, fold.header, fold.body]);
-  if (events.length === 0 && live == null && liveSince == null) return null;
+  const pending = events.length === 0 && !hasBody;
   const showSkip = open && isMid;
   const toggle = () => {
     fold.prepare("top");
@@ -338,7 +336,7 @@ const StepBox = memo(function StepBox({
         ]
       : settledItems;
   return (
-    <div className={`step-group${open ? " open" : ""}`}>
+    <div className={`step-group${open ? " open" : ""}${pending ? " step-group-pending" : ""}`}>
       {hasBody ? (
         <button
           type="button"
@@ -361,8 +359,11 @@ const StepBox = memo(function StepBox({
         {...telemetryTarget(hasBody ? "trace.step_toggle" : undefined)}
         onClick={hasBody ? toggle : undefined}
       >
-        {events.length > 0 && <span className="step-summary">{summary}</span>}
-        {liveSince != null && <StepThinkingStatus since={liveSince} />}
+        {events.length > 0 ? (
+          <span className="step-summary">{summary}</span>
+        ) : hasBody ? (
+          <span className="step-thinking-label">Reasoning</span>
+        ) : null}
         {!open && tools.length > 0 && <StepTools tools={tools} />}
       </div>
       {fold.mounted && (
@@ -406,9 +407,8 @@ type StepTimelineProps = {
   onCancelSubagent?: (taskId: string) => void;
   onLoadDetails?: () => void;
   onExpand?: () => void;
-  // A thinking block streaming in or between its closing delta and final event.
+  // The empty string reserves the same box before the first thinking text arrives.
   live?: string;
-  liveSince?: number;
 };
 
 const EMPTY_STEPS = { kind: "steps", events: [] } satisfies TimelineBlock;
@@ -420,9 +420,8 @@ export const StepTimeline = memo(function StepTimeline({
   onLoadDetails,
   onExpand,
   live,
-  liveSince,
 }: StepTimelineProps) {
-  if ((live != null || liveSince != null) && blocks.at(-1)?.kind !== "steps") {
+  if (live != null && blocks.at(-1)?.kind !== "steps") {
     blocks = [...blocks, EMPTY_STEPS];
   }
   return (
@@ -434,7 +433,6 @@ export const StepTimeline = memo(function StepTimeline({
               <StepBox
                 events={block.events}
                 live={i === blocks.length - 1 ? live : undefined}
-                liveSince={i === blocks.length - 1 ? liveSince : undefined}
                 onLoadDetails={onLoadDetails}
                 onExpand={onExpand}
               />
@@ -455,13 +453,3 @@ export const StepTimeline = memo(function StepTimeline({
     </>
   );
 });
-
-function StepThinkingStatus({ since }: { since: number }) {
-  const secs = useElapsed(since);
-  return (
-    <span className="event-chip chip-thinking chip-live">
-      <span className="streaming-dot" />
-      <span>Thinking</span> <span className="chip-live-time">{secs}s</span>
-    </span>
-  );
-}

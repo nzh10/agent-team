@@ -31,7 +31,12 @@ export function auditChatRedundancy(input: ParentNode | string): ChatRedundancyF
     if ((root as Element).matches?.(selector)) elements.unshift(root as Element);
     elements.forEach((element, index) => {
       if (violates(element)) {
-        findings.push({ rule, selector, index, messageId: element.closest(".message[id]")?.id });
+        findings.push({
+          rule,
+          selector,
+          index,
+          messageId: element.closest(".message[id], .aside-turn[id]")?.id,
+        });
       }
     });
   }
@@ -48,11 +53,10 @@ export function auditChatRedundancy(input: ParentNode | string): ChatRedundancyF
     );
   });
 
-  audit("live-thinking", ".message-agent", (message) => {
-    const header = ":scope > .message-body > .message-content > div > .step-group > .step-header";
-    const headerChips = message.querySelectorAll(`${header} > .chip-live`);
-    const footer = message.querySelector(":scope > .message-body > .turn-footer");
-    if (headerChips.length > 1 || (headerChips.length === 1 && text(footer))) return true;
+  audit("live-thinking", ".message-agent, .aside-turn-agent", (message) => {
+    const body = ":scope > :is(.message-body, .aside-turn-body)";
+    if (message.querySelector(`${body} .step-header > .chip-live`)) return true;
+    if (message.querySelectorAll(`${body} > .turn-footer .turn-activity`).length > 1) return true;
     // An expanded live body is not a second status row. Historical thoughts use
     // .event-thinking without .live-thinking and can coexist with the status.
     return !!message.querySelector(".event-thinking.live-thinking > .event-row > .chip-thinking");

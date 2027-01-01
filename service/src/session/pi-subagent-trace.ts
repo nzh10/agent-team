@@ -22,6 +22,7 @@ const MAX_BYTES = 2 * 1024 * 1024;
 const MAX_LINE = 256 * 1024;
 const MAX_EVENTS = 256;
 const MAX_TEXT = 8192;
+const NATIVE_FILE_TOOLS = new Set(["Read", "Write", "Edit"]);
 const clip = (text: string) => (text.length > MAX_TEXT ? text.slice(0, MAX_TEXT - 1) + "…" : text);
 const preview = (value: unknown) => string(value)?.slice(0, 512) ?? "";
 
@@ -42,6 +43,7 @@ function ownsLink(parent: string, link: unknown) {
 export class PiChildTrace {
   private events: StreamEvent[] = [];
   private calls = new Map<string, number>();
+  private nativeToolUses = 0;
   private seen = new Set<string>();
   private current?: { tool: string; args: string; start?: number; ended?: boolean };
   private cursor?: {
@@ -63,7 +65,7 @@ export class PiChildTrace {
   lastTool?: string;
 
   get toolUses() {
-    return this.calls.size || undefined;
+    return this.calls.size + this.nativeToolUses || undefined;
   }
 
   update(
@@ -152,6 +154,7 @@ export class PiChildTrace {
           this.changed ||= this.events.length > 0;
           this.events = [];
           this.calls.clear();
+          this.nativeToolUses = 0;
           this.seen.clear();
           this.finalText = undefined;
         } else if (entry.type === "message") {
@@ -202,6 +205,20 @@ export class PiChildTrace {
       const hasTools = blocks.some(({ type }) => type === "toolCall");
       for (const block of blocks) {
         const type = block.type;
+        // ACP native tools run inside the provider and persist as synthetic thinking blocks
+        // (`nativeActivity: true`) with an optional `nativeFile` inventory rather than Pi toolCalls.
+        if (type === "thinking" && block.nativeActivity === true) {
+          const file = row(block.nativeFile);
+          const name = string(file.name);
+          const filePath = string(file.path);
+          if (name && NATIVE_FILE_TOOLS.has(name) && filePath && this.events.length < MAX_EVENTS) {
+            this.nativeToolUses++;
+            this.lastTool = name;
+            const use = formatPiToolUse(name.toLowerCase(), { path: filePath });
+            this.add({ kind: "tool_use", ...use, toolName: name });
+          }
+          continue;
+        }
         const content = type === "thinking" ? string(block.thinking) : string(block.text);
         if ((type === "thinking" || (type === "text" && hasTools)) && content?.trim()) {
           this.add({ kind: type, content });

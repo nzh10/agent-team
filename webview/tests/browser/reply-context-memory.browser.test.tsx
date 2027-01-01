@@ -12,7 +12,7 @@ it.each([
   [1280, 800, "light"],
   [390, 844, "dark"],
 ] as const)(
-  "opens reply context and memory on a %ipx %ipx %s viewport",
+  "opens reply context and grouped memory sections on a %ipx %ipx %s viewport",
   async (width, height, theme) => {
     await themedViewport(width, height, theme);
     const ws = workspace("Recall", {
@@ -64,22 +64,28 @@ it.each([
     await expect.element(chip).toHaveTextContent("10% / 500k3");
     const popover = page.getByRole("dialog", { name: "Reply context and memory" });
     await chip.click();
-    await expect.element(popover.getByText("Context estimate", { exact: true })).toBeVisible();
-    await expect.element(popover.getByText(/50.000 \/ 500.000 tokens \(estimated\)/)).toBeVisible();
+    await expect.element(popover.getByText(/50.000 \/ 500.000 tokens/)).toBeVisible();
+    await expect.element(popover.getByText("est.", { exact: true })).toBeVisible();
+    await expect.element(popover.getByText("10%", { exact: true })).toBeVisible();
     for (const label of [
-      "Memory recall for this reply",
-      "This turn",
+      "Memory",
+      "3 active",
+      "Added this turn",
       "Release checklist",
-      "injected",
+      "Updated this turn",
       "Release plan",
-      "updated",
+      "v2",
+      "Carried from earlier",
+      "1 card",
+      "Removed this turn",
       "Old plan",
-      "revoked",
-      "Carried: 1 card",
-      "Text search only — semantic search timed out (1800 ms).",
     ]) {
       await expect.element(popover.getByText(label, { exact: true })).toBeVisible();
     }
+    await expect
+      .element(popover.getByText(/Text search only — semantic search timed out \(1800\s+ms\)\./))
+      .toBeVisible();
+    expect(popover.element().textContent).not.toMatch(/\b(?:injected|revoked)\b|Untitled memory/);
     await expect.element(popover).toHaveFocus();
     const panel = popover.element();
     await userEvent.keyboard("{Escape}");
@@ -100,7 +106,7 @@ it.each([
   },
 );
 
-it("omits Carried when 13 cold-injected cards are truncated to 12 with carried: 0", async () => {
+it("omits Carried and notes hidden additions when 13 cold-injected cards are truncated to 12", async () => {
   await themedViewport(1280, 800, "light");
   const ws = workspace("Cold", { agents: [agent("a")] });
   const { sock } = mountSocketApp(ws.id, initFrame([ws]));
@@ -128,6 +134,256 @@ it("omits Carried when 13 cold-injected cards are truncated to 12 with carried: 
   await expect.element(chip).toHaveTextContent("5% / 200k13");
   await chip.click();
   const popover = page.getByRole("dialog", { name: "Reply context and memory" });
-  await expect.element(popover.getByText("This turn (latest 12)", { exact: true })).toBeVisible();
-  expect(popover.element().textContent).not.toContain("Carried:");
+  await expect.element(popover.getByText("13 active", { exact: true })).toBeVisible();
+  await expect.element(popover.getByText("Added this turn", { exact: true })).toBeVisible();
+  await expect
+    .element(popover.getByText("+1 more applied this turn", { exact: true }))
+    .toBeVisible();
+  expect(popover.element().textContent).not.toContain("Carried from earlier");
+});
+
+it("falls back to calm card IDs for legacy blank-title entries and shows steady carried state across live and reload", async () => {
+  await themedViewport(1280, 800, "light");
+  const ws = workspace("Legacy", { agents: [agent("a")] });
+  const { sock } = mountSocketApp(ws.id, initFrame([ws]));
+  const receive = socketReceiver(sock);
+  const liveMemory = {
+    traceId: "trace-live",
+    active: 80,
+    carried: 79,
+    entries: [
+      { cardId: "L1-0001", version: 1, title: "", action: "injected" as const },
+      { cardId: "ALMA-S0001", version: 1, title: "", action: "revoked" as const },
+    ],
+  };
+  receive.historyPage(ws.id, [
+    message("q1", { kind: "user", content: "Status?" }),
+    message("r1", {
+      agentId: "a",
+      status: "streaming",
+      context: { tokens: 409_476, window: 450_000, estimated: true },
+      content: "Working…",
+    }),
+  ]);
+  receive.receive({
+    type: "message_done",
+    workspaceId: ws.id,
+    messageId: "r1",
+    status: "done",
+    content: "Ready.",
+    context: { tokens: 409_476, window: 450_000, estimated: true },
+    memory: liveMemory,
+  });
+
+  const chip = button(
+    "Context estimate: 409,476 / 450,000 tokens (estimated), Active memories: 80",
+  );
+  await chip.click();
+  const popover = page.getByRole("dialog", { name: "Reply context and memory" });
+  await expect.element(popover.getByText("#L1-0001", { exact: true })).toBeVisible();
+  await expect.element(popover.getByText("#ALMA-S0001", { exact: true })).toBeVisible();
+  await expect.element(popover.getByText("79 cards", { exact: true })).toBeVisible();
+  expect(popover.element().textContent).not.toContain("Untitled memory");
+  const liveSnapshot = popover.element().textContent;
+  await userEvent.keyboard("{Escape}");
+
+  // Reopen / reconnect with the same persisted history payload and a carried-only turn.
+  receive.historyPage(ws.id, [
+    message("q1", { kind: "user", content: "Status?" }),
+    message("r1", {
+      agentId: "a",
+      context: { tokens: 409_476, window: 450_000, estimated: true },
+      content: "Ready.",
+      memory: liveMemory,
+    }),
+    message("q2", { kind: "user", content: "Next?" }),
+    message("r2", {
+      agentId: "a",
+      context: { tokens: 412_000, window: 450_000, estimated: true },
+      content: "Still steady.",
+      memory: {
+        traceId: "trace-steady",
+        active: 80,
+        carried: 80,
+        entries: [],
+      },
+    }),
+  ]);
+  await chip.click();
+  await expect.element(popover.getByText("#L1-0001", { exact: true })).toBeVisible();
+  expect(popover.element().textContent).toBe(liveSnapshot);
+  await userEvent.keyboard("{Escape}");
+
+  const steadyChip = button(
+    "Context estimate: 412,000 / 450,000 tokens (estimated), Active memories: 80",
+  );
+  await steadyChip.click();
+  await expect.element(popover.getByText("80 active", { exact: true })).toBeVisible();
+  await expect.element(popover.getByText("Carried from earlier", { exact: true })).toBeVisible();
+  await expect.element(popover.getByText("80 cards", { exact: true })).toBeVisible();
+  await expect
+    .element(popover.getByText("No memory changes this turn.", { exact: true }))
+    .toBeVisible();
+});
+
+it.each([
+  { placement: "centered", height: 800, paddingCount: 2, padding: "\n\nLine three" },
+  { placement: "off-center", height: 600, paddingCount: 3, padding: "" },
+])(
+  "discloses 12 removals and keeps the expanded $placement popover in view",
+  async ({ placement, height, paddingCount, padding }) => {
+    await themedViewport(1280, height, "light");
+    const ws = workspace("Revocations", { agents: [agent("a")] });
+    const { sock } = mountSocketApp(ws.id, initFrame([ws]));
+    const receive = socketReceiver(sock);
+    const entries = Array.from({ length: 12 }, (_, idx) => ({
+      cardId: `rev-${idx + 1}`,
+      version: 1,
+      title: `Revoked guidance rule ${idx + 1} with enough prose to wrap across lines cleanly`,
+      action: "revoked" as const,
+    }));
+    receive.historyPage(ws.id, [
+      ...Array.from({ length: paddingCount }, (_, idx) =>
+        message(`pad-${idx}`, {
+          kind: idx % 2 === 0 ? "user" : "agent",
+          agentId: idx % 2 === 0 ? null : "a",
+          content: `Padding message ${idx + 1}\n\nLine two${padding}`,
+        }),
+      ),
+      message("revoked-reply", {
+        agentId: "a",
+        context: { tokens: 120_000, window: 200_000 },
+        content: "Revoked all superseded cards.",
+        memory: {
+          traceId: "trace-revoked-12",
+          active: 0,
+          carried: 0,
+          fallback: "unavailable",
+          entries,
+        },
+      }),
+    ]);
+    const chip = button(
+      "Context: 120,000 / 200,000 tokens (exact), Active memories: 0, text search only",
+    );
+    await chip.click();
+    const popover = page.getByRole("dialog", { name: "Reply context and memory" });
+    const removedToggle = button("Removed this turn 12", popover);
+    await expect.element(removedToggle).toHaveAttribute("aria-expanded", "false");
+    await expect
+      .element(popover.getByText("Showing up to 12 changes", { exact: true }))
+      .toBeVisible();
+    await removedToggle.click();
+    await expect.element(removedToggle).toHaveAttribute("aria-expanded", "true");
+    const firstEntry = popover.getByText(entries[0].title, { exact: true });
+    await expect.element(firstEntry).toBeVisible();
+    const openBtn = button("Open Memory", popover);
+    await expect.element(openBtn).toBeVisible();
+
+    const chipRect = chip.element().getBoundingClientRect();
+    const popRect = popover.element().getBoundingClientRect();
+    const btnRect = openBtn.element().getBoundingClientRect();
+    const body = popover.element().querySelector(".rc-memory-body")!;
+    const roomAbove = chipRect.top;
+    const roomBelow = window.innerHeight - chipRect.bottom;
+    const fullHeight = popRect.height + body.scrollHeight - body.clientHeight;
+    // Neither side fits the unscrolled list; the capped popover fits both sides only when centered.
+    expect(Math.max(roomAbove, roomBelow)).toBeLessThan(fullHeight);
+    if (placement === "centered") {
+      expect(Math.min(roomAbove, roomBelow)).toBeGreaterThanOrEqual(popRect.height);
+    } else {
+      expect(roomBelow).toBeLessThan(popRect.height);
+      expect(roomAbove).toBeGreaterThanOrEqual(popRect.height);
+      expect(popRect.bottom).toBeLessThanOrEqual(chipRect.top + 1);
+      expect(firstEntry.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        body.getBoundingClientRect().bottom + 1,
+      );
+    }
+    expect(popRect.top).toBeGreaterThanOrEqual(0);
+    expect(popRect.bottom).toBeLessThanOrEqual(window.innerHeight + 1);
+    expect(btnRect.top).toBeGreaterThanOrEqual(popRect.top - 1);
+    expect(btnRect.bottom).toBeLessThanOrEqual(popRect.bottom + 1);
+  },
+);
+
+it("collapses large Removed batches on legacy and mixed active-first summaries until expanded", async () => {
+  await themedViewport(1280, 800, "light");
+  const ws = workspace("BatchRevoke", { agents: [agent("a")] });
+  const { sock } = mountSocketApp(ws.id, initFrame([ws]));
+  const receive = socketReceiver(sock);
+  receive.historyPage(ws.id, [
+    message("q-legacy", { kind: "user", content: "Legacy batch?" }),
+    message("r-legacy", {
+      agentId: "a",
+      context: { tokens: 188_701, window: 450_000, estimated: true },
+      content: "Legacy batch done.",
+      memory: {
+        traceId: "trace-legacy-batch",
+        active: 10,
+        carried: 5,
+        entries: Array.from({ length: 12 }, (_, idx) => ({
+          cardId: `L1-${3288 + idx}`,
+          version: 1,
+          title: "",
+          action: "revoked" as const,
+        })),
+      },
+    }),
+    message("q-mixed", { kind: "user", content: "Active-first batch?" }),
+    message("r-mixed", {
+      agentId: "a",
+      context: { tokens: 190_000, window: 450_000, estimated: true },
+      content: "Active-first batch done.",
+      memory: {
+        traceId: "trace-active-first",
+        active: 10,
+        carried: 5,
+        entries: [
+          ...Array.from({ length: 5 }, (_, idx) => ({
+            cardId: `U-${idx + 1}`,
+            version: 2,
+            title: `已更新规范 ${idx + 1}`,
+            action: "updated" as const,
+          })),
+          ...Array.from({ length: 7 }, (_, idx) => ({
+            cardId: `R-${idx + 1}`,
+            version: 1,
+            title: `已移除旧规范 ${idx + 1}`,
+            action: "revoked" as const,
+          })),
+        ],
+      },
+    }),
+  ]);
+
+  // 1. Legacy 12-blank-revoked shape: Applied this turn + Carried visible, Removed collapsed.
+  const legacyChip = button(
+    "Context estimate: 188,701 / 450,000 tokens (estimated), Active memories: 10",
+  );
+  await legacyChip.click();
+  const popover = page.getByRole("dialog", { name: "Reply context and memory" });
+  await expect.element(popover.getByText("Applied this turn", { exact: true })).toBeVisible();
+  await expect.element(popover.getByText("Carried from earlier", { exact: true })).toBeVisible();
+  expect(popover.element().textContent).not.toContain("#L1-3288");
+  const legacyToggle = button("Removed this turn 12", popover);
+  await expect.element(legacyToggle).toHaveAttribute("aria-expanded", "false");
+  await legacyToggle.click();
+  await expect.element(legacyToggle).toHaveAttribute("aria-expanded", "true");
+  await expect.element(popover.getByText("#L1-3288", { exact: true })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(popover).not.toBeInTheDocument();
+
+  // 2. Active-first 5 updated + 7 revoked shape: all 5 updated visible immediately, 7 removed collapsed.
+  const mixedChip = button(
+    "Context estimate: 190,000 / 450,000 tokens (estimated), Active memories: 10",
+  );
+  await mixedChip.click();
+  await expect.element(popover.getByText("Updated this turn", { exact: true })).toBeVisible();
+  await expect.element(popover.getByText("已更新规范 1", { exact: true })).toBeVisible();
+  await expect.element(popover.getByText("已更新规范 5", { exact: true })).toBeVisible();
+  expect(popover.element().textContent).not.toContain("已移除旧规范 1");
+  const mixedToggle = button("Removed this turn 7", popover);
+  await expect.element(mixedToggle).toHaveAttribute("aria-expanded", "false");
+  await mixedToggle.click();
+  await expect.element(popover.getByText("已移除旧规范 1", { exact: true })).toBeVisible();
 });

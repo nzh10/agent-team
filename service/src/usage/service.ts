@@ -7,6 +7,8 @@ import type {
   UsageOverview,
   UsageOverviewResponse,
 } from "../../../shared/usage";
+import { yaatLayout } from "../storage/layout";
+import { refreshPricingCatalog } from "./pricing-catalog";
 import { syncSources } from "./sync";
 import { memoryUsageOverview, overview } from "./queries";
 import type { MemoryUsageRequest, UsageRequest } from "./request";
@@ -43,7 +45,11 @@ const lastScan = new Map<string, number>();
 export function refreshUsage(baseDir: string): Promise<number> {
   const active = collecting.get(baseDir);
   if (active) return active;
-  const scan = run({ baseDir })
+  // Run best-effort remote catalog refresh in the long-lived parent process so the
+  // in-memory 24h failure cooldown persists across short-lived usage-worker spawns.
+  const scan = refreshPricingCatalog(yaatLayout(baseDir).pricingCatalogFile)
+    .catch(() => false)
+    .then(() => run({ baseDir }))
     .then((result) => {
       if (typeof result !== "number") throw new Error("Invalid source status");
       lastScan.set(baseDir, result);

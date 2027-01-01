@@ -116,14 +116,18 @@ function ReplyContextPopover({
                 onOpenContext();
               },
             }}
-            loading={<p role="status">Loading…</p>}
+            loading={
+              <p className="rc-status" role="status">
+                Loading…
+              </p>
+            }
             error={(retry) => (
-              <>
+              <div className="rc-status">
                 <p role="alert">Could not load reply context.</p>
                 <button type="button" className="btn-inline" onClick={retry}>
                   Retry
                 </button>
-              </>
+              </div>
             )}
           />
         )}
