@@ -7,6 +7,7 @@ import { workspaceStatus } from "../workspace/agents";
 export interface PaletteAction {
   id: string;
   label: string;
+  description: string;
   aliases: string[];
   shortcut?: string;
   run: () => void;
@@ -28,6 +29,7 @@ function context(state: ClientState, id: string | null) {
     ws: ws?.id,
     project: project?.id,
     live: live ? id : null,
+    directory: live ? ws.cwd || project?.root : null,
     terminal: writable && !state.hosts.some((h) => h.id === ws.hostId && !h.connected) ? id : null,
     archive:
       writable &&
@@ -43,10 +45,11 @@ function context(state: ClientState, id: string | null) {
 
 // Each guard resolves to the destination ID, or null when unavailable.
 const catalog = {
+  session: ["directory", "New Session", ["Create session", "新建会话"]],
   chat: ["online", "New Chat", ["Create chat", "新建聊天", "新建对话"], "⌘N"],
   project: ["online", "New Project", ["Create project", "新建项目"]],
   board: ["project", "Current Project Board", ["Board", "Project board", "项目看板", "看板"]],
-  usage: ["online", "Usage", ["Usage dashboard", "用量", "使用统计"]],
+  usage: ["online", "Usage", ["Quota", "额度", "Usage dashboard", "用量", "使用统计"]],
   sidebar: ["app", "Toggle Sidebar", ["Sidebar", "切换侧栏", "侧边栏"], "⌘B"],
   files: ["live", "Open Files", ["Files", "文件", "打开文件"]],
   terminal: ["terminal", "Open Terminal", ["Terminal", "WebShell", "终端", "打开终端"]],
@@ -67,21 +70,33 @@ const catalog = {
 } satisfies Record<string, [keyof ReturnType<typeof context>, string, string[], string?]>;
 
 type Action = keyof typeof catalog;
+const descriptions: Record<Action, string> = {
+  session: "Choose a directory and name for a new session.",
+  chat: "Choose an agent and start a standalone chat.",
+  project: "Set up a project with a lead session.",
+  board: "View objectives, issues and notes for the current project.",
+  usage: "Review usage and costs across sessions.",
+  sidebar: "Show or hide the workspace list.",
+  files: "Browse the session’s files.",
+  terminal: "Open a shell in the session directory.",
+  context: "Inspect context and manage memory cards.",
+  agents: "View the agents in this session.",
+  archive: "Move this session to the archive.",
+  snapshot: "Capture a diagnostic snapshot of the current view.",
+  replay: "Open the demo transcript.",
+};
+export type PaletteHandlers = Record<Action, (target: string) => void>;
 
 export function usePaletteActions(
-  open: boolean,
   activeWsId: string | null,
   selectedWsId: RefObject<string | null>,
-  handlers: Record<Action, (target: string) => void>,
+  handlers: PaletteHandlers,
 ) {
   const client = useServerClient();
-  const ctx = useServerSelector(
-    (state) => (open ? context(state, activeWsId) : null),
-    (a, b) => a === b || (!!a && !!b && shallowEqual(a, b)),
-  );
+  const ctx = useServerSelector((state) => context(state, activeWsId), shallowEqual);
   return useMemo(() => {
     const actions: PaletteAction[] = [];
-    if (!ctx) return actions;
+
     for (const key of Object.keys(catalog) as Action[]) {
       const [when, label, aliases, shortcut] = catalog[key];
       const target = ctx[when];
@@ -89,6 +104,7 @@ export function usePaletteActions(
       actions.push({
         id: key + "/" + target,
         label,
+        description: descriptions[key],
         aliases,
         shortcut,
         run() {

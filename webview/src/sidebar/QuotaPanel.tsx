@@ -10,7 +10,7 @@ import {
   quotaRowLabels,
   remaining,
   resetLabel,
-} from "./quota";
+} from "../ui/quota";
 import "./QuotaPanel.css";
 
 function quotaIcon(row: QuotaRow) {

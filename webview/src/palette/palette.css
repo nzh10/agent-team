@@ -542,3 +542,36 @@
 .palette-peek:has(.activity-agent:empty) {
   display: none;
 }
+
+.palette-stack {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.dialog.palette:has(.palette-split) {
+  width: min(1180px, 100vw - 48px);
+}
+.palette-split {
+  display: grid;
+  grid-template-columns: minmax(0, 42%) minmax(0, 1fr);
+  height: min(68dvh, 720px);
+  min-height: 0;
+  & .palette-list {
+    max-height: none;
+  }
+}
+.palette-summary {
+  padding: 8px 14px;
+  font-size: var(--fs-meta);
+  border-bottom: 1px solid var(--glass-divider);
+  max-height: 22dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.palette-status {
+  min-width: 0;
+}
+.reader-status {
+  white-space: pre-line;
+}

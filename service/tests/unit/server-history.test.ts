@@ -165,6 +165,35 @@ function seedMemory(workspaces: ReturnType<typeof ws>[]) {
   return fixture;
 }
 
+it("searches only active local memory cards in All and honors terms and exclusions", async () => {
+  await using running = await start(seedMemory([ws("ws-a", firstTurn)]));
+  const store = running.server["memory"]!.store;
+  const card = store.createCard({
+    track: "fact",
+    content: "Matrix diagonal",
+    scopeCondition: "矩阵",
+    durability: "temporary",
+  });
+  const gone = store.createCard({ track: "fact", content: "Matrix retired 矩阵" });
+  store.patchCard(gone.id, { status: "archived" });
+  store.createCard({ track: "fact", content: "Matrix excluded 矩阵" });
+  running.send({ type: "search", palette: true, query: "Matrix 矩阵 -excluded" });
+  expect((await running.next("search_results")).hits).toMatchObject([
+    {
+      kind: "memory",
+      targetId: card.id,
+      memory: {
+        content: card.content,
+        scopeCondition: "矩阵",
+        track: "fact",
+        durability: "temporary",
+      },
+    },
+  ]);
+  running.send({ type: "search", palette: true, query: "Matrix", scope: { workspaceId: "ws-a" } });
+  expect((await running.next("search_results")).hits).toEqual([]);
+});
+
 it("keeps token summaries available without opening memory or capturing queued input by default", async () => {
   useFakeSessions();
   const chat = ws("ws-a", firstTurn);
@@ -675,6 +704,35 @@ describe("a real server saving histories", () => {
     const note = await wait(workspaceFrame("new_message", "ws-a"), before);
     expect(note.message).not.toHaveProperty("context");
     expect(initialAgent((await connectClient(port)).frames, "ws-a")).toEqual(cleared.agent);
+  });
+
+  it("previews the full reply and its own input in one frame without loading an archive", async () => {
+    const answer = "long answer ".repeat(1500);
+    const history = [
+      userMsg("u1", "original", 1000),
+      userMsg("u2", "another question", 1001),
+      msg("a1", answer, 1002, { replyTo: "u1" }),
+      msg("a2", "unlinked", 1003),
+      msg("a3", "missing input", 1004, { replyTo: "missing" }),
+    ];
+    await using server = await start(seed([ws("ws-a", history), ws("old", history, T0)]));
+    for (const workspaceId of ["old", "ws-a"]) {
+      const peek = async (around: string) => {
+        server.send({ type: "load_messages", workspaceId, around, peek: true, limit: 1 });
+        const frame = await server.next("workspace_messages");
+        expect(frame).toMatchObject({ workspaceId, around, peek: true });
+        return frame.messages as Message[];
+      };
+      expect(await peek("a1")).toMatchObject([
+        { id: "u1", content: "original" },
+        { id: "a1", content: answer },
+      ]);
+      expect((await peek("a2")).map((m) => m.id)).toEqual(["u2", "a2"]);
+      expect((await peek("a3")).map((m) => m.id)).toEqual(["a3"]);
+      expect((await peek("u2")).map((m) => m.id)).toEqual(["u2"]);
+      expect(await peek("gone")).toEqual([]);
+    }
+    expect(server.live("old").messagesLoaded).toBe(false);
   });
 
   it("pages anchored windows via around/after without loading intermediate history", async () => {

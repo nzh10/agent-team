@@ -148,6 +148,17 @@ export class HistoryDb {
     return row ? this.parseMessageRow(row.id, row.body) : undefined;
   }
 
+  loadPreviousUser(session: string, id: string): Message | undefined {
+    const row = this.db
+      .prepare(
+        `select id, body from messages where session = ? and kind = 'user'
+        and seq < (select seq from messages where session = ? and id = ?)
+        order by seq desc limit 1`,
+      )
+      .get(session, session, id) as { id: string; body: string | Uint8Array } | undefined;
+    return row ? this.parseMessageRow(row.id, row.body) : undefined;
+  }
+
   hasWritten(session: string, id: string): boolean {
     return this.writtenOf(session).has(id);
   }

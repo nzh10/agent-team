@@ -571,6 +571,12 @@ export interface SearchScope {
 }
 
 export interface SearchHit {
+  memory?: Pick<
+    import("./memory").MemoryCard,
+    "title" | "content" | "track" | "scopeCondition" | "durability" | "version"
+  >;
+  /** Prose relevance, lower is better. Tiers 3+ are CJK bigram fallback hits. */
+  tier?: number;
   /** Direct agent prose only, resolved in the hit's own workspace. */
   agentId?: string;
   kind?:
@@ -578,6 +584,7 @@ export interface SearchHit {
     | "code"
     | "board"
     | "note"
+    | "memory"
     | "said"
     | "subagent"
     | "tool_call"

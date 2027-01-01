@@ -122,6 +122,7 @@ const MAX_EXPANDED_ASIDES = 256;
 export type SwitchAction = "workspace.switch" | "workspace.sidebar_switch" | null;
 
 export interface WorkspaceShellActions extends UiWork {
+  quote: (value: QuotedComposerMessage | string) => boolean;
   saveReadingPosition: () => void;
   forgetReadingPosition: (id: string) => void;
   revealAside: (wsId: string, anchorId: string, asideId: string, advisorId: string) => void;
@@ -1107,6 +1108,16 @@ export const WorkspaceView = memo(function WorkspaceView({
   const agentsTrigger = useRef<HTMLButtonElement>(null);
   const [agentsVisible, setAgentsVisible] = useState(false);
   shellActionsRef.current = {
+    quote(value) {
+      const target = draftStore.getSnapshot().target;
+      if (!target || selectedWsId.current !== target.workspaceId || draftStore.isAsideInviting)
+        return false;
+      if (typeof value === "string") {
+        const draft = draftStore.textFor(target.key);
+        draftStore.appendTranscript(target.key, draft ? draft + "\n\n" + value : value);
+      } else draftStore.setQuote(target, value);
+      return true;
+    },
     showPanel(id) {
       setAgentsVisible(id === "agents");
       if (id === "agents") recordTelemetry("panel.agents");

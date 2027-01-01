@@ -96,7 +96,7 @@ export function resetLabel(label: string, at: number, now: number) {
   return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-export { formatShortDateTime } from "../ui/format";
+export { formatShortDateTime } from "./format";
 
 export function isQuotaStale(row: QuotaRow, now: number): boolean {
   return (

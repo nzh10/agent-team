@@ -1,7 +1,7 @@
 import { AgentAvatar } from "../workspace/avatar";
 import { useServerSelector } from "../state/serverContext";
 import type { Root, ElementContent } from "hast";
-import { parseQueryClauses, parseSearchQuery } from "../../../shared/search-query";
+import { cjkPairs, parseQueryClauses, parseSearchQuery } from "../../../shared/search-query";
 import type { SearchHit } from "../domain/client";
 import { formatRelative } from "../ui/format";
 import { memo, useEffect, useState } from "react";
@@ -10,7 +10,15 @@ import { prepareSource } from "../chat/mdSource";
 
 // A result is a single navigation target. Don't fetch embedded media or nest
 // clickable links, file references and code-card actions inside an option.
-const Snippet = memo(function Snippet({ text, term }: { text: string; term: string }) {
+const Snippet = memo(function Snippet({
+  text,
+  term,
+  fallback,
+}: {
+  text: string;
+  term: string;
+  fallback: boolean;
+}) {
   const source = prepareSource(text);
   const [math, setMath] = useState<typeof import("../chat/mathPlugins")>();
   useEffect(() => {
@@ -22,7 +30,7 @@ const Snippet = memo(function Snippet({ text, term }: { text: string; term: stri
       disallowedElements={["a", "img"]}
       unwrapDisallowed
       remarkPlugins={source.hasMath && math ? [[...math.mathRemark]] : []}
-      rehypePlugins={source.hasMath && math ? [[...math.mathRehype]] : [markTerms(term)]}
+      rehypePlugins={source.hasMath && math ? [[...math.mathRehype]] : [markTerms(term, fallback)]}
     >
       {source.text}
     </Markdown>
@@ -30,9 +38,10 @@ const Snippet = memo(function Snippet({ text, term }: { text: string; term: stri
 });
 
 // Mark rendered words, keeping Markdown syntax and KaTeX input intact.
-function markTerms(query: string) {
+export function markTerms(query: string, fallback = false) {
   const terms = parseQueryClauses(query)
     .flat()
+    .flatMap((t) => (fallback ? cjkPairs([...t]) : [t]))
     .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   const pattern = new RegExp("(" + terms.join("|") + ")", "iu");
   const mark = (node: ElementContent): ElementContent | ElementContent[] => {
@@ -62,7 +71,7 @@ function HighlightedRange({ text, start, end }: { text: string; start: number; e
   );
 }
 
-function HighlightedText({ text, needle }: { text: string; needle: string }) {
+export function HighlightedText({ text, needle }: { text: string; needle: string }) {
   const clean = needle.trim();
   if (!clean) return <>{text}</>;
   const at = text.toLowerCase().indexOf(clean.toLowerCase());
@@ -81,7 +90,7 @@ export default function Hit({
 }) {
   const { kind = "said", path, line, workspaceName, snippet, timestamp } = hit;
   const location = path && `${path}${line ? `:${line}` : ""}`;
-  const title = location || hit.targetId || workspaceName;
+  const title = location || hit.memory?.title || hit.targetId || workspaceName;
   const agent = useServerSelector((s) => {
     if (!hit.agentId) return;
     const list = kind === "aside" ? s.asides : s.workspaces;
@@ -150,7 +159,7 @@ export default function Hit({
                 <HighlightedText text={snippet} needle={fileNeedle} />
               </code>
             ) : (
-              <Snippet text={snippet} term={term} />
+              <Snippet text={snippet} term={term} fallback={(hit.tier ?? 0) >= 3} />
             )}
           </div>
         )}

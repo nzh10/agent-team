@@ -1,0 +1,80 @@
+.palette-reader {
+  border-left: 1px solid var(--glass-divider);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  & header,
+  & .reader-actions {
+    display: flex;
+    align-items: center;
+    min-height: 42px;
+    gap: 6px;
+    padding: 5px 14px;
+    font-size: var(--fs-meta);
+  }
+  & header {
+    border-bottom: 1px solid var(--glass-divider);
+    & strong {
+      margin-right: auto;
+    }
+    & span {
+      white-space: nowrap;
+    }
+  }
+  & .reader-actions {
+    border-top: 1px solid var(--glass-divider);
+    flex-wrap: wrap;
+    & button:last-child {
+      margin-left: auto;
+      color: var(--accent-text);
+    }
+    & .copy-btn {
+      opacity: 1;
+      position: static;
+    }
+  }
+}
+.reader-body {
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 16px 20px;
+  line-height: 1.65;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  & > :first-child {
+    margin-top: 0;
+  }
+  & blockquote {
+    margin: 0 0 14px;
+    white-space: pre-wrap;
+    padding: 8px 12px;
+    border-left: 2px solid var(--accent);
+    background: var(--glass-well);
+    color: var(--text-secondary);
+  }
+  & pre {
+    white-space: pre-wrap;
+    padding: 10px;
+    background: var(--glass-well);
+  }
+  & code,
+  & pre {
+    font: var(--fs-meta)/1.6 var(--font-mono);
+  }
+  & table {
+    border-collapse: collapse;
+  }
+  & th,
+  & td {
+    border: 1px solid var(--glass-divider);
+    padding: 3px 8px;
+  }
+  & mark {
+    background: var(--bg-highlight);
+    color: inherit;
+  }
+  & mark.current {
+    outline: 1px solid var(--accent-text);
+  }
+}

@@ -220,7 +220,12 @@ export class Server {
         if (this.recoveryReady) w.resumeQueue();
       },
     );
-    this.transcript = new TranscriptWire(this.registry, this.residency, () => this.projects);
+    this.transcript = new TranscriptWire(
+      this.registry,
+      this.residency,
+      () => this.projects,
+      this.memory?.store,
+    );
     this.uiPrefs = new SidebarPreferences(layout);
     this.catalog = new ModelCatalog({
       sessionModels: () =>

@@ -21,7 +21,7 @@ import { useAttention } from "./workspace/attention";
 import { MobileMenuButton } from "./sidebar/MobileMenuButton";
 import { SidebarPane, UsageOverlayHost } from "./shell/SidebarPane";
 import type { BoardTarget } from "./project/board";
-import { usePaletteActions } from "./palette/actions";
+
 import { PaletteHost } from "./palette/PaletteHost";
 import { useProjectFocus } from "./shell/useProjectFocus";
 import { readSetting, rememberSwitch, writeSetting } from "./workspace/viewSettings";
@@ -125,6 +125,7 @@ const ToastHost = memo(function ToastHost({
 });
 
 const NOOP_SHELL_ACTIONS: WorkspaceShellActions = {
+  quote: () => false,
   pendingWork: () => null,
   reading: () => false,
   saveReadingPosition: () => {},
@@ -595,6 +596,7 @@ function AppShell() {
     };
     return {
       chat: createChat,
+      session: onCreateIn,
       project: onCreateProject,
       board: openBoard,
       usage: onOpenUsage,
@@ -610,6 +612,7 @@ function AppShell() {
   }, [
     client,
     createChat,
+    onCreateIn,
     onCreateProject,
     openBoard,
     onOpenUsage,
@@ -617,7 +620,6 @@ function AppShell() {
     takeSnapshot,
     onReplayDemo,
   ]);
-  const actions = usePaletteActions(!!palette, activeWsId, selectedWsId, paletteHandlers);
 
   const toasts = (
     <>
@@ -639,10 +641,12 @@ function AppShell() {
         {palette && (
           <PaletteHost
             initialScope={palette.scope}
+            onQuote={(value) => shellActionsRef.current.quote(value)}
             renderPreview={(ws, choose, hitIds) => (
               <SessionPeek hitIds={hitIds} session={ws} activeWsId={activeWsId} onPeek={choose} />
             )}
-            actions={actions}
+            handlers={paletteHandlers}
+            selectedWsId={selectedWsId}
             focusSearch={!phone}
             needs={attention.items}
             onOpenNeed={attention.openNeed}

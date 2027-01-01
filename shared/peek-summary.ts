@@ -135,7 +135,10 @@ export function summarizeLastExchange(
   return {};
 }
 
-function findTurnPrompt(messages: readonly WireMessage[], index: number): WireMessage | undefined {
+export function findTurnPrompt<T extends WireMessage>(
+  messages: readonly T[],
+  index: number,
+): T | undefined {
   const reply = messages[index];
   for (let i = index - 1; i >= 0; i--) {
     const input = messages[i];

@@ -99,7 +99,19 @@ const searchDetail = z.strictObject({
   top: z.array(searchResult).max(5).optional(),
   preview: searchResult.optional(),
   selected: searchResult.optional(),
-  via: z.enum(["row", "keyboard", "peek", "workspaces", "shortcut"]).optional(),
+  via: z
+    .enum([
+      "row",
+      "keyboard",
+      "peek",
+      "workspaces",
+      "shortcut",
+      "preview",
+      "copy",
+      "quote",
+      "usage",
+    ])
+    .optional(),
 });
 
 function validOutcome({
@@ -111,7 +123,8 @@ function validOutcome({
 }: TelemetryBatch["events"][number]): boolean {
   if (action === "search.palette") {
     if (!search || detail || needs) return false;
-    if (outcome === "activate") return !!search.selected || search.via === "workspaces";
+    if (outcome === "activate")
+      return !!search.selected || search.via === "workspaces" || search.via === "usage";
     return outcome === "open" || outcome === "trigger" || outcome === "cancel";
   }
   if (search !== undefined) return false;

@@ -23,7 +23,7 @@ import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
 
 // react-markdown only parses Markdown; skipping remark-gfm's gfmToMarkdown
 // keeps mdast-util-to-markdown and table/width serializers out of the initial bundle.
-function remarkGfm(this: Processor, options?: GfmOptions | null) {
+export function remarkGfm(this: Processor, options?: GfmOptions | null) {
   const data = this.data() as Record<string, unknown[]>;
   (data.micromarkExtensions ??= []).push(gfm(options ?? {}));
   (data.fromMarkdownExtensions ??= []).push(gfmFromMarkdown());

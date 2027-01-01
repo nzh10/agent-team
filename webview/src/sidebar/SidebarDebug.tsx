@@ -6,7 +6,7 @@ import { VoiceSettings } from "./VoiceSettings";
 import { BrowserBridgeStatus } from "./BrowserBridgeStatus";
 import { Appearance } from "./Appearance";
 import { SidebarDisclosure } from "./SidebarDisclosure";
-import { quotaTone } from "./quota";
+import { quotaTone } from "../ui/quota";
 import { usePush } from "./usePush";
 import { FeedbackButton, type ActionStatus } from "./FeedbackButton";
 

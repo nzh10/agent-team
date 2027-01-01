@@ -6,7 +6,7 @@ import {
   resetCountdown,
   resetLabel,
   windowLabel,
-} from "../src/sidebar/quota";
+} from "../src/ui/quota";
 
 it("keeps distinct Claude quota groups readable in the sidebar", () => {
   const rows: QuotaRow[] = ["Claude and GPT models", "Claude"].map((name) => ({

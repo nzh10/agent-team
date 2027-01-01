@@ -66,6 +66,7 @@ export type ClientWsMessage =
       before?: number | null;
       after?: number | null;
       around?: string | null;
+      peek?: true;
       limit?: number;
     }
   | { type: "load_message_details"; workspaceId: string; messageId: string }
@@ -296,6 +297,8 @@ export interface WorkspaceMessagesFrame {
   before?: number | null;
   after?: number | null;
   around?: string | null;
+  // Read-only preview. The last message is the target, preceded by its input if known.
+  peek?: true;
   asides?: WorkspaceMessagesFrame[];
 }
 
@@ -878,6 +881,7 @@ export function parseClientWsMessage(raw: Record<string, unknown>): ParseClientW
           ...(before !== undefined ? { before } : {}),
           ...(after !== undefined ? { after } : {}),
           ...(around !== undefined ? { around } : {}),
+          ...(around && raw.peek === true && { peek: true as const }),
           ...(optNumber(raw.limit) !== undefined ? { limit: optNumber(raw.limit) } : {}),
         },
       };

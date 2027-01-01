@@ -39,6 +39,37 @@ function destination(p: SearchProject) {
     : null;
 }
 
+export function memoryHits(
+  store: import("../memory/store").MemoryStore,
+  parsed: ReturnType<typeof parseSearchQuery>,
+  projects: string[] | undefined,
+  offset: number,
+): SearchHitsPage {
+  const cards = store.searchActive(
+    parsed.clauses,
+    parsed.excludes,
+    projects,
+    SEARCH_NOTES_PAGE_SIZE + 1,
+    offset,
+  );
+  return {
+    more: cards.length > SEARCH_NOTES_PAGE_SIZE,
+    hits: cards
+      .slice(0, SEARCH_NOTES_PAGE_SIZE)
+      .map(({ id, updatedAt, projectScope, ...memory }) => ({
+        kind: "memory",
+        workspaceId: "",
+        workspaceName: "Memory",
+        messageId: "",
+        targetId: id,
+        projectId: projectScope ?? undefined,
+        timestamp: updatedAt,
+        snippet: memory.content.slice(0, 180),
+        memory,
+      })),
+  };
+}
+
 export async function noteHits(
   manager: ProjectManager,
   { projects, query }: ProjectSearch,
@@ -175,7 +206,7 @@ export interface AuthorFilter {
 export async function sidebarHitsPage(
   history: HistoryService,
   query: string,
-  sessions: (NamedSession & { aside?: boolean })[],
+  sessions: (NamedSession & { aside?: boolean; projectId?: string })[],
   limit: number,
   {
     palette = false,
@@ -202,6 +233,9 @@ export async function sidebarHitsPage(
   const search = (kinds: EntryKind[], depth?: SearchQuery["depth"], pageOffset = 0) => {
     const filter: SearchQuery = {
       palette,
+      // Preserve literal quotes and boolean expressions before searchNamed strips title terms.
+      cjkFallback:
+        palette && depth === "main" && allTerms.length === 1 && !parsed.richClauses[0][0].quoted,
       terms: clauses.length === 1 ? clauses[0] : [],
       ...(clauses.length > 1 && { clauses }),
       ...(excludes.length > 0 && { excludes }),
@@ -262,6 +296,8 @@ export async function sidebarHitsPage(
         ...(h.agentId && { agentId: h.agentId }),
         workspaceName: names.get(h.session)?.name ?? h.session,
         ...(palette && {
+          ...(h.tier != null && { tier: h.tier }),
+          projectId: names.get(h.session)?.projectId,
           kind: names.get(h.session)?.aside
             ? ("aside" as const)
             : h.kind === "said" && h.depth

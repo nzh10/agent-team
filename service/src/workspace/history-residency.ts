@@ -1,4 +1,5 @@
 import { HistoryService } from "./history-service";
+import { findTurnPrompt } from "../../../shared/peek-summary";
 import {
   closeHistory,
   deleteWorkspaceState,
@@ -128,6 +129,31 @@ export class HistoryResidency {
     }
     this.onLoaded?.(ws);
     return true;
+  }
+
+  // Previewing a search hit must not make the entire archive resident.
+  peekMessages(ws: Workspace, messageId: string): Message[] {
+    if (ws.messagesLoaded) {
+      const messages = ws.getMessages();
+      const index = messages.findIndex((m) => m.id === messageId);
+      const message = messages[index];
+      if (!message) return [];
+      const prompt = message.kind === "agent" && findTurnPrompt(messages, index);
+      return prompt ? [prompt, message] : [message];
+    }
+    const message = this.readFullMessage(ws, messageId);
+    if (!message) return [];
+    if (message.kind !== "agent") return [message];
+    try {
+      const history = historyOf(this.baseDir);
+      const input = message.replyTo
+        ? history.loadMessage(ws.id, message.replyTo)
+        : history.loadPreviousUser(ws.id, messageId);
+      if (input && findTurnPrompt([input, message], 1)) return [input, message];
+    } catch (error) {
+      console.error(`[state] ${ws.id}: prompt of ${messageId} unreadable`, error);
+    }
+    return [message];
   }
 
   // Point-read one authoritative full message from history.db when the resident

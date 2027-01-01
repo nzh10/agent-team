@@ -431,6 +431,63 @@ export class MemoryStore {
     };
   }
 
+  // Palette uses literal clauses on the existing card index. No embedding,
+  // lineage, prompt rendering or session recall work on each keystroke.
+  searchActive(
+    clauses: string[][],
+    excludes: string[],
+    projects: string[] | undefined,
+    limit: number,
+    offset: number,
+  ) {
+    const where = ["m.status = 'active'"];
+    const args: (string | number)[] = [];
+    const long = clauses.map((c) => c.filter((t) => [...t].length >= 3));
+    if (long.every((c) => c.length)) {
+      where.push("f.search_text MATCH ?");
+      args.push(
+        long
+          .map((c) => c.map((t) => '"' + t.replaceAll('"', '""') + '"').join(" AND "))
+          .join(" OR "),
+      );
+    }
+    if (long.some((c, i) => c.length !== clauses[i].length)) {
+      where.push(`EXISTS (SELECT 1 FROM json_each(?) AS clause WHERE NOT EXISTS
+        (SELECT 1 FROM json_each(clause.value) AS t WHERE instr(lower(f.search_text),lower(t.value)) = 0))`);
+      args.push(JSON.stringify(clauses));
+    }
+    if (excludes.length) {
+      where.push(
+        "NOT EXISTS (SELECT 1 FROM json_each(?) AS t WHERE instr(lower(f.search_text),lower(t.value)) > 0)",
+      );
+      args.push(JSON.stringify(excludes));
+    }
+    if (projects) {
+      where.push(
+        "(m.project_scope IS NULL OR m.project_scope IN (SELECT value FROM json_each(?)))",
+      );
+      args.push(JSON.stringify(projects));
+    }
+    return this.db
+      .prepare(
+        `SELECT m.id,m.title,m.content,m.track,m.scope_condition AS scopeCondition,m.durability,m.version,m.updated_at AS updatedAt,m.project_scope AS projectScope
+      FROM memories_fts f JOIN memories m ON m.id=f.memory_id
+      WHERE ${where.join(" AND ")} ORDER BY m.updated_at DESC,m.id LIMIT ? OFFSET ?`,
+      )
+      .all(...args, limit, offset) as unknown as Pick<
+      MemoryCard,
+      | "id"
+      | "title"
+      | "content"
+      | "track"
+      | "scopeCondition"
+      | "durability"
+      | "version"
+      | "updatedAt"
+      | "projectScope"
+    >[];
+  }
+
   listCards(
     query: ListCardsQuery = {},
     activeModelId: string | null = null,

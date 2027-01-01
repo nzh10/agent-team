@@ -219,7 +219,16 @@ export interface SearchDetail {
   top?: SearchResultDetail[];
   preview?: SearchResultDetail;
   selected?: SearchResultDetail;
-  via?: "row" | "keyboard" | "peek" | "workspaces" | "shortcut";
+  via?:
+    | "row"
+    | "keyboard"
+    | "peek"
+    | "workspaces"
+    | "shortcut"
+    | "preview"
+    | "copy"
+    | "quote"
+    | "usage";
 }
 
 // Preserve the literal search syntax, titles and paths. Strip credential

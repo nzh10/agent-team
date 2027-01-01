@@ -168,3 +168,15 @@ export function parsePaletteQuery<T extends { id: string; name: string }>(
     },
   };
 }
+
+// History and the reader use the same bounded bigram sample for long pasted queries.
+export function cjkPairs(chars: string[]) {
+  // Bound the number of instr() scans even for pasted paragraphs.
+  const pairs = new Set<string>();
+  const count = Math.min(8, chars.length - 1);
+  for (let i = 0; i < count; i++) {
+    const at = Math.round((i * (chars.length - 2)) / (count - 1));
+    pairs.add(chars[at] + chars[at + 1]);
+  }
+  return [...pairs];
+}

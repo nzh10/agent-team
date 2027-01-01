@@ -40,6 +40,7 @@ export { HEARTBEAT_MS, HIDDEN_FLUSH_MS, PROBE_TIMEOUT_MS, steerKey };
 export type { ClientState, Message, StreamEvent };
 
 export type ServerClientMode = "live" | "replay";
+type MessagePeek = (message: Message | undefined, prompt?: Message) => void;
 
 export interface ServerClientOptions {
   mode?: ServerClientMode;
@@ -67,7 +68,7 @@ export class ServerClient {
   // several owners (jump seek, opened aside card, workspace sync) can ask
   // for the same first page in one commit, and it must go out once.
   private readonly initialLoads = new Set<string>();
-  private readonly messagePeeks = new Map<string, Array<(msg: Message | undefined) => void>>();
+  private readonly messagePeeks = new Map<string, MessagePeek[]>();
   private stopped = true;
   private tabCue?: { title: string; icon: HTMLLinkElement };
   private turnSequence = 0;
@@ -199,16 +200,15 @@ export class ServerClient {
       }
       case "workspace_messages": {
         const { workspaceId } = msg;
-        if (msg.around != null && msg.messages.length <= 1) {
+        // Never let a canceled preview satisfy a concurrent transcript jump to the same row.
+        if (msg.peek) {
           const peekKey = `${workspaceId}\0${msg.around}`;
           const callbacks = this.messagePeeks.get(peekKey);
           if (callbacks) {
             this.messagePeeks.delete(peekKey);
-            const found = msg.messages.find((m) => m.id === msg.around);
-            for (const cb of callbacks) cb(found);
-            const ws = this.store.getState().workspaces.find((w) => w.id === workspaceId);
-            if (ws?.loadingAround !== msg.around) break;
+            for (const cb of callbacks) cb(msg.messages.at(-1), msg.messages.at(-2));
           }
+          break;
         }
         // Only a first-page reply retires an initial load; a paged (older/newer/around)
         // reply must not clear a still-pending first page.
@@ -670,12 +670,8 @@ export class ServerClient {
     this.store.cancelLoadingAround(wsId);
   };
 
-  // Fetch a single cold message (e.g. quoting from Time Machine) without moving the transcript window.
-  peekMessage = (
-    wsId: string,
-    messageId: string,
-    receive: (msg: Message | undefined) => void,
-  ): (() => void) => {
+  // Fetch a cold message and its triggering input without moving the transcript window.
+  peekMessage = (wsId: string, messageId: string, receive: MessagePeek): (() => void) => {
     const key = `${wsId}\0${messageId}`;
     const existing = this.messagePeeks.get(key);
     if (existing) {
@@ -685,6 +681,7 @@ export class ServerClient {
         type: "load_messages",
         workspaceId: wsId,
         around: messageId,
+        peek: true,
         limit: 1,
       });
       if (!requested) return () => {};

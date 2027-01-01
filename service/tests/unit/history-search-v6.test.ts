@@ -407,7 +407,7 @@ describe("Search Index", () => {
     });
     expect(bounded.hits.map((h) => h.message)).toEqual(["m-t0-3", "m-t0-2"]);
     expect(bounded.more).toBe(true);
-    // Pure CJK ranked search retains SQL LIMIT path while assigning tier 0.
+    // A standalone CJK word remains a tier 0 match.
     const cjkRanked = await history.search({
       terms: ["公理"],
       kinds: ["said"],

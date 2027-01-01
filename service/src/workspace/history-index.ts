@@ -1,3 +1,4 @@
+import { cjkPairs } from "../../../shared/search-query";
 import { reportRange, type WorkProbe } from "./work-source";
 import type { WorkLink } from "../../../shared/workspace-types";
 import { zstdDecompressSync } from "node:zlib";
@@ -258,6 +259,7 @@ function walk(
 
 export interface SearchQuery {
   palette?: boolean;
+  cjkFallback?: boolean;
   // Direct replies in the palette's dedicated prose index.
   agentId?: string;
   // Multi-agent filter (e.g. `from:Laffey` matching agent IDs across workspaces).
@@ -536,8 +538,34 @@ export function matchesNameToken(name: string, term: string): boolean {
   return findFoldedBoundaryIndex(name, lowerName, lowerTerm, checkStart, checkEnd) >= 0;
 }
 
+const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+const cjkPair = new RegExp(`^${cjk.source}{2}$`, "u");
+const cjkPhrase = new RegExp(`^${cjk.source}{3,}$`, "u");
+const beforePair = new RegExp(`${cjk.source}$`, "u");
+const afterPair = new RegExp(`^${cjk.source}`, "u");
+const words = new Intl.Segmenter("zh", { granularity: "word" });
+
+// Keep isolated pairs even if ICU splits them. In running text prefer a
+// single word (对角线) over a pair straddling words (对 / 角色).
+function pairMatch(text: string, term: string) {
+  const first = text.indexOf(term);
+  if (first < 0) return null;
+  for (let at = first; at >= 0; at = text.indexOf(term, at + 1)) {
+    const end = at + term.length;
+    if (
+      !beforePair.test(text.slice(Math.max(0, at - 2), at)) &&
+      !afterPair.test(text.slice(end, end + 2))
+    )
+      return { tier: 0, at };
+    // Segment local context only, irrespective of the length of the reply.
+    const start = Math.max(0, at - 8);
+    const part = words.segment(text.slice(start, end + 8)).containing(at - start);
+    if (part && part.index + part.segment.length >= end - start) return { tier: 0, at };
+  }
+  return { tier: 2, at: first };
+}
+
 // Smart-Case + [A-Za-z0-9]-edge boundary scoring for a single term:
-// - No ASCII alnum edges (e.g. CJK): always Tier 0.
 // - Uppercase ASCII term (e.g. "MIT"): exact-case boundary (0) > ci boundary (1) > substring (2).
 // - Lowercase ASCII term (e.g. "sidebar"): ci boundary (0) > substring (2).
 function termMatch(
@@ -547,6 +575,7 @@ function termMatch(
   caseSensitive?: boolean,
 ): { tier: number; at: number } | null {
   if (!term) return null;
+  if (cjkPair.test(term)) return pairMatch(text, term);
   const checkStart = isAsciiAlnum(term.charCodeAt(0));
   const checkEnd = isAsciiAlnum(term.charCodeAt(term.length - 1));
   const lower = term.toLowerCase();
@@ -1503,9 +1532,12 @@ export class HistoryIndex {
     const useSaid = q.kinds?.length === 1 && q.kinds[0] === "said" && !q.tool && !q.call;
     const offset = q.offset ?? 0;
     const isRanked = q.rank === "relevance" && clauses.length > 0;
-    // Terms with no [A-Za-z0-9] edge (e.g. pure CJK) always score Tier 0, so SQL LIMIT suffices.
+    const fallback =
+      useSaid && q.cjkFallback && cjkPhrase.test(q.terms[0]) ? q.terms[0] : undefined;
     const hasRankableTerm =
-      isRanked && clauses.some((clause) => clause.some((term) => hasAsciiEdge(term)));
+      isRanked &&
+      (!!fallback ||
+        clauses.some((clause) => clause.some((term) => hasAsciiEdge(term) || cjkPair.test(term))));
     const rows = this.searchRows(q, useSaid, hasRankableTerm);
     type Scored = { row: Row; tier?: number; bestTerms?: string[] };
     let page: Scored[];
@@ -1522,6 +1554,23 @@ export class HistoryIndex {
         if (bucket.length < need) bucket.push({ row, ...score });
         // Rows arrive newest first. No later row can outrank a full tier 0.
         if (buckets[0].length === need) break;
+      }
+      // Test before slicing, so paging beyond the last exact hit never
+      // introduces approximate results. Only direct prose may scan short terms.
+      if (fallback && buckets.every((bucket) => !bucket.length)) {
+        const chars = [...fallback];
+        const alternatives = cjkPairs(chars).map((pair) => [pair]);
+        for (const row of this.searchRows({ ...q, clauses: alternatives }, true, true)) {
+          const text = row.text!;
+          const { tier, bestTerms } = rankEntry(text, alternatives, true);
+          // A lone character may strengthen a bigram match (对角线 +
+          // 矩阵 for 对角阵), but must never admit a row by itself.
+          const cooccurs = bestTerms.length > 1 || chars.every((c) => text.includes(c));
+          const bucket = tier === 2 ? 2 : cooccurs ? 0 : 1;
+          if (buckets[bucket].length < need)
+            buckets[bucket].push({ row, bestTerms, tier: 3 + bucket });
+          if (buckets[0].length === need) break;
+        }
       }
       page = buckets.flat().slice(offset);
     } else {

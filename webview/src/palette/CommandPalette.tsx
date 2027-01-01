@@ -1,6 +1,7 @@
 import {
   Fragment,
   type ReactNode,
+  type RefObject,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -16,13 +17,7 @@ import {
   scoreFileClauses,
 } from "../../../shared/search-query";
 import { SEARCH_FILES_PAGE_SIZE, SEARCH_PAGE_SIZE } from "../../../shared/ws-protocol";
-import {
-  reviewTagLabel,
-  type AgentInfo,
-  type SearchHit,
-  type SearchScope,
-  type Workspace,
-} from "../domain/client";
+import { reviewTagLabel, type AgentInfo, type SearchScope, type Workspace } from "../domain/client";
 import {
   useConnectionStatus,
   shallowEqual,
@@ -44,7 +39,7 @@ import { formatRelative } from "../ui/format";
 import { searchBoard, type BoardTarget } from "../project/board";
 import { scoreLocalQuery } from "../ui/localSearch";
 import { matchQuickPrefix, type Category, type Picker } from "./prefix";
-import type { PaletteAction } from "./actions";
+import { usePaletteActions, type PaletteHandlers } from "./actions";
 import { NeedReasons, NeedsAvatars, type Attention } from "../workspace/attention";
 import { sessionFields, workspaceStatus } from "../workspace/agents";
 import { useQuickSwitch } from "./quickSwitch";
@@ -52,10 +47,18 @@ import { AgentAvatar } from "../workspace/avatar";
 import { useMedia } from "../ui/useMedia";
 import { SessionSummary } from "../workspace/SessionSummary";
 import Hit from "./Snippet";
+import { MobileStatus, ProjectSummary, InlineStatus } from "./status";
+import { rankAll, type Row } from "./rows";
+
+import { LazyOverlay } from "../workspace/LazyOverlay";
+import type { QuotedComposerMessage } from "../composer/draftStore";
+const loadReader = () => import("./Reader");
 
 interface Props {
+  onQuote: (value: QuotedComposerMessage | string) => boolean;
   renderPreview: (ws: Workspace, choose: () => void, hitIds: ReadonlySet<string>) => ReactNode;
-  actions: PaletteAction[];
+  handlers: PaletteHandlers;
+  selectedWsId: RefObject<string | null>;
   needs: Attention["items"];
   onOpenNeed?: Attention["openNeed"];
   focusSearch: boolean;
@@ -78,17 +81,6 @@ interface Props {
   onFile: (wsId: string, path: string, line?: number) => void;
   onBoard: (projectId: string, target?: BoardTarget) => void;
 }
-
-type Row = { group: string; key: string; score?: number } & (
-  | { session: Workspace }
-  | { scope: string; name: string; root?: string | null }
-  | { fromAuthor: string; authorAgent?: AgentInfo; subtitle?: string }
-  | { hit: SearchHit }
-  | { action: PaletteAction }
-  | { target: BoardTarget; text: string; projectId: string; projectName: string }
-  | { agent: AgentInfo }
-  | { loadMore: true }
-);
 
 function searchResult(row: Row, index: number): SearchResultDetail {
   function describe(kind: string, title: string, id?: string) {
@@ -118,6 +110,7 @@ const groups = {
   code: "Code",
   board: "Board",
   note: "Notes",
+  memory: "Memory",
 } as const;
 
 const GROUP_ORDER = Object.values(groups);
@@ -127,7 +120,8 @@ export default function CommandPalette({
   initial,
   initialScope,
   renderPreview,
-  actions,
+  handlers,
+  selectedWsId,
   needs,
   onOpenNeed,
   focusSearch,
@@ -136,12 +130,15 @@ export default function CommandPalette({
   setPicker,
   activeWsId,
   onClose,
+  onQuote,
   onPeek,
   onJump,
   onFile,
   onBoard,
 }: Props) {
+  const actions = usePaletteActions(activeWsId, selectedWsId, handlers);
   const client = useServerClient();
+  const [now] = useState(Date.now);
   const workspaces = useWorkspaces();
   const projects = useServerSelector(
     (s) =>
@@ -504,6 +501,8 @@ export default function CommandPalette({
       rows.push(...matches);
     }
   }
+  if (!category && !within && !picker && term && !choosingProject && !choosingAuthor && !stale)
+    rankAll(rows, activeProjectId, now);
   const currentOffset = results.offset ?? 0;
   const nextOffset = currentOffset + (wantFiles ? SEARCH_FILES_PAGE_SIZE : SEARCH_PAGE_SIZE);
   const loadingMore =
@@ -525,13 +524,41 @@ export default function CommandPalette({
     ? rows.findIndex((row) => row.key === selected)
     : rows.findIndex((row) => !waiting || !("hit" in row));
   const currentRow = rows[index];
+  const usageAction = actions.find((a) => a.id === "usage/app");
+  const status =
+    currentRow && "action" in currentRow && currentRow.action === usageAction
+      ? /^(quota|额度)$/i.test(term)
+        ? "quota"
+        : "usage"
+      : undefined;
   const compact = useMedia("(max-height: 500px)");
+  const wide = useMedia("(min-width: 960px) and (min-height: 501px)");
+  const reader =
+    wide &&
+    !showSyntax &&
+    !picker &&
+    currentRow &&
+    !("loadMore" in currentRow || "fromAuthor" in currentRow || ("hit" in currentRow && stale));
   const preview =
+    !wide &&
     !compact &&
     !showSyntax &&
     currentRow &&
     "session" in currentRow &&
     currentRow.session.agents.length > 0;
+  const [readyKey, setReadyKey] = useState<string>();
+  // Reader initializes synchronously from this cache. A post-commit clear
+  // would already have supplied the previous socket's data to a held row.
+  const cache = useMemo(
+    () => ({ epoch: connectionEpoch, messages: new Map<string, import("./Reader").Exchange>() }),
+    [connectionEpoch],
+  );
+  const readerKey = JSON.stringify([cache.epoch, connected, currentRow?.key, term]);
+  const hoverTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(
+    () => () => clearTimeout(hoverTimer.current),
+    [query, category, picker, selected, wide, results],
+  );
   const { trackChoice, previewElement, beginQuery } = useSearchTelemetry({
     openedAt: initial.openedAt,
     mode: picker ? "pick-" + picker : within ? "in-session" : home ? "home" : (category ?? "All"),
@@ -543,14 +570,15 @@ export default function CommandPalette({
     pending: waiting,
     composing,
     count: waiting ? localCount : resultCount,
-    previewRank: preview ? index + 1 : undefined,
+    previewRank: preview || (reader && readyKey === readerKey) ? index + 1 : undefined,
+    previewKey: readerKey,
     result: (i) => searchResult(rows[i], i),
   });
   const active = currentRow ? `${list}-${index}` : undefined;
   const selectedKey = currentRow?.key;
   useLayoutEffect(() => {
-    if (!selected && selectedKey) setSelected(selectedKey);
-  }, [selected, selectedKey]);
+    if (!waiting && !selected && selectedKey) setSelected(selectedKey);
+  }, [selected, selectedKey, waiting]);
   useEffect(() => {
     if (!index) document.getElementById(list)?.scrollTo?.(0, 0);
     else if (active) document.getElementById(active)?.scrollIntoView?.({ block: "nearest" });
@@ -654,6 +682,14 @@ export default function CommandPalette({
     setWithin(within?.agentId ? { workspaceId: within.workspaceId } : undefined);
     pick();
   }
+  function readerEligible(row: Row) {
+    return (
+      wide &&
+      !picker &&
+      !showSyntax &&
+      ("hit" in row ? !stale : "session" in row || "target" in row || "action" in row)
+    );
+  }
   function choose(row: Row, via: SearchDetail["via"] = "keyboard") {
     if (stale && ("hit" in row || "loadMore" in row)) return;
     const track = (closes = false) => trackChoice(via, rows.indexOf(row), closes);
@@ -704,6 +740,7 @@ export default function CommandPalette({
       return onPeek(row.session.id);
     }
     const { workspaceId, path, line, kind, projectId, targetId, messageId } = row.hit;
+    if (kind === "memory") return actions.find((a) => a.id.startsWith("context/"))?.run();
     if (path && (kind === "file" || kind === "code")) return onFile(workspaceId, path, line);
     if (projectId && (kind === "board" || kind === "note"))
       return onBoard(projectId, targetId ? { kind, id: targetId } : undefined);
@@ -965,132 +1002,184 @@ export default function CommandPalette({
           </span>
         )}
       </div>
-      <div id={list} role="listbox" aria-label="Results" className="palette-list">
-        {rows.map((row, i) => (
-          <Fragment key={row.key}>
-            {!("loadMore" in row) && rows[i - 1]?.group !== row.group && (
-              <div role="presentation" className="palette-group">
-                {groupTitle(row.group)}
-              </div>
-            )}
-            <div
-              id={`${list}-${i}`}
-              className={
-                "loadMore" in row
-                  ? "palette-row palette-load-more"
-                  : home
-                    ? "palette-row palette-quick"
-                    : "agent" in row
-                      ? "palette-row palette-agent"
-                      : "palette-row"
-              }
-              role="option"
-              aria-description={"loadMore" in row || home ? undefined : row.group}
-              aria-selected={i === index}
-              aria-disabled={(("hit" in row || "loadMore" in row) && stale) || undefined}
-              aria-busy={"loadMore" in row ? loadingMore : undefined}
-              onMouseDown={(e) => e.preventDefault()}
-              onPointerMove={(e) => {
-                if (e.pointerType === "mouse" && i !== index && "session" in row)
-                  setSelected(row.key);
-              }}
-              onClick={() => choose(row, "row")}
-            >
-              {"loadMore" in row ? (
-                <span className="palette-more-label">
-                  {loadingMore ? (
-                    <>
-                      <span className="palette-spinner" aria-hidden="true" />
-                      Loading more…
-                    </>
-                  ) : (
-                    "Show more"
-                  )}
-                </span>
-              ) : "session" in row && home ? (
-                <QuickRow
-                  ws={row.session}
-                  project={owner(row.session)?.name}
-                  need={needs.find((n) => n.id === row.session.id)}
-                  aside={activeAsides.has(row.session.id)}
-                />
-              ) : "action" in row ? (
-                <>
-                  <div className="palette-main">
-                    <strong>{row.action.label}</strong>
-                  </div>
-                  {row.action.shortcut && (
-                    <span>
-                      <kbd>{row.action.shortcut}</kbd>
-                    </span>
-                  )}
-                </>
-              ) : "target" in row ? (
-                <>
-                  <div className="palette-main">
-                    <strong>
-                      <span className="palette-project clip">{row.projectName}</span>
-                      <span className="clip">{row.target.id}</span>
-                    </strong>
-                    <span className="palette-hit">{row.text}</span>
-                  </div>
-                </>
-              ) : "agent" in row ? (
-                <>
-                  <AgentAvatar agent={row.agent} size={22} inline />
-                  <strong className="clip">{row.agent.name}</strong>
-                  <span className="clip">{row.agent.model}</span>
-                </>
-              ) : "hit" in row ? (
-                <Hit hit={row.hit} term={remoteTerm} scoped={!!within} />
-              ) : "scope" in row ? (
-                <>
-                  <div className="palette-main">
-                    <strong>
-                      <span className="clip">@{row.name}</span>
-                    </strong>
-                    {row.root && <small className="clip">{row.root}</small>}
-                  </div>
-                </>
-              ) : "fromAuthor" in row ? (
-                <>
-                  {row.authorAgent && (
-                    <span className="palette-author">
-                      <AgentAvatar agent={row.authorAgent} size={22} inline />
-                    </span>
-                  )}
-                  <div className="palette-main">
-                    <strong>
-                      <span className="clip">from:{row.fromAuthor}</span>
-                    </strong>
-                    {row.subtitle && <small className="clip">{row.subtitle}</small>}
-                  </div>
-                </>
-              ) : (
-                <SessionRow
-                  ws={row.session}
-                  project={owner(row.session)?.name}
-                  showIdentity={messageHits.has(row.session.id) || !!(picker ? filter : term)}
-                />
+      {scope?.prefix && !term && !category && !picker && !scope.chats && (
+        <ProjectSummary ids={scope.projects.map((p) => p.id)} />
+      )}
+      {!wide && status && <InlineStatus kind={status} />}
+      <div className={wide ? "palette-split" : "palette-stack"}>
+        <div id={list} role="listbox" aria-label="Results" className="palette-list">
+          {rows.map((row, i) => (
+            <Fragment key={row.key}>
+              {!("loadMore" in row) && rows[i - 1]?.group !== row.group && (
+                <div role="presentation" className="palette-group">
+                  {groupTitle(row.group)}
+                </div>
               )}
+              <div
+                id={`${list}-${i}`}
+                className={
+                  "loadMore" in row
+                    ? "palette-row palette-load-more"
+                    : home
+                      ? "palette-row palette-quick"
+                      : "agent" in row
+                        ? "palette-row palette-agent"
+                        : "palette-row"
+                }
+                role="option"
+                aria-description={"loadMore" in row || home ? undefined : row.group}
+                aria-selected={i === index}
+                aria-disabled={(("hit" in row || "loadMore" in row) && stale) || undefined}
+                aria-busy={"loadMore" in row ? loadingMore : undefined}
+                onMouseDown={(e) => e.preventDefault()}
+                onPointerMove={(e) => {
+                  if (e.pointerType !== "mouse" || i === index) return;
+                  // Moving diagonally to the reader crosses other rows. Only
+                  // select on a resting pointer so Copy keeps its target.
+                  clearTimeout(hoverTimer.current);
+                  if (readerEligible(row)) {
+                    hoverTimer.current = setTimeout(() => setSelected(row.key), 120);
+                  } else if ("session" in row) setSelected(row.key);
+                }}
+                onPointerLeave={() => clearTimeout(hoverTimer.current)}
+                onClick={() => {
+                  clearTimeout(hoverTimer.current);
+                  if (readerEligible(row)) setSelected(row.key);
+                  else choose(row, "row");
+                }}
+              >
+                {"loadMore" in row ? (
+                  <span className="palette-more-label">
+                    {loadingMore ? (
+                      <>
+                        <span className="palette-spinner" aria-hidden="true" />
+                        Loading more…
+                      </>
+                    ) : (
+                      "Show more"
+                    )}
+                  </span>
+                ) : "session" in row && home ? (
+                  <QuickRow
+                    ws={row.session}
+                    project={owner(row.session)?.name}
+                    need={needs.find((n) => n.id === row.session.id)}
+                    aside={activeAsides.has(row.session.id)}
+                  />
+                ) : "action" in row ? (
+                  <>
+                    <div className="palette-main">
+                      <strong>{row.action.label}</strong>
+                    </div>
+                    {row.action.shortcut && (
+                      <span>
+                        <kbd>{row.action.shortcut}</kbd>
+                      </span>
+                    )}
+                  </>
+                ) : "target" in row ? (
+                  <>
+                    <div className="palette-main">
+                      <strong>
+                        <span className="palette-project clip">{row.projectName}</span>
+                        <span className="clip">{row.target.id}</span>
+                      </strong>
+                      <span className="palette-hit">{row.text}</span>
+                    </div>
+                  </>
+                ) : "agent" in row ? (
+                  <>
+                    <AgentAvatar agent={row.agent} size={22} inline />
+                    <strong className="clip">{row.agent.name}</strong>
+                    <span className="clip">{row.agent.model}</span>
+                  </>
+                ) : "hit" in row ? (
+                  <Hit hit={row.hit} term={remoteTerm} scoped={!!within} />
+                ) : "scope" in row ? (
+                  <>
+                    <div className="palette-main">
+                      <strong>
+                        <span className="clip">@{row.name}</span>
+                      </strong>
+                      {row.root && <small className="clip">{row.root}</small>}
+                    </div>
+                  </>
+                ) : "fromAuthor" in row ? (
+                  <>
+                    {row.authorAgent && (
+                      <span className="palette-author">
+                        <AgentAvatar agent={row.authorAgent} size={22} inline />
+                      </span>
+                    )}
+                    <div className="palette-main">
+                      <strong>
+                        <span className="clip">from:{row.fromAuthor}</span>
+                      </strong>
+                      {row.subtitle && <small className="clip">{row.subtitle}</small>}
+                    </div>
+                  </>
+                ) : (
+                  <SessionRow
+                    ws={row.session}
+                    project={owner(row.session)?.name}
+                    showIdentity={messageHits.has(row.session.id) || !!(picker ? filter : term)}
+                  />
+                )}
+              </div>
+            </Fragment>
+          ))}
+          {(waiting || !rows.length) && (
+            <div className="palette-group" role="status">
+              {!picker && unavailable
+                ? room
+                  ? "Session search requires the updated server."
+                  : "Session unavailable"
+                : waiting
+                  ? connected
+                    ? "Searching…"
+                    : "Offline"
+                  : category === "Files" && !term && !picker
+                    ? "Try config.ts or router.ts:42"
+                    : home
+                      ? "No other sessions"
+                      : "No results"}
             </div>
-          </Fragment>
-        ))}
-        {(waiting || !rows.length) && (
-          <div className="palette-group" role="status">
-            {!picker && unavailable
-              ? room
-                ? "Session search requires the updated server."
-                : "Session unavailable"
-              : waiting
-                ? connected
-                  ? "Searching…"
-                  : "Offline"
-                : category === "Files" && !term && !picker
-                  ? "Try config.ts or router.ts:42"
-                  : home
-                    ? "No other sessions"
-                    : "No results"}
+          )}
+        </div>
+        {reader && (
+          <div
+            ref={previewElement}
+            className="palette-reader"
+            role="region"
+            aria-label="Result preview"
+          >
+            <LazyOverlay
+              loader={loadReader}
+              contentKey={readerKey}
+              properties={{
+                row: currentRow,
+                status,
+                term,
+                cache: cache.messages,
+                activeWsId,
+                renderPreview,
+                open: () => choose(currentRow, "peek"),
+                ready: () => setReadyKey(readerKey),
+                copied: () => trackChoice("copy", index, false),
+                quote: (value) => {
+                  if (!onQuote(value)) return false;
+                  trackChoice("quote", index);
+                  onClose();
+                  return true;
+                },
+              }}
+              loading="Loading…"
+              error={(retry) => (
+                <button className="btn-inline" onClick={retry}>
+                  Retry preview
+                </button>
+              )}
+            />
           </div>
         )}
       </div>
@@ -1162,6 +1251,16 @@ export default function CommandPalette({
           >
             <Icon name="sidebar" /> Workspaces
           </button>
+        )}
+        {home && !focusSearch && usageAction && (
+          <MobileStatus
+            pending={needs.length}
+            open={() => {
+              trackChoice("usage");
+              onClose();
+              usageAction.run();
+            }}
+          />
         )}
         <span className="palette-keys">
           {!within && (

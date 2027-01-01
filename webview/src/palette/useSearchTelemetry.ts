@@ -16,6 +16,7 @@ type Input = {
   composing: boolean;
   count: number;
   previewRank?: number;
+  previewKey?: string;
   result: (index: number) => SearchResultDetail;
 };
 
@@ -30,6 +31,8 @@ export function useSearchTelemetry(input: Input) {
     ready?: number;
     last?: Input;
     closed?: boolean;
+    viewedAt?: number;
+    copied?: boolean;
   }>(undefined);
 
   function report(
@@ -76,6 +79,8 @@ export function useSearchTelemetry(input: Input) {
       state.changed = started.current ?? now;
       started.current = undefined;
       state.ready = undefined;
+      state.copied = false;
+      state.viewedAt = undefined;
     }
     if (!pending && !composing) state.ready ??= Math.round(now - state.changed);
     // Duplicate message hits suppress the Peek button. Capture the committed
@@ -84,6 +89,8 @@ export function useSearchTelemetry(input: Input) {
       previewRank && !previewElement.current?.querySelector("button")
         ? { ...input, previewRank: undefined }
         : input;
+    if (!state.last.previewRank) state.viewedAt = undefined;
+    else if (previous?.previewKey !== input.previewKey || !state.viewedAt) state.viewedAt = now;
     if (!previous) report("open");
   });
 
@@ -103,12 +110,16 @@ export function useSearchTelemetry(input: Input) {
       // Escape, outside taps and the close button all unmount the dialog.
       // Ignore StrictMode's synchronous effect replay.
       queueMicrotask(() => {
-        if (!mounted.current) report("cancel");
+        if (mounted.current) return;
+        const state = visit.current;
+        const read = state?.viewedAt !== undefined && performance.now() - state.viewedAt >= 1500;
+        report("cancel", state?.copied ? "copy" : read ? "preview" : undefined);
       });
     };
   }, []);
 
   function trackChoice(via: SearchDetail["via"], index?: number, closes = true) {
+    if (via === "copy" && visit.current) visit.current.copied = true;
     report("activate", via, index);
     if (closes && visit.current) visit.current.closed = true;
   }

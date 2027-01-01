@@ -1,3 +1,4 @@
+import { rankAll, type Row } from "../src/palette/rows";
 import { expect, test } from "vitest";
 import { scoreLocalQuery } from "../src/ui/localSearch";
 import { parseSearchQuery } from "../../shared/search-query";
@@ -110,4 +111,47 @@ test("normalizes dictation and keeps body terms literal across fields", () => {
   expect(score("web AND “agent’s log”。，？！")).not.toBeNull();
   expect(score("web ＂agent’s log＂ -yesterday.")).toBeNull();
   expect(score("web yesterdya")).toBeNull();
+});
+
+test("All promotes recent direct replies over board noise without losing other projects or exact IDs", () => {
+  const now = 1800000000000;
+  const reply = (key: string, projectId: string, timestamp = now): Row => ({
+    group: "Messages",
+    key,
+    hit: {
+      workspaceId: key,
+      workspaceName: key,
+      kind: "said",
+      messageId: key,
+      projectId,
+      timestamp,
+      snippet: "token",
+    },
+  });
+  const board = (kind: "objective" | "issue", score: number): Row => ({
+    group: "Board",
+    key: kind + score,
+    projectName: "Older project",
+    projectId: "old",
+    target: { kind, id: "work" },
+    text: "token",
+    score,
+  });
+  const rows = [
+    board("issue", 950),
+    board("objective", 900),
+    reply("old", "old", now - 60 * 86400000),
+    reply("other", "old"),
+    reply("here", "active"),
+    board("issue", 3000),
+  ];
+  rankAll(rows, "active", now);
+  expect(rows.map((r) => r.key)).toEqual([
+    "issue3000",
+    "here",
+    "other",
+    "old",
+    "issue950",
+    "objective900",
+  ]);
 });

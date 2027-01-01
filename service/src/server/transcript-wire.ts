@@ -5,6 +5,7 @@ import {
   summarizeHistoryAfter,
   summarizeHistoryAround,
   summarizeHistoryPage,
+  summarizeMessages,
   toWireEvent,
   toWireStreamEvent,
   wireMessage,
@@ -23,7 +24,13 @@ import {
 import type { HistoryResidency } from "../workspace/history-residency";
 import { isEphemeralStreamEvent } from "../workspace/stream-projection";
 import type { ProjectManager } from "../project/manager";
-import { noteHits, repoHitsPage, sidebarHitsPage } from "./palette-search";
+import {
+  type SearchHitsPage,
+  memoryHits,
+  noteHits,
+  repoHitsPage,
+  sidebarHitsPage,
+} from "./palette-search";
 import type { Message } from "../workspace/types";
 import type { Workspace, WorkspaceCallbacks } from "../workspace/workspace";
 import type { WorkspaceRegistry } from "./workspace-registry";
@@ -155,6 +162,7 @@ export class TranscriptWire {
     private readonly registry: WorkspaceRegistry,
     private readonly residency: HistoryResidency,
     private readonly projects?: () => ProjectManager,
+    private readonly memory?: import("../memory/store").MemoryStore,
   ) {}
 
   callbacks(
@@ -236,6 +244,17 @@ export class TranscriptWire {
         ? this.residency.readFullMessage(workspace, msg.messageId)
         : undefined;
       return readTracePage(msg.requestId, message?.events, msg.taskId, msg);
+    }
+    if (msg.type === "load_messages" && msg.peek && msg.around) {
+      return {
+        type: "workspace_messages",
+        workspaceId: msg.workspaceId,
+        peek: true,
+        around: msg.around,
+        messages: workspace
+          ? summarizeMessages(this.residency.peekMessages(workspace, msg.around))
+          : [],
+      };
     }
     if (!workspace) return;
     if (msg.type === "load_message_details") {
@@ -373,6 +392,7 @@ export class TranscriptWire {
       return {
         id: workspace.id,
         name: workspace.aside ? `${parent?.name ?? workspace.name} · Aside` : workspace.name,
+        projectId: (parent || workspace).projectLink?.projectId,
         aside: !!workspace.aside,
       };
     });
@@ -413,12 +433,33 @@ export class TranscriptWire {
       author,
       offset,
     })
-      .catch((error: unknown) => {
+      .catch((error: unknown): SearchHitsPage => {
         console.error("[search]", error);
         return { hits: [], more: false };
       })
       .then(async ({ hits, more }) => {
         if (state.seq !== seq) return;
+        if (
+          this.memory &&
+          palette &&
+          !session &&
+          !author &&
+          !scope?.chats &&
+          parsed.clauses.length
+        ) {
+          try {
+            const cards = memoryHits(
+              this.memory,
+              parsed,
+              scope?.prefix ? scope.projects.map((p) => p.id) : undefined,
+              noteOffset,
+            );
+            hits.push(...cards.hits);
+            more ||= cards.more;
+          } catch (error) {
+            console.error("[memory] Palette search unavailable", error);
+          }
+        }
         if (!notes) {
           reply({ type: "search_results", query, hits, more, ...meta });
           return;
