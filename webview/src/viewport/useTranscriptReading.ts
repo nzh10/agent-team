@@ -65,6 +65,7 @@ export function useTranscriptReading(
     connected,
     snapshotReady,
     hasError,
+    props.rendererReady,
     transcriptMessages,
     transcript.geometry,
     transcript.indices,

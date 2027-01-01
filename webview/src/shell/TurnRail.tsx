@@ -13,7 +13,7 @@ import { asideTopic } from "../../../shared/aside";
 import { agentPreview, replyPreview, userPreview } from "../../../shared/reply-preview";
 import { isTurnInput, transcriptTurns } from "../../../shared/turns";
 import type { TurnDescriptor } from "../../../shared/ws-protocol";
-import { AsideAvatars, asideBundle } from "../chat/AsideCard";
+import { AsideAvatars, asideBundle } from "../chat/asideSummary";
 import type { AsideQuoteSource, Message, Workspace } from "../domain/client";
 import { useConnectionStatus, useServerClient, useServerSelector } from "../state/serverContext";
 import { formatMessageTime } from "../ui/format";

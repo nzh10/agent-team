@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { copyText } from "./clipboard";
+import { copyText } from "./copyText";
 import { Icon } from "./Icon";
 
 type CopyProps = {

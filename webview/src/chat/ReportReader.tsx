@@ -1,5 +1,5 @@
 import type { Message } from "../domain/client";
-import { SessionLinkContext } from "./TimelineBanners";
+import { SessionLinkContext } from "./sessionLinks";
 import { useContext, useEffect, useState, type ReactNode } from "react";
 import { Icon } from "../ui/Icon";
 import { useTranscriptChoice } from "./transcriptChoices";

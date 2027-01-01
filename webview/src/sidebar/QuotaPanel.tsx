@@ -1,17 +1,13 @@
-import { useEffect, useState, type ReactNode } from "react";
-import type { QuotaRow, QuotaState, QuotaWindow } from "../../../shared/quota";
+import { lazy, Suspense, useEffect, useState } from "react";
+import type { QuotaRow, QuotaState } from "../../../shared/quota";
 import { Icon } from "../ui/Icon";
 import { SidebarPopover } from "./SidebarPopover";
-import {
-  windowLabel,
-  formatShortDateTime,
-  GOOGLE_AI_ULTRA,
-  isQuotaStale,
-  quotaRowLabels,
-  remaining,
-  resetLabel,
-} from "../ui/quota";
+import { GOOGLE_AI_ULTRA, quotaRowLabels, remaining } from "../ui/quota";
 import "./QuotaPanel.css";
+
+const LazyQuotaDetails = lazy(() =>
+  import("./QuotaDetails").then((m) => ({ default: m.QuotaDetails })),
+);
 
 function quotaIcon(row: QuotaRow) {
   switch (row.provider) {
@@ -26,29 +22,6 @@ function quotaIcon(row: QuotaRow) {
       if (/gemini/i.test(row.name)) return "gemini";
       if (/claude/i.test(row.name)) return "claude";
   }
-}
-
-function WindowValue({
-  window: w,
-  now,
-  badge,
-}: {
-  window: QuotaWindow;
-  now: number;
-  badge?: ReactNode;
-}) {
-  const left = remaining(w.usedPct);
-  return (
-    <span className="quota-value">
-      <b data-tone={left.tone}>{left.text}%</b>
-      {w.resetsAt && (
-        <time dateTime={new Date(w.resetsAt).toISOString()} title={formatShortDateTime(w.resetsAt)}>
-          {resetLabel(windowLabel(w.label), w.resetsAt, now)}
-        </time>
-      )}
-      {badge}
-    </span>
-  );
 }
 
 const ARC = "M6.44 31.9A19 19 0 1 1 37.56 31.9";
@@ -76,9 +49,6 @@ export function QuotaPanel({
   const time = Math.max(now, clock);
   const refreshing = connected && quota.refreshing;
   const labels = quotaRowLabels(quota.rows);
-  const hasMonthly = quota.rows.some((row) =>
-    row.windows.some((w) => windowLabel(w.label) === "Monthly"),
-  );
   const rows = quota.rows.map((row, i) => {
     const available = row.availability === "available";
     const statusOnly = row.provider === GOOGLE_AI_ULTRA && !row.windows.length;
@@ -176,104 +146,13 @@ export function QuotaPanel({
         )
       }
     >
-      {!rows.length ? (
-        <span>No quota data</span>
-      ) : (
-        <table className="quota-details" aria-label="Remaining quota and reset times">
-          <thead>
-            <tr>
-              <th aria-label="Provider" />
-              <th scope="col">5H</th>
-              <th scope="col">{hasMonthly ? "Period" : "7D"}</th>
-            </tr>
-          </thead>
-          {rows.map(({ row, key, label, icon, status, available }) => {
-            const five = row.windows.find((w) => windowLabel(w.label) === "5H");
-            const period =
-              row.windows.find((w) => windowLabel(w.label) === "7D") ??
-              row.windows.find((w) => windowLabel(w.label) === "Monthly");
-            const extra = row.windows.filter((w) => w !== five && w !== period);
-            const stale = isQuotaStale(row, time);
-            const lines = [];
-            if (five || period)
-              lines.push(
-                <>
-                  <td>{five ? <WindowValue window={five} now={time} /> : "—"}</td>
-                  <td>
-                    {period ? (
-                      <WindowValue
-                        window={period}
-                        now={time}
-                        badge={
-                          windowLabel(period.label) === "Monthly" ? (
-                            <abbr className="quota-period" title="Monthly">
-                              1M
-                            </abbr>
-                          ) : hasMonthly ? (
-                            <span className="quota-period">7D</span>
-                          ) : undefined
-                        }
-                      />
-                    ) : (
-                      "—"
-                    )}
-                  </td>
-                </>,
-              );
-            for (const w of extra)
-              lines.push(
-                <td colSpan={2}>
-                  {windowLabel(w.label)} <WindowValue window={w} now={time} />
-                </td>,
-              );
-            if (!available || !row.windows.length)
-              lines.push(
-                <td colSpan={2}>
-                  {status}
-                  {row.reason === "waiting for provider setup" && quota.setupCommand && (
-                    <>
-                      {" "}
-                      · <code>{quota.setupCommand}</code>
-                    </>
-                  )}
-                </td>,
-              );
-            return (
-              <tbody key={key}>
-                {lines.map((cells, i) => (
-                  <tr key={i}>
-                    {i === 0 && (
-                      <th
-                        scope="rowgroup"
-                        rowSpan={lines.length}
-                        title={label}
-                        aria-current={row.active || undefined}
-                      >
-                        {icon ? (
-                          <img
-                            className="quota-logo"
-                            alt={label}
-                            src={`icons/quota/${icon}.svg`}
-                            draggable={false}
-                          />
-                        ) : (
-                          label
-                        )}
-                        {stale && (
-                          <small title={"Updated " + formatShortDateTime(row.observedAt)}>
-                            Stale
-                          </small>
-                        )}
-                      </th>
-                    )}
-                    {cells}
-                  </tr>
-                ))}
-              </tbody>
-            );
-          })}
-        </table>
-      )}
+      {(visible) =>
+        visible && (
+          <Suspense fallback={null}>
+            <LazyQuotaDetails quota={quota} rows={rows} time={time} />
+          </Suspense>
+        )
+      }
     </SidebarPopover>
   );
 }

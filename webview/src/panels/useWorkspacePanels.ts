@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties } from "re
 import type { RawViewRequest } from "../ui/planSource";
 import { splitFileRef, type FileOpenOptions, type FileRef } from "../ui/fileRef";
 import type { RailItem } from "./Rail";
-import { panelWidth } from "./SidePanel";
+import { panelWidth } from "./sidePanelShared";
 import type { Project, Workspace } from "../domain/client";
 import { recordTelemetry } from "../ui/telemetry";
 import { PHONE } from "../ui/viewportFacts";

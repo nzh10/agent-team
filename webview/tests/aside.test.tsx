@@ -160,6 +160,7 @@ describe("Message-anchored Aside", () => {
       ...opts,
       noAside: opts.noAside ?? true,
     });
+    await act(() => vi.dynamicImportSettled());
     fireEvent.click(app.container.querySelector<HTMLButtonElement>("#msg-m1 .btn-aside")!);
     await act(() => vi.dynamicImportSettled());
     return app;
@@ -182,8 +183,10 @@ describe("Message-anchored Aside", () => {
         ),
       ),
     });
+    await act(() => vi.dynamicImportSettled());
     clickButton(app, "Expand");
     fireEvent.click(app.container.querySelector(".aside-card-body")!);
+    await act(() => vi.dynamicImportSettled());
     clickButton(app, "Add advisors");
     await act(() => vi.dynamicImportSettled());
     clickButton(app, /gemini 4 carbon/i);

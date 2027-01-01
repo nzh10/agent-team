@@ -17,7 +17,7 @@ import {
   type SendOutcome,
 } from "../domain/client";
 import { fitComposer } from "../viewport/fitComposer";
-import { restoreImages, uploadImages, uploadFile, type PendingImage } from "./uploadImage";
+import { restoreImages, type PendingImage } from "./uploadTypes";
 
 export type PendingAttachment =
   PendingImage | { kind: "file"; file: File | null; uploaded: MessageAttachment | null };
@@ -910,10 +910,15 @@ export class ComposerDraftStore {
     this.publishSnapshot();
     try {
       const pending = submitted.attachments.filter((a) => a.kind === "image");
+      const pendingFiles = submitted.attachments.filter((a) => a.kind === "file");
+      const needsUpload =
+        pendingFiles.length > 0 || (pending.length > 0 && submitted.annotations.length === 0);
+      const uploader = needsUpload ? await import("./uploadImage") : null;
       const uploads = await Promise.allSettled(
-        submitted.attachments
-          .filter((a) => a.kind === "file")
-          .map(async (attachment) => (attachment.uploaded ??= await uploadFile(attachment.file!))),
+        pendingFiles.map(
+          async (attachment) =>
+            (attachment.uploaded ??= await uploader!.uploadFile(attachment.file!)),
+        ),
       );
       for (const entry of uploads) {
         if (entry.status === "rejected") throw entry.reason;
@@ -924,7 +929,9 @@ export class ComposerDraftStore {
         const prepared = await prepareAnnotations(submitted.annotations, text, pending, usesPi);
         images.push(...prepared.images);
         text = prepared.text;
-      } else images.push(...(await uploadImages(pending, [], usesPi)).flat());
+      } else if (pending.length) {
+        images.push(...(await uploader!.uploadImages(pending, [], usesPi)).flat());
+      }
     } catch (e) {
       throw new Error(`Attachment upload failed: ${e instanceof Error ? e.message : String(e)}`);
     } finally {

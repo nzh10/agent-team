@@ -1,4 +1,4 @@
-import { useState, type ComponentProps } from "react";
+import { useCallback, useState, type ComponentProps } from "react";
 import { isImeKeyEvent } from "../ui/ime";
 import { Icon } from "../ui/Icon";
 import { DialogFrame } from "../workspace/DialogFrame";
@@ -8,12 +8,19 @@ import "./palette.css";
 
 const loadPalette = () => import("./CommandPalette");
 
-export function PaletteHost(
-  props: Omit<
-    ComponentProps<typeof import("./CommandPalette").default>,
-    "initial" | "picker" | "setPicker"
-  >,
-) {
+export function PaletteHost({
+  preloadPreview,
+  ...props
+}: Omit<
+  ComponentProps<typeof import("./CommandPalette").default>,
+  "initial" | "picker" | "setPicker"
+> & {
+  preloadPreview?: () => Promise<unknown>;
+}) {
+  const loader = useCallback(async () => {
+    const [mod] = await Promise.all([loadPalette(), preloadPreview?.()]);
+    return mod;
+  }, [preloadPreview]);
   const [picker, setPicker] = useState<Picker>();
   // Keep the modal and the first keystrokes while the search chunk loads.
   const [initial, setInitial] = useState(() => ({
@@ -50,7 +57,7 @@ export function PaletteHost(
       onEscape={picker ? () => setPicker(undefined) : props.onClose}
     >
       <LazyOverlay
-        loader={loadPalette}
+        loader={loader}
         holdLoading={initial.composing}
         properties={{ ...props, initial, picker, setPicker }}
         loading={

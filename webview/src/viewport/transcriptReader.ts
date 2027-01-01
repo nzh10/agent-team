@@ -1,5 +1,23 @@
-import { SearchHits } from "./searchHits";
+import type { SearchHits } from "./searchHits";
 import { revealMark, type ScrollMark } from "./revealMark";
+
+type SearchHitsCtor = typeof import("./searchHits").SearchHits;
+let searchHitsCtor: SearchHitsCtor | null = null;
+let searchHitsLoading: Promise<SearchHitsCtor> | null = null;
+function loadSearchHits(): Promise<SearchHitsCtor> {
+  if (searchHitsCtor) return Promise.resolve(searchHitsCtor);
+  searchHitsLoading ??= import("./searchHits").then(
+    ({ SearchHits }) => {
+      searchHitsCtor = SearchHits;
+      return SearchHits;
+    },
+    (error: unknown) => {
+      searchHitsLoading = null;
+      throw error;
+    },
+  );
+  return searchHitsLoading;
+}
 import type { KeyboardEvent, RefObject } from "react";
 import { projectAsideDisplayItems } from "../domain/client";
 import type { AsideJumpTarget, Message, Workspace } from "../domain/client";
@@ -57,6 +75,9 @@ export interface TranscriptReadingContext {
   connectionEpoch: number;
   historyWindow?: boolean;
   hasError: boolean;
+  // False while the lazy transcript renderer chunk is still loading for a
+  // non-empty workspace so layout reconciliation waits for real DOM rows.
+  rendererReady?: boolean;
   refreshPending?: (wsId: string) => boolean;
   loadMessages: (wsId: string, before?: number, pageSize?: number) => boolean;
   loadMessagesAfter?: (wsId: string, after: number, pageSize?: number) => boolean;
@@ -105,6 +126,7 @@ export class TranscriptReader {
   private tailSlack: TailSlack | null = null;
   private observer: ResizeObserver | undefined;
   private hits?: SearchHits;
+  private pendingSearchJump: PendingJump | null = null;
   private cancelPeek: (() => void) | null = null;
   private highlightTimer: ReturnType<typeof setTimeout> | undefined;
   private loadSync = { id: null as string | null, epoch: -1, ready: false, loaded: true };
@@ -129,12 +151,14 @@ export class TranscriptReader {
     this.cancelPeek = null;
   };
   cancelPendingJump = () => {
+    this.pendingSearchJump = null;
     this.clearPendingPeek();
     const jump = this.state.pendingJump;
     if (jump?.aroundRequested) this.ctx.cancelLoadingAround?.(jump.wsId);
     this.setState({ pendingJump: null });
   };
   dismissSearch = () => {
+    this.pendingSearchJump = null;
     this.hits?.dispose();
     this.hits = undefined;
     if (this.state.pendingJump?.query) this.cancelPendingJump();
@@ -147,6 +171,7 @@ export class TranscriptReader {
     if (this.hits.center(host, delta)) this.commitScroll(host, null, true, { following: false });
   };
   dispose() {
+    this.pendingSearchJump = null;
     this.clearPendingPeek();
     this.hits?.dispose();
     clearTimeout(this.highlightTimer);
@@ -164,12 +189,16 @@ export class TranscriptReader {
     return this.ctx.activeWs?.messages ?? NO_MESSAGES;
   }
 
+  private rowsReady(ws: Workspace | undefined = this.ctx.activeWs): ws is Workspace {
+    return !!ws?.messagesLoaded && (ws.messages.length === 0 || (this.ctx.rendererReady ?? true));
+  }
+
   private latestTailAheadNow() {
     const ws = this.ctx.activeWs;
     if (ws?.hasNewer) return true;
     const el = this.messagesContainerRef.current;
     const tail = this.win.contentRef.current?.lastElementChild;
-    const latest = ws?.messagesLoaded && ws.messages.at(-1);
+    const latest = this.rowsReady(ws) && ws.messages.at(-1);
     return !!(el && tail && latest && isTranscriptTailAhead(el, tail, latest.id));
   }
 
@@ -180,7 +209,7 @@ export class TranscriptReader {
   selectWindow() {
     const ws = this.ctx.activeWs;
     const wsId = ws?.id;
-    const msgs = ws?.messagesLoaded ? ws.messages : NO_MESSAGES;
+    const msgs = this.rowsReady(ws) ? ws.messages : NO_MESSAGES;
     const p = this.prepend;
     const prepend =
       p && p.wsId === wsId && p.firstId !== msgs[0]?.id && !p.position.following
@@ -204,7 +233,7 @@ export class TranscriptReader {
   private savePosition(following = this.state.following) {
     const ws = this.ctx.activeWs;
     const el = this.messagesContainerRef.current;
-    if (!el || !ws?.messagesLoaded || this.sessionId !== ws.id) return;
+    if (!el || !this.rowsReady(ws) || this.sessionId !== ws.id) return;
     const pos = rememberReadingPosition(el, following);
     if (!pos.following && pos.id)
       pos.timestamp = ws.messages.find((m) => `msg-${m.id}` === pos.id)?.timestamp;
@@ -421,8 +450,9 @@ export class TranscriptReader {
   onLayoutCommit() {
     const ws = this.ctx.activeWs;
     const msgs = this.messages;
+    const ready = this.rowsReady(ws);
     this.win.syncMounted(ws?.id, msgs, this.observer);
-    const lKey = [ws, this.ctx.connected, this.ctx.snapshotReady, this.win.geometry, msgs];
+    const lKey = [ws, this.ctx.connected, this.ctx.snapshotReady, ready, this.win.geometry, msgs];
     if (!sameKey(lKey, this.layoutKey)) {
       this.layoutKey = lKey;
       this.reconcileLayout();
@@ -432,7 +462,7 @@ export class TranscriptReader {
     const el = this.messagesContainerRef.current;
     if (
       el &&
-      ws?.messagesLoaded &&
+      ready &&
       this.sessionId === ws.id &&
       // A pending jump pins the target window. Tracking the old viewport
       // would request the tail again on every render while history loads.
@@ -450,7 +480,7 @@ export class TranscriptReader {
     const ws = this.ctx.activeWs;
     const msgs = this.messages;
     const el = this.messagesContainerRef.current;
-    if (!el || !ws?.messagesLoaded) {
+    if (!el || !this.rowsReady(ws)) {
       this.sessionId = null;
       return this.syncLatest();
     }
@@ -564,15 +594,40 @@ export class TranscriptReader {
     const ws = this.ctx.activeWs;
     const scroller = this.messagesContainerRef.current;
     if (!ws || !scroller?.contains(el)) return;
+    const jump = this.state.pendingJump;
+    const wantsHits = !!jump?.query && (!jump.asideId || !!opts.highlightAsideMsgId);
+    if (wantsHits && !searchHitsCtor) {
+      if (this.pendingSearchJump !== jump) {
+        this.pendingSearchJump = jump;
+        void loadSearchHits().then(
+          () => {
+            if (this.pendingSearchJump === jump) {
+              this.pendingSearchJump = null;
+              if (this.state.pendingJump === jump) this.setState({ pendingJump: { ...jump } });
+            }
+          },
+          () => {
+            if (this.pendingSearchJump === jump) {
+              this.pendingSearchJump = null;
+              if (this.state.pendingJump === jump) {
+                this.ctx.setNotice("Could not load search highlights.");
+                this.setState({ pendingJump: { ...jump, query: undefined } });
+              }
+            }
+          },
+        );
+      }
+      return;
+    }
+    this.pendingSearchJump = null;
     this.tailSlack?.finishMotions();
     this.tailSlack?.clear();
     const before = scroller.scrollTop;
     if (opts.focus) el.focus({ preventScroll: true });
-    const jump = this.state.pendingJump;
-    if (jump?.query && (!jump.asideId || opts.highlightAsideMsgId)) {
-      this.hits = new SearchHits(
+    if (wantsHits && searchHitsCtor) {
+      this.hits = new searchHitsCtor(
         el,
-        jump.query,
+        jump.query!,
         (index, count) => this.setState({ search: { index, count, target: jump } }),
         this.dismissSearch,
       );
@@ -612,7 +667,7 @@ export class TranscriptReader {
     if (!jump) return;
     if (this.ctx.activeWsId !== jump.wsId) return this.cancelPendingJump();
     const ws = this.ctx.activeWs;
-    if (!ws?.messagesLoaded) return;
+    if (!this.rowsReady(ws)) return;
     // Wait for the destination workspace before writing its earlier-turn fold.
     if (jump.asideId && !jump.asideExpanded && this.asideById(jump.asideId)) {
       this.ctx.expandAside?.(jump.asideId);
@@ -730,7 +785,7 @@ export class TranscriptReader {
 
   private pageRootJump(jump: PendingJump) {
     const ws = this.ctx.activeWs;
-    if (!ws?.messagesLoaded) return;
+    if (!this.rowsReady(ws)) return;
     if (!this.ctx.connected || !this.ctx.snapshotReady || ws.loadingOlder || ws.loadingAround)
       return;
     // Anchored window jump: one O(1) round-trip centered on the target without pulling
@@ -858,6 +913,7 @@ export class TranscriptReader {
       this.commitScroll(el, null, true);
     }
     this.dismissSearch();
+    if (options?.query) void loadSearchHits().catch(() => {});
     // For same-workspace jumps, reveal the target before the first layout pass.
     const asideId = options?.asideId;
     const asideExpanded = !!asideId && this.ctx.activeWsId === wsId;

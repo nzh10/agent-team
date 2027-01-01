@@ -144,7 +144,7 @@ export async function runDemoBrowserSuite(options: DemoSuiteOptions = {}) {
     await page.locator(".search-bar").click();
     const suggestions = page.getByRole("option");
     await visible(suggestions.filter({ hasText: "基本准确，两处过时" }));
-    const preview = page.getByRole("region", { name: "Session preview" });
+    const preview = page.getByRole("region", { name: "Result preview" });
     await visible(preview.getByText("README 里的部署一节还准确吗？"));
     await page.keyboard.press("ArrowDown");
     await visible(preview.getByText(/唤醒时间用 CLI/));
@@ -232,6 +232,7 @@ export async function runDemoBrowserSuite(options: DemoSuiteOptions = {}) {
     const searchHit = page.getByRole("option").filter({ hasText: "parser crash" }).first();
     await visible(searchHit.getByRole("img", { name: "Ayanami" }), 10_000);
     await searchHit.click({ timeout: 10_000 });
+    await page.keyboard.press("Enter");
     await transcript("TemplateResolver::resolve");
     await hidden(searchInput);
     await page.waitForFunction((needle) => {

@@ -21,7 +21,7 @@ import { AgentAvatar, Avatar } from "../workspace/avatar";
 import { AgentHeading, MessageStatus, ReplyAvatar } from "./AgentMessageHeader";
 import { PendingDeliveryStatus, QueuedBadge } from "./QueuedDelivery";
 import { LazyOverlay } from "../workspace/LazyOverlay";
-import { SessionLinkContext } from "./TimelineBanners";
+import { SessionLinkContext } from "./sessionLinks";
 import { timelineBlocks } from "./events";
 import { LocalDayContext, parseLocalDayKey } from "./localDay";
 import { MdBlock, StreamingMdBlock } from "./markdown";
@@ -38,7 +38,8 @@ export { originLabel } from "../domain/client";
 export { EventItem } from "./EventItem";
 export { chipLabelFor } from "./toolPresentation";
 export { MessageBoundary } from "./MessageBoundary";
-export { BannerItem, SessionLinkContext } from "./TimelineBanners";
+export { BannerItem } from "./TimelineBanners";
+export { SessionLinkContext } from "./sessionLinks";
 export { SubAgentItem } from "./TimelineCards";
 
 function MessageImages({ images }: { images: NonNullable<Message["images"]> }) {

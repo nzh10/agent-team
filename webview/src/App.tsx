@@ -1,7 +1,7 @@
 import { archiveBlocker } from "../../shared/workspace-types";
 import type { SearchScope } from "./domain/client";
 import { uiUrl } from "./ui/builds";
-import { copyText } from "./ui/clipboard";
+import { copyText } from "./ui/copyText";
 import { Toast, type Notice } from "./ui/Toast";
 import { suppressMotionUntilPointerEnd } from "./ui/useExitMotion";
 import {
@@ -15,8 +15,9 @@ import {
   type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
-import { SessionLinkContext } from "./chat/messages";
-import { SessionPeek, type Peek } from "./sidebar/AgentStack";
+import { SessionLinkContext } from "./chat/sessionLinks";
+import { preloadTranscriptMessages } from "./shell/transcriptLoader";
+import { preloadSessionPeekRows, SessionPeek, type Peek } from "./sidebar/AgentStack";
 import { useAttention } from "./workspace/attention";
 import { MobileMenuButton } from "./sidebar/MobileMenuButton";
 import { SidebarPane, UsageOverlayHost } from "./shell/SidebarPane";
@@ -140,6 +141,9 @@ const NOOP_SHELL_ACTIONS: WorkspaceShellActions = {
 
 function AppShell() {
   const client = useServerClient();
+  useEffect(() => {
+    void preloadTranscriptMessages().catch(() => {});
+  }, []);
   const [notice, setNotice] = useState<Notice | null>(null);
   const clearNotice = useCallback(() => setNotice(null), []);
   useEffect(() => {
@@ -640,6 +644,7 @@ function AppShell() {
         {!hasActiveWs && <div className="toasts">{toasts}</div>}
         {palette && (
           <PaletteHost
+            preloadPreview={preloadSessionPeekRows}
             initialScope={palette.scope}
             onQuote={(value) => shellActionsRef.current.quote(value)}
             renderPreview={(ws, choose, hitIds) => (

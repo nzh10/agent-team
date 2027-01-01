@@ -44,11 +44,10 @@ import { ExtensionNotices, ExtensionUi } from "../workspace/ExtensionUi";
 import { agentQueues, canInterruptTurn } from "../workspace/agents";
 import { AgentAvatar, Avatar } from "../workspace/avatar";
 import { shortModel } from "../workspace/models";
-import { AsideComposerBar, useAsideScope } from "./AsideComposerBar";
 import { PenTools } from "./PenTools";
-import { SchedulePopover } from "./SchedulePopover";
 import { SendAvatar } from "./SendAvatar";
 import { StopControl } from "./StopControl";
+import { useAsideScope } from "./useAsideScope";
 import type { ComposerDraftStore, ComposerDraftTarget } from "./draftStore";
 import { useComposerDraftState } from "./useComposerDraft";
 
@@ -62,6 +61,12 @@ function loadCaptureTools() {
 const CaptureTools = lazy(loadCaptureTools);
 const AsideModelList = lazy(async () => ({
   default: (await import("./AsideModelList")).AsideModelList,
+}));
+const LazyAsideComposerBar = lazy(async () => ({
+  default: (await import("./AsideComposerBar")).AsideComposerBar,
+}));
+const LazySchedulePopover = lazy(async () => ({
+  default: (await import("./SchedulePopover")).SchedulePopover,
 }));
 
 function blurActiveTextInput() {
@@ -1040,24 +1045,26 @@ export const ChatComposer = memo(function ChatComposer({
         }}
       >
         {inAsideScope && asideScope && (
-          <AsideComposerBar
-            asideScope={asideScope}
-            resolvedAside={resolvedAside}
-            projectSealed={projectSealed}
-            anchorMessageId={anchorMessageId}
-            inviting={asideInviting}
-            onJumpToMessage={onJumpToMessage}
-            onSelectAsideAgent={selectAsideAgent}
-            onTogglePicker={(open) => {
-              if (asideInviting) return;
-              if (open) dismissSuggestions();
-              if (draftTarget) draftStore.setAsidePickerOpen(draftTarget, open);
-            }}
-            onExitAsideScope={() => {
-              if (asideInviting) return;
-              handleExitAsideScope();
-            }}
-          />
+          <Suspense fallback={null}>
+            <LazyAsideComposerBar
+              asideScope={asideScope}
+              resolvedAside={resolvedAside}
+              projectSealed={projectSealed}
+              anchorMessageId={anchorMessageId}
+              inviting={asideInviting}
+              onJumpToMessage={onJumpToMessage}
+              onSelectAsideAgent={selectAsideAgent}
+              onTogglePicker={(open) => {
+                if (asideInviting) return;
+                if (open) dismissSuggestions();
+                if (draftTarget) draftStore.setAsidePickerOpen(draftTarget, open);
+              }}
+              onExitAsideScope={() => {
+                if (asideInviting) return;
+                handleExitAsideScope();
+              }}
+            />
+          </Suspense>
         )}
         {isBundledQuote && draftTarget && quotedMsg && (
           <div className="quote-bar-bundle" role="region" aria-label="Quoted aside conclusions">
@@ -1316,17 +1323,19 @@ export const ChatComposer = memo(function ChatComposer({
             <Icon name="mic" />
           </button>
           {!!visibleSchedules?.length && (
-            <SchedulePopover
-              key={`schedules:${workspace.id}`}
-              schedules={visibleSchedules}
-              agents={agents}
-              disabled={!connected || projectSealed}
-              onAction={(type, id) => {
-                if (!client.actOnSchedule(type, workspace.id, id)) {
-                  client.showError("Not connected. Reconnect and try again.");
-                }
-              }}
-            />
+            <Suspense fallback={null}>
+              <LazySchedulePopover
+                key={`schedules:${workspace.id}`}
+                schedules={visibleSchedules}
+                agents={agents}
+                disabled={!connected || projectSealed}
+                onAction={(type, id) => {
+                  if (!client.actOnSchedule(type, workspace.id, id)) {
+                    client.showError("Not connected. Reconnect and try again.");
+                  }
+                }}
+              />
+            </Suspense>
           )}
           {!projectSealed && (
             <StopControl

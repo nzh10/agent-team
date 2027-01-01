@@ -1,45 +1,16 @@
 import { isUploadImage } from "../../../shared/ws-protocol";
 import type { MessageAttachment } from "../domain/client";
+import { restoreImages, type PendingImage, type UploadPart as Part } from "./uploadTypes";
+
+export { restoreImages, type PendingImage };
 
 const PART_BYTES = 3_700_000;
 const PI_BYTES = 12 * 1024 * 1024;
 type Rect = { x: number; y: number; width: number; height: number };
-type Part = { name: string; blob?: Blob; uploaded?: MessageAttachment };
-export type PendingImage = { kind: "image"; preview: string; name: string } & (
-  { file: File } | { file: null; parts: Part[] }
-);
 
 // The File survives draft edits and moves, including Box picks. Keep successful
 // part URLs across a failed upload or send, but never beyond the source's lifetime.
 const encoded = new WeakMap<File, Part[]>();
-
-export function restoreImages(images: MessageAttachment[]): PendingImage[] {
-  const result: PendingImage[] = [];
-  for (let i = 0; i < images.length;) {
-    const first = images[i];
-    const start = /^(.+) \(1\/([2-8])\)\.(?:jpg|png)$/.exec(first.name);
-    const count = Number(start?.[2] ?? 1);
-    let run = images.slice(i, i + count);
-    if (
-      start &&
-      (run.length !== count ||
-        !run.every(({ name }, j) => {
-          const stem = `${start[1]} (${j + 1}/${count})`;
-          return name === `${stem}.jpg` || name === `${stem}.png`;
-        }))
-    )
-      run = [first];
-    result.push({
-      kind: "image",
-      file: null,
-      preview: first.url,
-      name: run.length > 1 ? start![1] : first.name,
-      parts: run.map((uploaded) => ({ name: uploaded.name, uploaded })),
-    });
-    i += run.length;
-  }
-  return result;
-}
 
 export async function cropImage(img: HTMLImageElement, rect: Rect, name: string) {
   const { draw, slice } = await import("./imageEncoding");

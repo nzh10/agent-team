@@ -14,7 +14,7 @@ import type { FileView } from "../../../shared/repo-files";
 import type { QuotedComposerMessage } from "../composer/draftStore";
 import type { Message, SearchHit, Workspace } from "../domain/client";
 import { useServerClient, useServerSelector } from "../state/serverContext";
-import { copyText } from "../ui/clipboard";
+import { copyText } from "../ui/copyText";
 import { CopyButton } from "../ui/CopyButton";
 import { Icon } from "../ui/Icon";
 import { workspaceStatus } from "../workspace/agents";

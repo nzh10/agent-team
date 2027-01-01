@@ -29,9 +29,10 @@ function checkBuildBoundaries() {
   const assets = join(WEB_DIR, "assets");
   const entry = initial.find((name) => name.startsWith("index-"));
   expect(entry).toBeDefined();
-  expect(initial).toEqual(expect.arrayContaining([expect.stringMatching(/^markdown-vendor-/)]));
   const emitted = readdirSync(assets);
   for (const prefix of [
+    "TranscriptMessages",
+    "markdown-vendor",
     "BoardPage",
     "UsageDashboard",
     "mermaidRenderer",

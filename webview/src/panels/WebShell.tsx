@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { RECONNECT_DELAY_MS, resolveWsUrl } from "../state/wsTransport";
-import { copyText } from "../ui/clipboard";
+import { copyText } from "../ui/copyText";
 import { ConfirmDialog } from "../workspace/dialogs";
 import "./web-shell.css";
 

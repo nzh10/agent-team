@@ -1,12 +1,9 @@
 import { ExcerptSearch } from "./markdown";
 import { Icon } from "../ui/Icon";
 import { isSelectionOverlayActive, isSelectionOverlayTarget } from "../ui/selectionOverlay";
-import { messageProse } from "../../../shared/reply-workflow";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
-  isAcceptedAsideReply,
   projectAsideDisplayItems,
-  type AgentInfo,
   type AsideDisplayItem,
   type AsideQuoteSource,
   type Message,
@@ -14,90 +11,15 @@ import {
 } from "../domain/client";
 import type { RawViewRequest } from "../ui/planSource";
 import { useConnectionStatus, useServerClient, useServerSelector } from "../state/serverContext";
-import { AgentAvatar } from "../workspace/avatar";
+import { AsideAvatars, asideBundle } from "./asideSummary";
 import { AsideTurnRow, isAdvisorStreaming } from "./AsideTurnRow";
 import type { AsideJumpTarget } from "./MessageActions";
 import { TranscriptChoiceScope, useTranscriptChoice } from "./transcriptChoices";
 import { ChatFoldBody, useChatFold } from "./useChatFold";
 
+export { AsideAvatars, asideBundle } from "./asideSummary";
+
 const FOLD_THRESHOLD = 4;
-
-export function asideBundle(aside: Workspace) {
-  const latestByAgent = new Map<string, Message>();
-  for (const m of aside.messages) {
-    if (m.agentId && isAcceptedAsideReply(m)) {
-      latestByAgent.set(m.agentId, m);
-    }
-  }
-  const lastReplies = Object.values(aside.aside?.lastReplyByAdvisor ?? {});
-  const contextModeFor = (agentId: string) => aside.aside?.advisors[agentId]?.contextMode;
-  const sources: AsideQuoteSource[] = [];
-  const seenAgentIds = new Set<string>();
-  for (const agent of aside.agents) {
-    const contextMode = contextModeFor(agent.id);
-    const msg = latestByAgent.get(agent.id);
-    const reply = lastReplies.find((r) => r.agentId === agent.id);
-    // A reconnect can refresh the summary before the cached transcript page.
-    if (msg && (!reply?.preview || msg.id === reply.messageId || msg.timestamp > reply.timestamp)) {
-      seenAgentIds.add(agent.id);
-      sources.push({
-        workspaceId: aside.id,
-        messageId: msg.id,
-        agentId: agent.id,
-        agentName: agent.name,
-        agentAvatar: agent.avatar,
-        agentColor: agent.color,
-        content: messageProse(msg),
-        ...(contextMode ? { contextMode } : {}),
-      });
-      continue;
-    }
-    if (reply?.preview) {
-      seenAgentIds.add(agent.id);
-      sources.push({
-        workspaceId: aside.id,
-        messageId: reply.messageId,
-        agentId: reply.agentId,
-        agentName: agent.name,
-        agentAvatar: agent.avatar,
-        agentColor: agent.color,
-        content: reply.preview,
-        ...(contextMode ? { contextMode } : {}),
-      });
-    }
-  }
-  for (const reply of lastReplies) {
-    if (!reply.preview || seenAgentIds.has(reply.agentId)) continue;
-    seenAgentIds.add(reply.agentId);
-    const contextMode = contextModeFor(reply.agentId);
-    sources.push({
-      workspaceId: aside.id,
-      messageId: reply.messageId,
-      agentId: reply.agentId,
-      agentName: reply.agentName,
-      ...(reply.agentAvatar && { agentAvatar: reply.agentAvatar }),
-      ...(reply.agentColor && { agentColor: reply.agentColor }),
-      content: reply.preview,
-      ...(contextMode ? { contextMode } : {}),
-    });
-  }
-  const all = sources.length > 1;
-  return {
-    sources,
-    label: all ? "Quote all aside conclusions" : "Quote aside conclusion",
-    icon: all ? "quoteAll" : "quote",
-  } as const;
-}
-
-export function AsideAvatars({ agents }: { agents: readonly AgentInfo[] }) {
-  return (
-    <span className="aside-avatars">
-      {agents.slice(0, 4).map((a) => (
-        <AgentAvatar key={a.id} agent={a} size={20} inline />
-      ))}
-    </span>
-  );
-}
 
 export interface AsideCardProps {
   aside: Workspace;

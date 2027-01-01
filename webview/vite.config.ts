@@ -79,7 +79,7 @@ export default defineConfig({
             },
             {
               name: "markdown-vendor",
-              test: /[\\/]node_modules[\\/](?:react-markdown|remark-(?:parse|rehype|gfm|cjk-friendly)|micromark-extension-gfm|mdast-util-gfm|turndown)[\\/]/,
+              test: /[\\/]node_modules[\\/](?:react-markdown|remark-(?:parse|rehype|gfm|cjk-friendly)|micromark-extension-gfm|mdast-util-gfm)[\\/]/,
               includeDependenciesRecursively: true,
             },
             {

@@ -1,4 +1,4 @@
-import { createContext, memo, useContext } from "react";
+import { memo, useContext } from "react";
 import { Icon, type IconName } from "../ui/Icon";
 import { formatScheduleTime } from "../ui/format";
 import type { StreamEvent } from "../domain/client";
@@ -97,13 +97,8 @@ export const BannerItem = memo(function BannerItem({
   );
 });
 
-// Sessions and projects named in the chat (a panel action's target): their
-// names as they are now, and a session opened on a click.
-export interface SessionLinks {
-  open?: (workspaceId: string) => void;
-  nameOf?: (id: string) => string | undefined;
-}
-export const SessionLinkContext = createContext<SessionLinks>({});
+import { SessionLinkContext, type SessionLinks } from "./sessionLinks";
+export { SessionLinkContext, type SessionLinks };
 
 const ACTION_LABEL: Record<string, { pending: string; failed: string; done: string }> = {
   start_session: { pending: "Starting session…", failed: "Start failed", done: "New session" },
