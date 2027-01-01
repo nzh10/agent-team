@@ -68,6 +68,9 @@ export const ACTIVE_TELEMETRY_ACTIONS = [
   "dialog.add_session",
   "dialog.respond",
   "needs.dismiss",
+  "needs.enter",
+  "needs.open",
+  "needs.clear",
 ] as const;
 // Older clients and stored history still use these names.
 export const LEGACY_TELEMETRY_ACTIONS = [
@@ -111,6 +114,20 @@ export const NEEDS_DISMISS_DIALOG_METHODS = [
   "input",
   "editor",
 ] as const;
+export const NEEDS_LIFECYCLE_STAGES = ["enter", "open", "clear"] as const;
+export const NEEDS_OPEN_SOURCES = ["sidebar", "palette"] as const;
+export const NEEDS_CLEAR_REASONS = [
+  "answered",
+  "cancelled",
+  "timeout",
+  "viewed",
+  "replied",
+  "recovered",
+  "finished",
+  "archived",
+  "dismissed",
+  "other",
+] as const;
 
 export type TelemetryLayout = (typeof TELEMETRY_LAYOUTS)[number];
 export type TelemetryOutcome = (typeof TELEMETRY_OUTCOMES)[number];
@@ -120,6 +137,9 @@ export type NeedsDismissRole = (typeof NEEDS_DISMISS_ROLES)[number];
 export type NeedsDismissReason = (typeof NEEDS_DISMISS_REASONS)[number];
 export type NeedsDismissWorkspaceState = (typeof NEEDS_DISMISS_WORKSPACE_STATES)[number];
 export type NeedsDismissDialogMethod = (typeof NEEDS_DISMISS_DIALOG_METHODS)[number];
+export type NeedsLifecycleStage = (typeof NEEDS_LIFECYCLE_STAGES)[number];
+export type NeedsOpenSource = (typeof NEEDS_OPEN_SOURCES)[number];
+export type NeedsClearReason = (typeof NEEDS_CLEAR_REASONS)[number];
 
 // Structured local-debug context for `needs.dismiss`: opaque IDs and state
 // enums only — no display names, chat text, or filesystem paths.
@@ -139,12 +159,37 @@ export interface NeedsDismissalDetail {
   idle_ms: number;
 }
 
+// Structured lifecycle context for `needs.enter`, `needs.open`, and `needs.clear`:
+// opaque IDs, closed enums, and durations only — no display names, chat text, or paths.
+export interface NeedsLifecycleDetail {
+  episode_id: string;
+  workspace_id: string;
+  project_id: string | null;
+  role: NeedsDismissRole;
+  reasons: NeedsDismissReason[];
+  workspace_state: NeedsDismissWorkspaceState;
+  unread: number;
+  is_active: boolean;
+  pending_lead_review: boolean;
+  has_terminal_failure: boolean;
+  failed_aside_count: number;
+  missed_count: number;
+  dialog_methods: NeedsDismissDialogMethod[];
+  source?: NeedsOpenSource;
+  wait_ms?: number;
+  clear_reason?: NeedsClearReason;
+  dwell_ms?: number;
+  open_to_clear_ms?: number | null;
+  was_opened?: boolean;
+}
+
 export interface TelemetryEvent {
   ts: number;
   layout: TelemetryLayout;
   action: TelemetryAction;
   outcome: TelemetryOutcome;
   detail?: NeedsDismissalDetail;
+  needs?: NeedsLifecycleDetail;
   search?: SearchDetail;
 }
 

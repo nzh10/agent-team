@@ -1267,68 +1267,150 @@ describe("a worker that goes idle without reporting", () => {
     expect(workerReports[2].queuedEnvelope?.text).toContain("Progress:\n\nREADME half done");
   });
 
-  it("clears awaitsUser in a multi-agent worker once finish_task succeeds, and re-arms on later user turns", async () => {
-    const { w, say, endTurn, restart, host, shown, endAndSettle, reportFinish } = await started();
+  it("clears awaitsUser on user takeover, finish_task, Stop, or archive and never flags direct human turns", async () => {
+    const { w, say, endTurn, ask, restart, host, shown, endAndSettle, reportFinish } =
+      await started();
 
     host.addAgent(w, "Allen", "gpt-6-astra", "b", "c");
     const [, allenEntry] = [...w.agents.values()];
     const allen = allenEntry.session as FakeSession;
 
-    // Primary asks a question, then user consults a second agent who replies
-    // without finish_task, then user tells the primary to finish.
+    // Lead-assigned turn stopping without finish_task enters Review.
     say("Here is my plan. Thoughts?");
     endTurn(w);
     expect(awaitsUser(w)).toBe(true);
-    // Assignment admission and delivery also publish workspace updates.
     expect(shown()).toEqual([
       [false, true],
       [false, true],
       [true, true],
     ]);
 
+    // Direct user chat takes over, clears prior Review, and never sets Review.
     await w.sendMessage("@Allen review this");
+    expect(awaitsUser(w)).toBe(false);
     allen.emit("event", { kind: "text_delta", content: "Looks solid." });
     endSessionTurn(allen);
-    expect(awaitsUser(w)).toBe(true);
+    expect(awaitsUser(w)).toBe(false);
 
     await w.sendMessage("LGTM, go ahead");
     await reportFinish("ft1", "done");
     await endAndSettle();
     expect(awaitsUser(w)).toBe(false);
-    expect(shown()).toEqual([
-      [false, true],
-      [false, true],
-      [true, true],
-      [false, true],
-      [false, false],
-    ]);
 
-    // A targeted local slash command (@Allen /usage) after finish_task is not
-    // mistaken for a new user turn after restart.
+    // Neither local slash commands nor new direct human turns after finish_task
+    // ever set awaitsUser (live or after restart).
     await w.sendMessage("@Allen /usage");
     const afterFinish = restart(w);
     expect(awaitsUser(afterFinish)).toBe(false);
 
-    // A new user message AFTER a successful finish_task re-arms awaitsUser
-    // (both live and after restart), even when handled by the second agent.
     const [, allenAfter] = [...afterFinish.agents.values()];
     const allenRestarted = allenAfter.session as FakeSession;
     await afterFinish.sendMessage("@Allen one more check?");
     allenRestarted.emit("event", { kind: "text_delta", content: "Looks good, merge it?" });
     endSessionTurn(allenRestarted);
-    expect(awaitsUser(afterFinish)).toBe(true);
-    const afterFollowUp = restart(afterFinish);
-    expect(awaitsUser(afterFollowUp)).toBe(true);
+    expect(awaitsUser(afterFinish)).toBe(false);
+    const afterHuman = restart(afterFinish);
+    expect(awaitsUser(afterHuman)).toBe(false);
+
+    // A Lead follow-up that stops without finish_task enters Review;
+    // manual Stop / interrupted never enters Review.
+    await ask("Double check edge cases");
+    await vi.advanceTimersByTimeAsync(START_SPACING_MS);
+    const liveWorker = host.workspace(w.id)!;
+    // Interrupted Lead turn must never set needsReview.
+    const s = liveWorker.resolveAgent()!.session as FakeSession;
+    endSessionTurn(s, { interrupted: true });
+    expect(awaitsUser(liveWorker)).toBe(false);
+
+    // Clean unstopped Lead follow-up without finish_task sets Review, and
+    // archiving clears it permanently so unarchive never resurrects it.
+    await ask("Verify metrics");
+    await vi.advanceTimersByTimeAsync(START_SPACING_MS);
+    s.emit("event", {
+      kind: "text_delta",
+      content: "Checked metrics without calling finish_task.",
+    });
+    endTurn(liveWorker);
+    expect(awaitsUser(liveWorker)).toBe(true);
+    liveWorker.settleForArchive();
+    liveWorker.archivedAt = Date.now();
+    expect(awaitsUser(liveWorker)).toBe(false);
+    liveWorker.archivedAt = null;
+    expect(awaitsUser(liveWorker)).toBe(false);
+  });
+
+  it("evaluates workerNeedsReview strictly on the latest settled turn and ignores stale historical flags", async () => {
+    const { w, say, endTurn, ask } = await started();
+    say("Paused for review");
+    endTurn(w);
+    expect(awaitsUser(w)).toBe(true);
+    const firstInput = w.messages.find((m) => m.workerInput)!;
+    expect(firstInput.workerInput?.needsReview).toBe(true);
+
+    // Even if a stale historical message still carries needsReview: true on disk,
+    // a newer completed direct user turn means the latest turn does not need review.
+    await w.sendMessage("I will handle it from here");
+    endTurn(w);
+    firstInput.workerInput!.needsReview = true;
+    expect(awaitsUser(w)).toBe(false);
+
+    // And even if a legacy disk direct-user message carries needsReview: true as
+    // the latest turn, direct human turns are ineligible for Review.
+    const latestHuman = [...w.messages].reverse().find((m) => m.workerInput)!;
+    expect(latestHuman.from).toBeUndefined();
+    latestHuman.workerInput!.needsReview = true;
+    expect(awaitsUser(w)).toBe(false);
+
+    // A fresh Lead follow-up stopping quietly still surfaces Review cleanly.
+    await ask("Re-check after fix");
+    await vi.advanceTimersByTimeAsync(START_SPACING_MS);
+    say("Done checking");
+    endTurn(w);
+    expect(awaitsUser(w)).toBe(true);
+  });
+
+  it("never recreates Review when reporting is disabled mid-turn and later re-enabled", async () => {
+    const { w, host, manager, say, endTurn, ask, restart } = await started();
+
+    // Disable reporting while the initial Lead assignment is still running.
+    manager.setReporting(w.id, false);
+    say("Finished after reporting was turned off.");
+    endTurn(w);
+    expect(awaitsUser(w)).toBe(false);
+    expect(manager.attentionState(w).needsReview).toBe(false);
+
+    // Re-enabling reporting must NOT resurrect the retired in-flight assignment.
+    manager.setReporting(w.id, true);
+    expect(awaitsUser(w)).toBe(false);
+    expect(manager.attentionState(w).needsReview).toBe(false);
+    const afterRestart = restart(w);
+    expect(awaitsUser(afterRestart)).toBe(false);
+
+    // Same for an unbound Lead follow-up disabled mid-turn.
+    await ask("Quick follow-up");
+    await vi.advanceTimersByTimeAsync(START_SPACING_MS);
+    const live = host.workspace(w.id)!;
+    manager.setReporting(live.id, false);
+    (live.resolveAgent()!.session as FakeSession).emit("event", {
+      kind: "text_delta",
+      content: "Done with follow-up.",
+    });
+    endTurn(live);
+    manager.setReporting(live.id, true);
+    expect(manager.attentionState(live).needsReview).toBe(false);
   });
 
   it("counts a fresh decision over a pending review only once", async () => {
     const { w, manager, session, say, endTurn } = await started();
+    const taskId = w.messages.find((m) => m.workerInput)!.id;
     say("Done — thoughts?");
     endTurn(w);
     expect(manager.attentionState(w)).toEqual({
       pendingDecision: false,
       needsReview: true,
+      needsReviewId: taskId,
       pendingLeadReview: false,
+      reviewStatus: undefined,
     });
     const before = w.unseen;
     session(w).emit("ui_dialog_request", {
@@ -1342,7 +1424,9 @@ describe("a worker that goes idle without reporting", () => {
     expect(manager.attentionState(w)).toEqual({
       pendingDecision: true,
       needsReview: true,
+      needsReviewId: taskId,
       pendingLeadReview: false,
+      reviewStatus: undefined,
     });
     expect(w.unseen).toBe(before + 1);
   });

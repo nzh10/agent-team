@@ -224,6 +224,7 @@ function sameAgentsPanelSessions(a: Workspace[], b: Workspace[]): boolean {
           w.projectLink === other.projectLink &&
           w.pendingDecision === other.pendingDecision &&
           w.needsReview === other.needsReview &&
+          w.needsReviewId === other.needsReviewId &&
           w.pendingLeadReview === other.pendingLeadReview &&
           w.reviewAssignments === other.reviewAssignments &&
           w.pendingReviewItems === other.pendingReviewItems &&
@@ -1174,14 +1175,14 @@ export const WorkspaceView = memo(function WorkspaceView({
 
   // Merely having the session open does not read a result below the reader.
   const attended = usePageAttended() && !drawerOpen;
-  const activeUnread = activeWs?.unread ?? 0;
+  const activeNeedsSeen = (activeWs?.unread ?? 0) > 0 || Boolean(activeWs?.needsReview);
   const resolvedWorkspaceId = activeWs?.id;
   useEffect(() => {
     if (
       resolvedWorkspaceId &&
       selectedWsId.current === resolvedWorkspaceId &&
       activeLoaded &&
-      activeUnread > 0 &&
+      activeNeedsSeen &&
       attended &&
       connected &&
       !boardProjectId &&
@@ -1193,7 +1194,7 @@ export const WorkspaceView = memo(function WorkspaceView({
     resolvedWorkspaceId,
     selectedWsId,
     activeLoaded,
-    activeUnread,
+    activeNeedsSeen,
     attended,
     connected,
     boardProjectId,

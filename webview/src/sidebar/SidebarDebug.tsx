@@ -1,15 +1,16 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { SystemStatus } from "../domain/client";
 import { formatBytes } from "../ui/format";
 import { Icon } from "../ui/Icon";
 import { VoiceSettings } from "./VoiceSettings";
 import { BrowserBridgeStatus } from "./BrowserBridgeStatus";
-import { Previews } from "./Previews";
 import { Appearance } from "./Appearance";
 import { SidebarDisclosure } from "./SidebarDisclosure";
 import { quotaTone } from "./quota";
 import { usePush } from "./usePush";
 import { FeedbackButton, type ActionStatus } from "./FeedbackButton";
+
+const Previews = lazy(() => import("./Previews").then((module) => ({ default: module.Previews })));
 
 const STATUS_COLORS = { danger: "var(--error)", warn: "var(--warning)", normal: "var(--accent)" };
 
@@ -224,7 +225,11 @@ export function SidebarDebug({
         role="group"
         aria-label="Debug tools"
       >
-        <Previews sidebarOpen={sidebarOpen} />
+        {debugOpen && (
+          <Suspense fallback={null}>
+            <Previews sidebarOpen={sidebarOpen} />
+          </Suspense>
+        )}
         <FeedbackButton
           icon="testPush"
           label="Send test push"

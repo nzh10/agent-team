@@ -564,13 +564,16 @@ export class WsMessageRouter {
           .catch((e: unknown) => wsHub.sendError(ws, `Stop failed: ${errorMessage(e)}`));
       }
 
-      // A client showed the session: its messages are read on every device.
+      // A client showed the session: its messages are read on every device
+      // and any pending reporting-worker `Review` cue clears permanently.
       case "mark_seen": {
         if (!workspace) return;
-        if (workspace.unseen) {
+        const clearedReview = workspace.clearNeedsReview();
+        if (workspace.unseen || clearedReview) {
           workspace.unseen = 0;
           residency.schedule(workspace.id);
         }
+        if (clearedReview) projects?.showAwaiting(workspace);
         return wsHub.broadcastUI({ type: "workspace_seen", workspaceId: workspace.id });
       }
 

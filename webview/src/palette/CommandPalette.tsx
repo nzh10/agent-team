@@ -57,6 +57,7 @@ interface Props {
   renderPreview: (ws: Workspace, choose: () => void, hitIds: ReadonlySet<string>) => ReactNode;
   actions: PaletteAction[];
   needs: Attention["items"];
+  onOpenNeed?: Attention["openNeed"];
   focusSearch: boolean;
   onWorkspaces?: () => void;
   initialScope?: SearchScope;
@@ -128,6 +129,7 @@ export default function CommandPalette({
   renderPreview,
   actions,
   needs,
+  onOpenNeed,
   focusSearch,
   onWorkspaces,
   picker,
@@ -696,7 +698,11 @@ export default function CommandPalette({
     onClose();
     if ("action" in row) return row.action.run();
     if ("target" in row) return onBoard(row.projectId, row.target);
-    if ("session" in row) return onPeek(row.session.id);
+    if ("session" in row) {
+      const need = needs.find((n) => n.id === row.session.id);
+      if (need) onOpenNeed?.(need, "palette");
+      return onPeek(row.session.id);
+    }
     const { workspaceId, path, line, kind, projectId, targetId, messageId } = row.hit;
     if (path && (kind === "file" || kind === "code")) return onFile(workspaceId, path, line);
     if (projectId && (kind === "board" || kind === "note"))

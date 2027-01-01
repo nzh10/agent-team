@@ -180,6 +180,10 @@ export interface Message extends Omit<WireMessage, "events" | "localCommand"> {
     order: number;
     scopeId: string;
     needsReview?: true;
+    // Set when a review-routed commission finishes silently without finish_task,
+    // kept separate from user-facing needsReview so clearing Needs you does not
+    // suppress superseded commission release.
+    silentCommission?: true;
     finished?: true;
   };
   reportBatch?: { id: string; parts: ReportPart[] };

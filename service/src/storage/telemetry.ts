@@ -4,19 +4,24 @@ import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import {
   cleanSearchText,
+  NEEDS_CLEAR_REASONS,
   NEEDS_DISMISS_DIALOG_METHODS,
   NEEDS_DISMISS_REASONS,
   NEEDS_DISMISS_ROLES,
   NEEDS_DISMISS_WORKSPACE_STATES,
+  NEEDS_OPEN_SOURCES,
   TELEMETRY_ACTIONS,
   TELEMETRY_BATCH_MAX,
   TELEMETRY_LAYOUTS,
   TELEMETRY_MAX_ACTION_GAP as MAX_ACTION_GAP,
   TELEMETRY_OUTCOMES,
+  type NeedsClearReason,
   type NeedsDismissDialogMethod,
   type NeedsDismissReason,
   type NeedsDismissRole,
   type NeedsDismissWorkspaceState,
+  type NeedsLifecycleStage,
+  type NeedsOpenSource,
   type SearchDetail,
   type TelemetryBatch,
 } from "../../../shared/telemetry";
@@ -32,7 +37,10 @@ const PRUNE_INTERVAL = 3600_000;
 const MAX_CLOCK_SKEW = 5 * 60_000;
 const OPAQUE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
-const needsDismissalDetailSchema = z.strictObject({
+const MAX_DURATION_MS = 315_360_000_000;
+const durationMs = z.number().int().min(0).max(MAX_DURATION_MS);
+
+const needsCommonFields = {
   workspace_id: z.string().regex(OPAQUE_ID),
   project_id: z.string().regex(OPAQUE_ID).nullable(),
   role: z.enum(NEEDS_DISMISS_ROLES),
@@ -52,7 +60,22 @@ const needsDismissalDetailSchema = z.strictObject({
     .array(z.enum(NEEDS_DISMISS_DIALOG_METHODS))
     .max(NEEDS_DISMISS_DIALOG_METHODS.length)
     .refine((items) => new Set(items).size === items.length),
-  idle_ms: z.number().int().min(0).max(315_360_000_000),
+};
+
+const needsDismissalDetailSchema = z.strictObject({
+  ...needsCommonFields,
+  idle_ms: durationMs,
+});
+
+const needsLifecycleDetailSchema = z.strictObject({
+  episode_id: z.string().regex(OPAQUE_ID),
+  ...needsCommonFields,
+  source: z.enum(NEEDS_OPEN_SOURCES).optional(),
+  wait_ms: durationMs.optional(),
+  clear_reason: z.enum(NEEDS_CLEAR_REASONS).optional(),
+  dwell_ms: durationMs.optional(),
+  open_to_clear_ms: durationMs.nullable().optional(),
+  was_opened: z.boolean().optional(),
 });
 
 const searchText = z.string().transform(cleanSearchText);
@@ -83,16 +106,51 @@ function validOutcome({
   action,
   outcome,
   detail,
+  needs,
   search,
 }: TelemetryBatch["events"][number]): boolean {
   if (action === "search.palette") {
-    if (!search || detail) return false;
+    if (!search || detail || needs) return false;
     if (outcome === "activate") return !!search.selected || search.via === "workspaces";
     return outcome === "open" || outcome === "trigger" || outcome === "cancel";
   }
   if (search !== undefined) return false;
-  if (action === "needs.dismiss") return outcome === "trigger" && detail !== undefined;
+  if (action === "needs.dismiss") return outcome === "trigger" && detail !== undefined && !needs;
   if (detail !== undefined) return false;
+  if (action === "needs.enter") {
+    return (
+      outcome === "trigger" &&
+      needs !== undefined &&
+      needs.source === undefined &&
+      needs.wait_ms === undefined &&
+      needs.clear_reason === undefined &&
+      needs.dwell_ms === undefined &&
+      needs.open_to_clear_ms === undefined &&
+      needs.was_opened === undefined
+    );
+  }
+  if (action === "needs.open") {
+    return (
+      outcome === "open" &&
+      needs !== undefined &&
+      needs.wait_ms !== undefined &&
+      needs.clear_reason === undefined &&
+      needs.dwell_ms === undefined &&
+      needs.open_to_clear_ms === undefined &&
+      needs.was_opened === undefined
+    );
+  }
+  if (action === "needs.clear") {
+    return (
+      outcome === "trigger" &&
+      needs !== undefined &&
+      needs.clear_reason !== undefined &&
+      needs.dwell_ms !== undefined &&
+      needs.source === undefined &&
+      needs.wait_ms === undefined
+    );
+  }
+  if (needs !== undefined) return false;
   switch (action) {
     case "search.jump":
       return outcome === "stayed" || outcome === "switched";
@@ -126,6 +184,7 @@ export const telemetryBatchSchema = z.strictObject({
           action: z.enum(TELEMETRY_ACTIONS),
           outcome: z.enum(TELEMETRY_OUTCOMES),
           detail: needsDismissalDetailSchema.optional(),
+          needs: needsLifecycleDetailSchema.optional(),
           search: searchDetail.optional(),
         })
         .refine(validOutcome),
@@ -199,6 +258,33 @@ export class TelemetryStore {
           idle_ms INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS needs_dismissals_ts ON needs_dismissals(ts);
+        CREATE TABLE IF NOT EXISTS needs_lifecycle (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ts INTEGER NOT NULL,
+          tab_run_id TEXT NOT NULL,
+          layout TEXT NOT NULL,
+          stage TEXT NOT NULL,
+          episode_id TEXT NOT NULL,
+          workspace_id TEXT NOT NULL,
+          project_id TEXT,
+          role TEXT NOT NULL,
+          reasons TEXT NOT NULL,
+          workspace_state TEXT NOT NULL,
+          unread INTEGER NOT NULL,
+          is_active INTEGER NOT NULL,
+          pending_lead_review INTEGER NOT NULL,
+          has_terminal_failure INTEGER NOT NULL,
+          failed_aside_count INTEGER NOT NULL,
+          missed_count INTEGER NOT NULL,
+          dialog_methods TEXT NOT NULL,
+          source TEXT,
+          wait_ms INTEGER,
+          clear_reason TEXT,
+          dwell_ms INTEGER,
+          open_to_clear_ms INTEGER,
+          was_opened INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS needs_lifecycle_ts ON needs_lifecycle(ts);
       `);
       this.prune(db, Date.now());
       return (this.db = db);
@@ -212,6 +298,7 @@ export class TelemetryStore {
     const cutoff = now - this.config.retention_days * DAY;
     db.prepare("DELETE FROM ui_events WHERE ts < ?").run(cutoff);
     db.prepare("DELETE FROM needs_dismissals WHERE ts < ?").run(cutoff);
+    db.prepare("DELETE FROM needs_lifecycle WHERE ts < ?").run(cutoff);
   }
 
   private maintain(): void {
@@ -238,9 +325,18 @@ export class TelemetryStore {
         dialog_methods, idle_ms
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
+    const insertLifecycle = db.prepare(`
+      INSERT INTO needs_lifecycle (
+        ts, tab_run_id, layout, stage, episode_id, workspace_id, project_id, role, reasons,
+        workspace_state, unread, is_active, pending_lead_review,
+        has_terminal_failure, failed_aside_count, missed_count,
+        dialog_methods, source, wait_ms, clear_reason, dwell_ms,
+        open_to_clear_ms, was_opened
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
     db.exec("BEGIN");
     try {
-      for (const { ts, layout, action, outcome, detail, search } of batch.events) {
+      for (const { ts, layout, action, outcome, detail, needs, search } of batch.events) {
         if (ts >= now - this.config.retention_days * DAY && ts <= now + MAX_CLOCK_SKEW) {
           const row = insert.run(ts, batch.tab_run_id, layout, action, outcome);
           if (action === "search.palette" && search)
@@ -265,6 +361,36 @@ export class TelemetryStore {
               detail.idle_ms,
             );
           }
+          if (
+            (action === "needs.enter" || action === "needs.open" || action === "needs.clear") &&
+            needs
+          ) {
+            insertLifecycle.run(
+              ts,
+              batch.tab_run_id,
+              layout,
+              action.slice("needs.".length),
+              needs.episode_id,
+              needs.workspace_id,
+              needs.project_id,
+              needs.role,
+              JSON.stringify([...needs.reasons].sort()),
+              needs.workspace_state,
+              needs.unread,
+              needs.is_active ? 1 : 0,
+              needs.pending_lead_review ? 1 : 0,
+              needs.has_terminal_failure ? 1 : 0,
+              needs.failed_aside_count,
+              needs.missed_count,
+              JSON.stringify([...needs.dialog_methods].sort()),
+              needs.source ?? null,
+              needs.wait_ms ?? null,
+              needs.clear_reason ?? null,
+              needs.dwell_ms ?? null,
+              needs.open_to_clear_ms ?? null,
+              needs.was_opened === undefined ? null : needs.was_opened ? 1 : 0,
+            );
+          }
         }
       }
       db.exec("COMMIT");
@@ -287,6 +413,7 @@ export class TelemetryStore {
         recentChains: [],
         searches: [],
         needsDismissals: { byPattern: [], recent: [] },
+        needsLifecycle: { byStage: [], recent: [] },
       };
     const query = (sql: string) => db.prepare(sql).all(cutoff);
     const counts = query(`
@@ -387,6 +514,58 @@ export class TelemetryStore {
       dialog_methods: JSON.parse(String(row.dialog_methods)) as NeedsDismissDialogMethod[],
       idle_ms: Number(row.idle_ms),
     }));
+    const lifecycleByStage = query(`
+      SELECT stage, role, reasons, clear_reason, was_opened, count(*) AS count,
+        CAST(ROUND(AVG(wait_ms)) AS INTEGER) AS avg_wait_ms,
+        CAST(ROUND(AVG(dwell_ms)) AS INTEGER) AS avg_dwell_ms,
+        CAST(ROUND(AVG(open_to_clear_ms)) AS INTEGER) AS avg_open_to_clear_ms
+      FROM needs_lifecycle WHERE ts >= ?
+      GROUP BY stage, role, reasons, clear_reason, was_opened
+      ORDER BY count DESC, stage, role, reasons, clear_reason
+      LIMIT 50
+    `).map((row) => ({
+      stage: row.stage as NeedsLifecycleStage,
+      role: row.role as NeedsDismissRole,
+      reasons: JSON.parse(String(row.reasons)) as NeedsDismissReason[],
+      clear_reason: (row.clear_reason as NeedsClearReason | null) ?? null,
+      was_opened: row.was_opened === null ? null : Boolean(row.was_opened),
+      count: Number(row.count),
+      avg_wait_ms: row.avg_wait_ms === null ? null : Number(row.avg_wait_ms),
+      avg_dwell_ms: row.avg_dwell_ms === null ? null : Number(row.avg_dwell_ms),
+      avg_open_to_clear_ms:
+        row.avg_open_to_clear_ms === null ? null : Number(row.avg_open_to_clear_ms),
+    }));
+    const recentLifecycle = query(`
+      SELECT ts, layout, stage, episode_id, workspace_id, project_id, role, reasons,
+        workspace_state, unread, is_active, pending_lead_review, has_terminal_failure,
+        failed_aside_count, missed_count, dialog_methods, source, wait_ms,
+        clear_reason, dwell_ms, open_to_clear_ms, was_opened
+      FROM needs_lifecycle WHERE ts >= ?
+      ORDER BY ts DESC, id DESC LIMIT 50
+    `).map((row) => ({
+      ts: Number(row.ts),
+      layout: String(row.layout),
+      stage: row.stage as NeedsLifecycleStage,
+      episode_id: String(row.episode_id),
+      workspace_id: String(row.workspace_id),
+      project_id: (row.project_id as string | null) ?? null,
+      role: row.role as NeedsDismissRole,
+      reasons: JSON.parse(String(row.reasons)) as NeedsDismissReason[],
+      workspace_state: row.workspace_state as NeedsDismissWorkspaceState,
+      unread: Number(row.unread),
+      is_active: Boolean(row.is_active),
+      pending_lead_review: Boolean(row.pending_lead_review),
+      has_terminal_failure: Boolean(row.has_terminal_failure),
+      failed_aside_count: Number(row.failed_aside_count),
+      missed_count: Number(row.missed_count),
+      dialog_methods: JSON.parse(String(row.dialog_methods)) as NeedsDismissDialogMethod[],
+      source: (row.source as NeedsOpenSource | null) ?? null,
+      wait_ms: row.wait_ms === null ? null : Number(row.wait_ms),
+      clear_reason: (row.clear_reason as NeedsClearReason | null) ?? null,
+      dwell_ms: row.dwell_ms === null ? null : Number(row.dwell_ms),
+      open_to_clear_ms: row.open_to_clear_ms === null ? null : Number(row.open_to_clear_ms),
+      was_opened: row.was_opened === null ? null : Boolean(row.was_opened),
+    }));
     return {
       enabled: true,
       days,
@@ -398,6 +577,10 @@ export class TelemetryStore {
       needsDismissals: {
         byPattern: dismissalPatterns,
         recent: recentDismissals,
+      },
+      needsLifecycle: {
+        byStage: lifecycleByStage,
+        recent: recentLifecycle,
       },
     };
   }

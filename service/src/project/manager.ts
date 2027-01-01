@@ -671,7 +671,10 @@ export class ProjectManager {
     if (!workers.includes(w)) throw new Error("Session no longer belongs to this project");
     if (!reports === (link.unreported === true)) return;
     this.changeLinks([w], reports);
-    if (!reports) void this.forget(w);
+    if (!reports) {
+      w.clearNeedsReview();
+      void this.forget(w);
+    }
     this.changed(link.projectId);
   }
 

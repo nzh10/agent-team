@@ -1,5 +1,4 @@
-import { WallpaperPeek } from "./WallpaperPeek";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { SidebarPopover } from "./SidebarPopover";
 import { formatSize } from "../ui/format";
 import { Icon } from "../ui/Icon";
@@ -7,6 +6,10 @@ import { SegmentedControl } from "../ui/SegmentedControl";
 import { readSetting, writeSetting } from "../workspace/viewSettings";
 import { storedWallpaper, transcode, type Wallpaper } from "./wallpaper";
 import "./Appearance.css";
+
+const WallpaperPeek = lazy(() =>
+  import("./WallpaperPeek").then((module) => ({ default: module.WallpaperPeek })),
+);
 
 interface ThemeController {
   get: () => "light" | "dark";
@@ -128,9 +131,11 @@ function LocalWallpaper() {
         }}
       >
         {wallpaper && (
-          <WallpaperPeek
-            details={`${wallpaper.width} × ${wallpaper.height} · ${wallpaper.blob.type.slice(6).toUpperCase()} · ${formatSize(wallpaper.originalSize)} → ${formatSize(wallpaper.blob.size)}`}
-          />
+          <Suspense fallback={null}>
+            <WallpaperPeek
+              details={`${wallpaper.width} × ${wallpaper.height} · ${wallpaper.blob.type.slice(6).toUpperCase()} · ${formatSize(wallpaper.originalSize)} → ${formatSize(wallpaper.blob.size)}`}
+            />
+          </Suspense>
         )}
         <button
           type="button"

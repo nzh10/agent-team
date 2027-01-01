@@ -98,12 +98,12 @@ export class WorkspaceHub {
     const info = w.getInfo(false);
     if (w.aside) return info;
     info.schedules = this.deps.schedules.list(w.id);
-    const { pendingDecision, needsReview, pendingLeadReview, reviewStatus } = this.deps
-      .projects()
-      .attentionState(w);
+    const { pendingDecision, needsReview, needsReviewId, pendingLeadReview, reviewStatus } =
+      this.deps.projects().attentionState(w);
     if (pendingDecision || needsReview) info.awaitsUser = true;
     if (pendingDecision) info.pendingDecision = true;
     if (needsReview) info.needsReview = true;
+    if (needsReviewId) info.needsReviewId = needsReviewId;
     if (pendingLeadReview) info.pendingLeadReview = true;
     if (reviewStatus) info.reviewStatus = reviewStatus;
     if (w.reviewAssignments) info.reviewAssignments = w.reviewAssignments;
@@ -561,6 +561,7 @@ export class WorkspaceHub {
       resolvedQuote.workspaceId !== workspaceId
         ? this.quoteSource(resolvedQuote)
         : undefined;
+    const hadReview = workspace.projectedAttention.needsReview;
     await workspace.sendMessage(
       content,
       target,
@@ -572,6 +573,7 @@ export class WorkspaceHub {
       requestId,
       authored,
     );
+    if (hadReview) this.deps.projects().showAwaiting?.(workspace);
     this.deps.residency.schedule(workspaceId);
   }
 

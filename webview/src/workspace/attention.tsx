@@ -1,13 +1,20 @@
 import { Icon, type IconName } from "../ui/Icon";
-import { recordTelemetry } from "../ui/telemetry";
+import { recordTelemetry, telemetryId } from "../ui/telemetry";
 import { AgentAvatar } from "./avatar";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
+  NeedsClearReason,
   NeedsDismissRole,
   NeedsDismissWorkspaceState,
   NeedsDismissalDetail,
+  NeedsOpenSource,
 } from "../../../shared/telemetry";
-import type { AgentInfo, UiDialogRequest, Workspace } from "../domain/client";
+import type {
+  AgentInfo,
+  UiDialogRequest,
+  UiDialogResolveReason,
+  Workspace,
+} from "../domain/client";
 import { dialogSessionId } from "../state/uiDialogs";
 import { useServerSelector } from "../state/serverContext";
 
@@ -34,9 +41,11 @@ export interface Need {
   context: string;
   agents: AgentInfo[];
   reasons: Reason[];
+  dismissible: boolean;
   failureKeys?: readonly string[];
   failureSources?: readonly FailureSourceMeta[];
-  reviewToken?: number;
+  reviewKey?: string;
+  reviewToken?: string | number;
   missedIds?: readonly string[];
   dialogIds?: readonly string[];
   lastActivityAt: number;
@@ -44,16 +53,13 @@ export interface Need {
 }
 
 interface PersistedNeedsDismissals {
-  review: Record<string, number>;
+  review: Record<string, string | number>;
   failed: Record<string, number>;
   missed: string[];
 }
 
 const DISMISS_STORAGE_KEY = "yaat:needs-dismissed:v1";
-
-function emptyPersisted(): PersistedNeedsDismissals {
-  return { review: {}, failed: {}, missed: [] };
-}
+let episodeSeq = 0;
 
 function readNumberMap(raw: unknown): Record<string, number> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
@@ -64,20 +70,34 @@ function readNumberMap(raw: unknown): Record<string, number> {
   return out;
 }
 
+function readReviewMap(raw: unknown): Record<string, string | number> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, string | number> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (
+      (typeof value === "string" && value.length > 0) ||
+      (typeof value === "number" && Number.isFinite(value))
+    ) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
 function loadPersistedDismissals(): PersistedNeedsDismissals {
   try {
     const raw = localStorage.getItem(DISMISS_STORAGE_KEY);
-    if (!raw) return emptyPersisted();
+    if (!raw) return { review: {}, failed: {}, missed: [] };
     const parsed = JSON.parse(raw) as Partial<PersistedNeedsDismissals>;
     return {
-      review: readNumberMap(parsed.review),
+      review: readReviewMap(parsed.review),
       failed: readNumberMap(parsed.failed),
       missed: Array.isArray(parsed.missed)
         ? parsed.missed.filter((id): id is string => typeof id === "string")
         : [],
     };
   } catch {
-    return emptyPersisted();
+    return { review: {}, failed: {}, missed: [] };
   }
 }
 
@@ -89,9 +109,9 @@ function savePersistedDismissals(state: PersistedNeedsDismissals): void {
       !state.missed.length
     ) {
       localStorage.removeItem(DISMISS_STORAGE_KEY);
-      return;
+    } else {
+      localStorage.setItem(DISMISS_STORAGE_KEY, JSON.stringify(state));
     }
-    localStorage.setItem(DISMISS_STORAGE_KEY, JSON.stringify(state));
   } catch {
     // Storage may be unavailable or full; keep in-memory dismissals working.
   }
@@ -117,61 +137,165 @@ function sourceWatermark(ws: Workspace): number {
   return ws.lastMessageAt ?? ws.createdAt;
 }
 
-interface FailureOccurrence {
+interface FlagOccurrence {
   key: string;
   epoch: number;
   watermark: number;
+  token?: string;
 }
 
-// Track stable failure occurrence keys per failing source (root workspace or
-// child Aside). A key advances only on a false -> true transition of
-// hasTerminalFailure, never when unrelated messages bump lastMessageAt.
-function useFailureOccurrences(workspaces: readonly Workspace[], asides: readonly Workspace[]) {
-  const prevFailed = useRef(new Set<string>());
+// Track stable occurrence keys per source. When the server supplies a stable
+// qualifying-input identifier (`needsReviewId`), key directly by it so an
+// offline replacement (Review A dismissed -> browser closed -> Review B) still
+// surfaces after reconnect, while unrelated lastActivityAt updates never
+// resurrect the same dismissed Review. Otherwise advance only on false -> true.
+function useFlagOccurrences(
+  prefix: "f" | "r",
+  items: readonly Workspace[],
+  isActive: (ws: Workspace) => boolean,
+  getToken?: (ws: Workspace) => string | undefined,
+) {
+  const prev = useRef(new Set<string>());
   const epochs = useRef(new Map<string, number>());
 
-  const occurrences = useMemo(() => {
-    const nextFailed = new Set<string>();
-    const active = new Map<string, FailureOccurrence>();
-    for (const item of [...workspaces, ...asides]) {
-      if (item.archivedAt != null || !item.hasTerminalFailure) continue;
-      nextFailed.add(item.id);
+  return useMemo(() => {
+    const next = new Set<string>();
+    const active = new Map<string, FlagOccurrence>();
+    for (const item of items) {
+      if (item.archivedAt != null || !isActive(item)) continue;
+      next.add(item.id);
       let epoch = epochs.current.get(item.id) ?? 0;
-      if (!prevFailed.current.has(item.id)) {
-        epoch += 1;
-        epochs.current.set(item.id, epoch);
-      }
+      if (!prev.current.has(item.id)) epochs.current.set(item.id, ++epoch);
+      const token = getToken?.(item);
       active.set(item.id, {
-        key: `${item.id}:${epoch}`,
+        key: token ? `${prefix}:${item.id}:${token}` : `${prefix}:${item.id}:${epoch}`,
         epoch,
         watermark: sourceWatermark(item),
+        token,
       });
     }
-    prevFailed.current = nextFailed;
+    prev.current = next;
     return active;
-  }, [workspaces, asides]);
-
-  return occurrences;
+  }, [prefix, items, isActive, getToken]);
 }
 
-// Only user actions belong in Needs you. Lead review is a session status,
-// even when it coexists with a question or a request for user review.
+const isFailedSource = (ws: Workspace) => Boolean(ws.hasTerminalFailure);
+const isReviewSource = (ws: Workspace) => Boolean(ws.needsReview);
+const reviewInputToken = (ws: Workspace) => ws.needsReviewId;
+
+function isPersistedReviewDismissed(
+  info: FlagOccurrence,
+  saved: string | number | undefined,
+): boolean {
+  if (saved === undefined) return false;
+  return info.token !== undefined
+    ? saved === info.token
+    : info.epoch === 1 && typeof saved === "number";
+}
+
+function addAll(old: ReadonlySet<string>, items: readonly string[]): ReadonlySet<string> {
+  let next: Set<string> | undefined;
+  for (const item of items) {
+    if (!old.has(item)) (next ??= new Set(old)).add(item);
+  }
+  return next ?? old;
+}
+
+interface ActiveEpisode {
+  episodeId: string;
+  enteredAt: number;
+  openedAt?: number;
+  lastNeed: Need;
+  hadPendingLeadReview: boolean;
+  lastMessageAt?: number;
+}
+
+function inferClearReason(
+  episode: ActiveEpisode,
+  ws: Workspace | undefined,
+  ownerArchived: boolean,
+  viewing: boolean,
+  dismissed: boolean,
+  dialogResolutions: Readonly<Record<string, UiDialogResolveReason>>,
+  seenTokens: ReadonlySet<string>,
+): NeedsClearReason {
+  if (dismissed) return "dismissed";
+  if (!ws || ws.archivedAt != null || ownerArchived) return "archived";
+  const need = episode.lastNeed;
+  if (need.dialogIds?.length) {
+    for (const id of need.dialogIds) {
+      const r = dialogResolutions[id];
+      if (r === "answered") return "answered";
+      if (r === "timed_out") return "timeout";
+      if (r === "cancelled" || r === "stopped") return "cancelled";
+    }
+    return "other";
+  }
+  if (viewing) return "viewed";
+  if (need.reviewKey) {
+    if (ws.pendingLeadReview && !episode.hadPendingLeadReview) return "finished";
+    if (seenTokens.has(need.reviewKey)) return "viewed";
+    if (
+      workspaceState(ws) === "working" ||
+      (ws.lastMessageAt ?? 0) > (episode.lastMessageAt ?? 0)
+    ) {
+      return "replied";
+    }
+    return (ws.unread ?? 0) === 0 && need.telemetryBase.unread > 0 ? "viewed" : "other";
+  }
+  if (need.failureKeys?.length) {
+    if (need.failureKeys.some((k) => seenTokens.has(k))) return "viewed";
+    return ws.lastExchange?.kind === "user" ? "replied" : "recovered";
+  }
+  if (need.missedIds?.length) {
+    if (need.missedIds.some((id) => seenTokens.has(`m:${id}`))) return "viewed";
+    return workspaceState(ws) === "working" ? "replied" : "cancelled";
+  }
+  return "other";
+}
+
+// `Needs you` deterministic attention rules:
+// Core principle: blocking dialogs stay pinned until resolved; non-blocking
+// cues auto-clear on view/takeover; normal stops never interrupt.
+//
+// 1. Blocking interactive dialogs (`Ask` / `Confirm` / `Select` / `Input`):
+//    Always enter `Needs you` (even when viewing the active workspace) and
+//    stay pinned across workspace switches until answered, cancelled, or timed
+//    out, because the agent turn is genuinely blocked waiting on user input.
+// 2. Terminal failures (`Failed`, excluding user manual Stop / `[interrupted]`):
+//    Enter `Needs you` only when the user is NOT viewing that active visible
+//    workspace (`!isActive || document.hidden`). Auto-clear once viewed,
+//    retried/followed up, or archived, while keeping persistent sidebar red
+//    rings decoupled via `activeFailureSources` until recovery or `×` dismiss.
+// 3. Missed schedules (`Missed`):
+//    Enter `Needs you` when not viewing the workspace; auto-clear once viewed,
+//    cancelled/rescheduled/dismissed, or archived.
+// 4. Reporting-worker `Review` (`ws.needsReview`):
+//    Eligible only for quiet, unstopped Lead-assigned turns that stopped
+//    without `finish_task` (never direct human turns) and suppressed when the
+//    user is already viewing the active visible workspace. Empirically, ~99%
+//    of sticky review flags and >90% of manual dismissals came from direct
+//    user turns on reporting workers never clearing across follow-ups, and
+//    >50% of dismissals happened while the user was already viewing the active
+//    session with zero unread messages. `×` dismiss uses false -> true review
+//    epochs so later `lastActivityAt` updates never resurrect a dismissed cue.
+// 5. Non-interrupting stops:
+//    Normal replies (`done`), manual Stop, `finish_task` deliveries, and
+//    `Lead review` never enter `Needs you` (normal unread stays in the regular
+//    sidebar unread badge).
 export function useAttention(activeWsId: string | null) {
   const [persisted, setPersisted] = useState<PersistedNeedsDismissals>(loadPersistedDismissals);
-  const [dismissedFailureKeys, setDismissedFailureKeys] = useState<ReadonlySet<string>>(
-    () => new Set(),
+  const [dismissedKeys, setDismissedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [seenTokens, setSeenTokens] = useState<ReadonlySet<string>>(() => new Set());
+  const [pageHidden, setPageHidden] = useState(
+    () => typeof document !== "undefined" && document.hidden,
   );
-  const [dismissedDialogIds, setDismissedDialogIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
-  const [seenKeys, setSeenKeys] = useState<ReadonlySet<string>>(() => new Set());
 
   // Merge mutations against fresh localStorage so concurrent tabs never clobber
   // each other's dismissals, and sync when another tab updates the same key.
   const updatePersisted = useCallback(
     (mutate: (current: PersistedNeedsDismissals) => PersistedNeedsDismissals | null) => {
-      const latest = loadPersistedDismissals();
-      const next = mutate(latest);
+      const next = mutate(loadPersistedDismissals());
       if (!next) return;
       savePersistedDismissals(next);
       setPersisted(next);
@@ -185,61 +309,53 @@ export function useAttention(activeWsId: string | null) {
         setPersisted(loadPersistedDismissals());
       }
     };
+    const onVisibility = () => setPageHidden(document.hidden);
     window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, []);
 
   const markFailureSeen = useCallback((keys: readonly string[]) => {
-    if (!keys.length) return;
-    setSeenKeys((old) => {
-      let changed = false;
-      const next = new Set(old);
-      for (const k of keys) {
-        if (!next.has(k)) {
-          next.add(k);
-          changed = true;
-        }
-      }
-      return changed ? next : old;
-    });
+    if (keys.length) setSeenTokens((old) => addAll(old, keys));
   }, []);
 
   const workspaces = useServerSelector((s) => s.workspaces);
   const asides = useServerSelector((s) => s.asides);
   const projects = useServerSelector((s) => s.projects);
   const pendingDialogs = useServerSelector((s) => s.pendingDialogs);
+  const recentDialogResolutions = useServerSelector((s) => s.recentDialogResolutions);
 
-  const failuresBySource = useFailureOccurrences(workspaces, asides);
+  const allSources = useMemo(() => [...workspaces, ...asides], [workspaces, asides]);
+  const failuresBySource = useFlagOccurrences("f", allSources, isFailedSource);
+  const reviewsByWorkspace = useFlagOccurrences("r", workspaces, isReviewSource, reviewInputToken);
 
-  // Promote persisted failure dismissals into in-memory epoch keys on initial
-  // sight so subsequent unrelated lastMessageAt updates do not resurrect them.
+  // Promote persisted failure/review dismissals into in-memory occurrence keys
+  // on initial sight, and prune persisted entries once the underlying cue
+  // clears or moves to a new qualifying input (never merely on lastActivityAt).
   useEffect(() => {
     const promoted: string[] = [];
-    for (const [sourceId, info] of failuresBySource) {
+    for (const [id, info] of failuresBySource) {
       if (
         info.epoch === 1 &&
-        persisted.failed[sourceId] === info.watermark &&
-        !dismissedFailureKeys.has(info.key)
+        persisted.failed[id] === info.watermark &&
+        !dismissedKeys.has(info.key)
       ) {
         promoted.push(info.key);
       }
     }
-    if (!promoted.length) return;
-    setDismissedFailureKeys((old) => {
-      const next = new Set(old);
-      for (const key of promoted) next.add(key);
-      return next;
-    });
-  }, [failuresBySource, persisted.failed, dismissedFailureKeys]);
+    for (const [id, info] of reviewsByWorkspace) {
+      if (isPersistedReviewDismissed(info, persisted.review[id]) && !dismissedKeys.has(info.key)) {
+        promoted.push(info.key);
+      }
+    }
+    if (promoted.length) setDismissedKeys((old) => addAll(old, promoted));
 
-  // Prune persisted dismissals once the workspace is loaded and the underlying
-  // state has moved on, so localStorage stays bounded and new occurrences surface.
-  useEffect(() => {
     if (!workspaces.length) return;
     const wsById = new Map(workspaces.map((w) => [w.id, w]));
-    const sourceById = new Map<string, Workspace>();
-    for (const w of workspaces) sourceById.set(w.id, w);
-    for (const a of asides) sourceById.set(a.id, a);
+    const sourceById = new Map(allSources.map((s) => [s.id, s]));
     const liveMissed = new Set<string>();
     for (const w of workspaces) {
       if (w.archivedAt != null) continue;
@@ -249,118 +365,119 @@ export function useAttention(activeWsId: string | null) {
     }
     updatePersisted((current) => {
       let changed = false;
-      const review: Record<string, number> = {};
+      const review: Record<string, string | number> = {};
       for (const [id, token] of Object.entries(current.review)) {
         const ws = wsById.get(id);
-        if (!ws || ws.archivedAt != null || !ws.needsReview || sourceWatermark(ws) !== token) {
+        if (
+          !ws ||
+          ws.archivedAt != null ||
+          !ws.needsReview ||
+          (ws.needsReviewId !== undefined && token !== ws.needsReviewId)
+        ) {
           changed = true;
-          continue;
+        } else {
+          review[id] = token;
         }
-        review[id] = token;
       }
       const failed: Record<string, number> = {};
       for (const [id, watermark] of Object.entries(current.failed)) {
         const src = sourceById.get(id);
-        if (!src || src.archivedAt != null || !src.hasTerminalFailure) {
-          changed = true;
-          continue;
-        }
-        failed[id] = watermark;
+        if (!src || src.archivedAt != null || !src.hasTerminalFailure) changed = true;
+        else failed[id] = watermark;
       }
       const missed = current.missed.filter((id) => liveMissed.has(id));
       if (missed.length !== current.missed.length) changed = true;
       return changed ? { review, failed, missed } : null;
     });
-  }, [workspaces, asides, updatePersisted]);
+  }, [
+    workspaces,
+    allSources,
+    failuresBySource,
+    reviewsByWorkspace,
+    persisted.failed,
+    persisted.review,
+    dismissedKeys,
+    updatePersisted,
+  ]);
+
+  const episodesRef = useRef(new Map<string, ActiveEpisode>());
+  const recentDismissedRef = useRef(new Set<string>());
+
+  const openNeed = useCallback((need: Need, source: NeedsOpenSource) => {
+    const episode = episodesRef.current.get(need.id);
+    const now = Date.now();
+    if (episode) episode.openedAt ??= now;
+    recordTelemetry("needs.open", "open", {
+      episode_id: episode?.episodeId ?? telemetryId() ?? `ep-${++episodeSeq}`,
+      ...need.telemetryBase,
+      source,
+      wait_ms: Math.max(0, Math.round(now - (episode?.enteredAt ?? now))),
+    });
+  }, []);
 
   const dismissNeed = useCallback(
     (need: Need) => {
+      if (!need.dismissible) return;
+      recentDismissedRef.current.add(need.id);
       recordTelemetry("needs.dismiss", "trigger", {
         ...need.telemetryBase,
         idle_ms: Math.max(0, Math.round(Date.now() - need.lastActivityAt)),
       });
-      if (need.failureSources?.length) {
-        setDismissedFailureKeys((old) => {
-          let changed = false;
-          const next = new Set(old);
-          for (const source of need.failureSources!) {
-            if (!next.has(source.key)) {
-              next.add(source.key);
-              changed = true;
-            }
-          }
-          return changed ? next : old;
-        });
-      }
-      if (need.dialogIds?.length) {
-        setDismissedDialogIds((old) => {
-          let changed = false;
-          const next = new Set(old);
-          for (const id of need.dialogIds!) {
-            if (!next.has(id)) {
-              next.add(id);
-              changed = true;
-            }
-          }
-          return changed ? next : old;
-        });
-      }
-      if (need.reviewToken !== undefined || need.failureSources?.length || need.missedIds?.length) {
-        updatePersisted((current) => {
-          const review =
-            need.reviewToken !== undefined
-              ? { ...current.review, [need.id]: need.reviewToken }
-              : current.review;
-          const failed = need.failureSources?.length ? { ...current.failed } : current.failed;
-          if (need.failureSources?.length) {
-            for (const source of need.failureSources) failed[source.id] = source.watermark;
-          }
-          let missed = current.missed;
-          if (need.missedIds?.length) {
-            const set = new Set(current.missed);
-            for (const id of need.missedIds) set.add(id);
-            missed = [...set];
-          }
-          return { review, failed, missed };
-        });
-      }
+      const keys = [
+        ...(need.failureSources?.map((s) => s.key) ?? []),
+        ...(need.reviewKey ? [need.reviewKey] : []),
+      ];
+      if (keys.length) setDismissedKeys((old) => addAll(old, keys));
+      updatePersisted((current) => {
+        const review = need.reviewKey
+          ? { ...current.review, [need.id]: need.reviewToken ?? need.lastActivityAt }
+          : current.review;
+        const failed = need.failureSources?.length ? { ...current.failed } : current.failed;
+        for (const source of need.failureSources ?? []) failed[source.id] = source.watermark;
+        const missed = need.missedIds?.length
+          ? [...new Set([...current.missed, ...need.missedIds])]
+          : current.missed;
+        return { review, failed, missed };
+      });
     },
     [updatePersisted],
   );
 
-  const previousActive = useRef<string | null>(activeWsId);
+  // Viewing the active visible workspace acknowledges non-blocking cues
+  // (Failed, Missed, Review) so switching away later does not resurface them,
+  // while keeping persistent sidebar red rings decoupled in activeFailureSources.
   useEffect(() => {
-    // Switching into a failed session clears it from Needs you ("acknowledged")
-    // while preserving the sidebar red ring until recovery or explicit Dismiss.
-    if (activeWsId && activeWsId !== previousActive.current) {
-      const activeKeys: string[] = [];
-      const rootInfo = failuresBySource.get(activeWsId);
-      if (rootInfo) activeKeys.push(rootInfo.key);
-      for (const aside of asides) {
-        if (aside.aside?.parentWorkspaceId === activeWsId && aside.archivedAt == null) {
-          const asideInfo = failuresBySource.get(aside.id);
-          if (asideInfo) activeKeys.push(asideInfo.key);
-        }
+    if (!activeWsId || pageHidden) return;
+    const ack: string[] = [];
+    const rootInfo = failuresBySource.get(activeWsId);
+    if (rootInfo) ack.push(rootInfo.key);
+    for (const aside of asides) {
+      if (aside.aside?.parentWorkspaceId === activeWsId && aside.archivedAt == null) {
+        const asideInfo = failuresBySource.get(aside.id);
+        if (asideInfo) ack.push(asideInfo.key);
       }
-      if (activeKeys.length) markFailureSeen(activeKeys);
     }
-    previousActive.current = activeWsId;
-  }, [activeWsId, asides, failuresBySource, markFailureSeen]);
-
-  const isFailureDismissed = useCallback(
-    (sourceId: string, info: FailureOccurrence) =>
-      dismissedFailureKeys.has(info.key) ||
-      (info.epoch === 1 && persisted.failed[sourceId] === info.watermark),
-    [dismissedFailureKeys, persisted.failed],
-  );
+    const activeWs = workspaces.find((w) => w.id === activeWsId);
+    for (const s of activeWs?.schedules ?? []) {
+      if (s.status === "missed") ack.push(`m:${s.id}`);
+    }
+    const reviewInfo = reviewsByWorkspace.get(activeWsId);
+    if (reviewInfo) ack.push(reviewInfo.key);
+    if (ack.length) setSeenTokens((old) => addAll(old, ack));
+  }, [activeWsId, pageHidden, workspaces, asides, failuresBySource, reviewsByWorkspace]);
 
   const activeFailureSources = useMemo(() => {
     const active = new Set<string>();
-    for (const [sourceId, info] of failuresBySource) {
-      if (!isFailureDismissed(sourceId, info)) active.add(sourceId);
+    for (const [id, info] of failuresBySource) {
+      if (
+        !dismissedKeys.has(info.key) &&
+        !(info.epoch === 1 && persisted.failed[id] === info.watermark)
+      ) {
+        active.add(id);
+      }
     }
     return active;
-  }, [failuresBySource, isFailureDismissed]);
+  }, [failuresBySource, dismissedKeys, persisted.failed]);
 
   const dismissedMissedSet = useMemo(() => new Set(persisted.missed), [persisted.missed]);
 
@@ -378,7 +495,6 @@ export function useAttention(activeWsId: string | null) {
       else asidesByParent.set(parentId, [aside]);
     }
     for (const dialog of pendingDialogs) {
-      if (dismissedDialogIds.has(dialog.requestId)) continue;
       const id = dialogSessionId(dialog.workspaceId, asides);
       const group = requests.get(id);
       if (group) group.push(dialog);
@@ -388,36 +504,40 @@ export function useAttention(activeWsId: string | null) {
       const owner = ws.projectLink && owners.get(ws.projectLink.projectId);
       if (ws.archivedAt != null || owner?.archivedAt != null) continue;
       if (ws.id !== activeWsId && ws.unread) unread++;
+      const viewing = ws.id === activeWsId && !pageHidden;
       const dialogs = requests.get(ws.id);
-      const missed = ws.schedules?.filter(
-        (s) => s.status === "missed" && !dismissedMissedSet.has(s.id),
-      );
-      const childAsides = asidesByParent.get(ws.id) ?? [];
-
+      const missed = viewing
+        ? undefined
+        : ws.schedules?.filter(
+            (s) =>
+              s.status === "missed" &&
+              !dismissedMissedSet.has(s.id) &&
+              !seenTokens.has(`m:${s.id}`),
+          );
       const unacknowledgedKeys: string[] = [];
       const failureSources: FailureSourceMeta[] = [];
-      const rootInfo = failuresBySource.get(ws.id);
-      if (rootInfo && !isFailureDismissed(ws.id, rootInfo) && !seenKeys.has(rootInfo.key)) {
-        unacknowledgedKeys.push(rootInfo.key);
-        failureSources.push({ id: ws.id, key: rootInfo.key, watermark: rootInfo.watermark });
-      }
       const failedAsides: Workspace[] = [];
-      for (const aside of childAsides) {
-        const asideInfo = failuresBySource.get(aside.id);
-        if (asideInfo && !isFailureDismissed(aside.id, asideInfo) && !seenKeys.has(asideInfo.key)) {
-          unacknowledgedKeys.push(asideInfo.key);
-          failureSources.push({
-            id: aside.id,
-            key: asideInfo.key,
-            watermark: asideInfo.watermark,
-          });
-          failedAsides.push(aside);
+      if (!viewing) {
+        for (const src of [ws, ...(asidesByParent.get(ws.id) ?? [])]) {
+          const info = failuresBySource.get(src.id);
+          if (info && activeFailureSources.has(src.id) && !seenTokens.has(info.key)) {
+            unacknowledgedKeys.push(info.key);
+            failureSources.push({ id: src.id, key: info.key, watermark: info.watermark });
+            if (src !== ws) failedAsides.push(src);
+          }
         }
       }
       const failed = unacknowledgedKeys.length > 0;
-      const lastActivityAt = sourceWatermark(ws);
-      const needsReview = Boolean(ws.needsReview) && persisted.review[ws.id] !== lastActivityAt;
+      const reviewInfo = reviewsByWorkspace.get(ws.id);
+      const needsReview =
+        !viewing &&
+        !!reviewInfo &&
+        !dismissedKeys.has(reviewInfo.key) &&
+        !isPersistedReviewDismissed(reviewInfo, persisted.review[ws.id]) &&
+        !seenTokens.has(reviewInfo.key);
       if (!dialogs?.length && !missed?.length && !failed && !needsReview) continue;
+
+      const lastActivityAt = sourceWatermark(ws);
       const reasons: Reason[] = [...new Set(dialogs?.map((d) => dialogReasons[d.method]))];
       if (needsReview) reasons.push("Review");
       if (failed) reasons.push("Failed");
@@ -439,16 +559,17 @@ export function useAttention(activeWsId: string | null) {
         if (agent) agents.set(`Aside · ${agent.name}`, agent);
       }
       if (!agents.size && ws.agents.length === 1) agents.set(ws.agents[0].name, ws.agents[0]);
-      const dialogMethods = [...new Set((dialogs ?? []).map((d) => d.method))].sort();
       items.push({
         id: ws.id,
         name: ws.name,
         context: [owner?.name ?? "Chats", ...agents.keys()].join(" · "),
         agents: [...agents.values()],
         reasons,
+        dismissible: needsReview || failed || Boolean(missed?.length),
         failureKeys: failed ? unacknowledgedKeys : undefined,
         failureSources: failed ? failureSources : undefined,
-        reviewToken: needsReview ? lastActivityAt : undefined,
+        reviewKey: needsReview ? reviewInfo.key : undefined,
+        reviewToken: needsReview ? (reviewInfo.token ?? lastActivityAt) : undefined,
         missedIds: missed?.length ? missed.map((s) => s.id) : undefined,
         dialogIds: dialogs?.length ? dialogs.map((d) => d.requestId) : undefined,
         lastActivityAt,
@@ -464,7 +585,7 @@ export function useAttention(activeWsId: string | null) {
           has_terminal_failure: Boolean(ws.hasTerminalFailure),
           failed_aside_count: failedAsides.length,
           missed_count: missed?.length ?? 0,
-          dialog_methods: dialogMethods,
+          dialog_methods: [...new Set((dialogs ?? []).map((d) => d.method))].sort(),
         },
       });
     }
@@ -475,16 +596,93 @@ export function useAttention(activeWsId: string | null) {
     pendingDialogs,
     asides,
     activeWsId,
+    pageHidden,
     failuresBySource,
-    isFailureDismissed,
-    seenKeys,
+    reviewsByWorkspace,
+    activeFailureSources,
+    dismissedKeys,
     persisted.review,
+    seenTokens,
     dismissedMissedSet,
-    dismissedDialogIds,
+  ]);
+
+  // Emit structured `needs.enter` / `needs.clear` lifecycle telemetry on episode
+  // boundaries so audits can distinguish opened-and-handled vs opened-and-left
+  // vs auto-cleared-on-view vs dismissed without reading history.db.
+  useEffect(() => {
+    const now = Date.now();
+    const currentById = new Map(summary.items.map((item) => [item.id, item]));
+    const wsById = new Map(workspaces.map((w) => [w.id, w]));
+    const projectById = new Map(projects.map((p) => [p.id, p]));
+    const episodes = episodesRef.current;
+
+    for (const [wsId, episode] of [...episodes]) {
+      if (currentById.has(wsId)) continue;
+      episodes.delete(wsId);
+      const dismissed = recentDismissedRef.current.delete(wsId);
+      const ws = wsById.get(wsId);
+      const ownerArchived = Boolean(
+        ws?.projectLink && projectById.get(ws.projectLink.projectId)?.archivedAt != null,
+      );
+      const openedAt = episode.openedAt;
+      recordTelemetry("needs.clear", "trigger", {
+        episode_id: episode.episodeId,
+        ...episode.lastNeed.telemetryBase,
+        is_active: wsId === activeWsId,
+        clear_reason: inferClearReason(
+          episode,
+          ws,
+          ownerArchived,
+          wsId === activeWsId && !pageHidden,
+          dismissed,
+          recentDialogResolutions,
+          seenTokens,
+        ),
+        dwell_ms: Math.max(0, Math.round(now - episode.enteredAt)),
+        open_to_clear_ms: openedAt !== undefined ? Math.max(0, Math.round(now - openedAt)) : null,
+        was_opened: openedAt !== undefined,
+      });
+    }
+
+    for (const item of summary.items) {
+      const ws = wsById.get(item.id);
+      const existing = episodes.get(item.id);
+      if (!existing) {
+        recentDismissedRef.current.delete(item.id);
+        const episodeId = telemetryId() ?? `ep-${++episodeSeq}`;
+        episodes.set(item.id, {
+          episodeId,
+          enteredAt: now,
+          lastNeed: item,
+          hadPendingLeadReview: Boolean(ws?.pendingLeadReview),
+          lastMessageAt: ws?.lastMessageAt,
+        });
+        recordTelemetry("needs.enter", "trigger", {
+          episode_id: episodeId,
+          ...item.telemetryBase,
+        });
+      } else {
+        existing.lastNeed = item;
+        existing.hadPendingLeadReview = Boolean(ws?.pendingLeadReview);
+        existing.lastMessageAt = ws?.lastMessageAt;
+        // Mixed dialog+cue row had only non-blocking cues dismissed; clear the
+        // flag so eventual dialog resolution records its true reason.
+        recentDismissedRef.current.delete(item.id);
+      }
+    }
+  }, [
+    summary.items,
+    workspaces,
+    projects,
+    activeWsId,
+    pageHidden,
+    recentDialogResolutions,
+    seenTokens,
   ]);
 
   return {
     ...summary,
+    openNeed,
     dismissNeed,
     markFailureSeen,
     // Source IDs (root workspace or child Aside) whose failure is currently active

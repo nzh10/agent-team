@@ -718,14 +718,15 @@ it("sends bounded attributed references from the delivered assignment through sh
   });
   await vi.advanceTimersByTimeAsync(START_SPACING_MS);
   h.endTurn(w);
+  expect(h.manager.awaitsUser(w)).toBe(true);
   const correction = "Do not modify the grammar. " + "x".repeat(3500);
   await w.sendMessage(correction);
   h.session(w).emit("event", { kind: "text_delta", content: "Ready for your review." });
   h.endTurn(w);
   const origin = w.messages.find((m) => m.content === correction)!;
-  expect(h.manager.awaitsUser(w)).toBe(true);
+  expect(h.manager.awaitsUser(w)).toBe(false);
   await h.call(w, "report_progress", { text: "Need a decision." });
-  expect(h.manager.awaitsUser(w)).toBe(true);
+  expect(h.manager.awaitsUser(w)).toBe(false);
   h.endTurn(h.lead);
   await w.sendMessage("ok");
   await h.call(w, "finish_task", { summary: "first", task_ids: ["t1"] });
@@ -741,7 +742,7 @@ it("sends bounded attributed references from the delivered assignment through sh
   expect(await h.run("read_session", { session_id: w.id, around: origin.id })).toContain(
     "Do not modify the grammar.",
   );
-  expect(h.manager.awaitsUser(w)).toBe(true);
+  expect(h.manager.awaitsUser(w)).toBe(false);
   expect(w.pendingLeadReview).toBe(true);
   await h.call(w, "finish_task", { summary: "rest" });
   expect(h.manager.awaitsUser(w)).toBe(false);
@@ -752,25 +753,23 @@ it("sends bounded attributed references from the delivered assignment through sh
   expect(w.pendingLeadReview).toBe(false);
 });
 
-it("keeps user attention when a different assignment is reported", async () => {
+it("clears prior Review when a new Lead assignment takes over and reports cleanly", async () => {
   const h = await workBoard();
   await h.start({ objective_id, task_id: "t1" });
   const [w] = h.workers();
   h.endTurn(w);
+  expect(h.manager.awaitsUser(w)).toBe(true);
   await w.sendMessage("Please revise the first task");
   h.session(w).emit("event", { kind: "text_delta", content: "First change ready" });
   h.endTurn(w);
+  expect(h.manager.awaitsUser(w)).toBe(false);
   await h.manage({ action: "message", objective_id, task_id: "t2", message: "Second task" });
   await vi.advanceTimersByTimeAsync(START_SPACING_MS);
   await h.call(w, "finish_task", { summary: "second only", task_ids: ["t2"] });
   h.endTurn(w);
   expect(h.session(h.lead).sent[0]).not.toContain("Please revise");
-  expect(h.manager.awaitsUser(w)).toBe(true);
+  expect(h.manager.awaitsUser(w)).toBe(false);
   h.endTurn(h.lead);
-  const pastCutoff = Date.now() - 2 * 86_400_000;
-  h.project.createdAt = h.lead.lastActivityAt = w.lastActivityAt = pastCutoff;
-  h.manager.sweepArchives(1);
-  expect(w.isArchived).toBe(false);
   expect(await h.manage({ action: "archive" })).toContain("Archived");
   expect(w.isArchived).toBe(true);
 });
@@ -801,7 +800,7 @@ it.each(["user release", "unbound Lead question"])(
       await h.call(w, "finish_task", { summary: "clang" });
       h.endTurn(w);
       expect(h.tasks()[0].state).toBe("doing");
-      expect(h.manager.awaitsUser(w)).toBe(true);
+      expect(h.manager.awaitsUser(w)).toBe(false);
     }
   },
 );

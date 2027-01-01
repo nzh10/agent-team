@@ -365,11 +365,25 @@ it("recovers the durable batch receipt if interrupted before its journal mirror"
   }
 });
 
-it("restores a later direct review request and fences it from the earlier report retry", async () => {
+it("restores a later Lead review request and fences it from the earlier report retry", async () => {
   const h = await reportFixture();
   await h.invoke(h.worker, "finish_task", { summary: "ready" }, "first");
   h.endTurn(h.worker);
+  // Direct human chat never arms Review.
   await h.worker.sendMessage("One more correction");
+  h.session(h.worker).emit("event", {
+    kind: "text_delta",
+    content: "Revised per your note.",
+  });
+  h.endTurn(h.worker);
+  expect(h.manager.awaitsUser(h.worker)).toBe(false);
+  // A Lead follow-up stopping without finish_task arms Review and survives restart.
+  h.worker.deliver(
+    "Double-check the diff",
+    { workspaceId: h.lead.id, name: "lead", role: "lead" },
+    "[From the project lead]\n\nDouble-check the diff",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
   h.session(h.worker).emit("event", {
     kind: "text_delta",
     content: "Please review this revision.",
@@ -383,23 +397,33 @@ it("restores a later direct review request and fences it from the earlier report
   await h.invoke(w, "finish_task", { summary: "ready" }, "first");
   expect(manager.awaitsUser(w)).toBe(true);
   expect(w.pendingLeadReview).toBe(true);
-  await w.sendMessage("Please report back");
   await h.call(w, "finish_task", { summary: "Revision confirmed" });
   h.endTurn(w);
   expect(manager.awaitsUser(w)).toBe(false);
 });
 
-it("retains a genuine pending review from before per-input receipts", async () => {
+it("restores a legacy Lead review request from before per-input receipts, never a direct human turn", async () => {
   const h = await reportFixture();
-  h.endTurn(h.worker);
-  await h.worker.sendMessage("Revise this");
   h.session(h.worker).emit("event", { kind: "text_delta", content: "For your review" });
   h.endTurn(h.worker);
-  const state = h.worker.getState();
-  expect(state.attention?.awaitsUser).toBe(true);
-  for (const m of state.messages!) delete m.workerInput;
-  saveWorkspace(h.base, state);
-  const { manager } = h.restart();
-  manager.showAllAwaiting();
-  expect(manager.awaitsUser(h.workspaces.get(h.worker.id)!)).toBe(true);
+  const leadState = h.worker.getState();
+  expect(leadState.attention?.awaitsUser).toBe(true);
+  for (const m of leadState.messages!) delete m.workerInput;
+  saveWorkspace(h.base, leadState);
+  const restoredLead = h.restart();
+  restoredLead.manager.showAllAwaiting();
+  expect(restoredLead.manager.awaitsUser(h.workspaces.get(h.worker.id)!)).toBe(true);
+
+  // Direct human turn with legacy awaitsUser: true and no workerInput must NOT restore Review.
+  const live = h.workspaces.get(h.worker.id)!;
+  await live.sendMessage("Revise this directly");
+  h.session(live).emit("event", { kind: "text_delta", content: "Updated directly." });
+  h.endTurn(live);
+  const humanState = live.getState();
+  humanState.attention = { ...humanState.attention!, awaitsUser: true };
+  for (const m of humanState.messages!) delete m.workerInput;
+  saveWorkspace(h.base, humanState);
+  const restoredHuman = h.restart();
+  restoredHuman.manager.showAllAwaiting();
+  expect(restoredHuman.manager.awaitsUser(h.workspaces.get(h.worker.id)!)).toBe(false);
 });

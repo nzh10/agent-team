@@ -645,6 +645,7 @@ function AppShell() {
             actions={actions}
             focusSearch={!phone}
             needs={attention.items}
+            onOpenNeed={attention.openNeed}
             onWorkspaces={
               phone
                 ? () => {

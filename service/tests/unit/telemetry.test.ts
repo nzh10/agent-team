@@ -3,7 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
-import type { NeedsDismissalDetail, TelemetryEvent } from "../../../shared/telemetry";
+import type {
+  NeedsDismissalDetail,
+  NeedsLifecycleDetail,
+  TelemetryEvent,
+} from "../../../shared/telemetry";
 import { yaatLayout } from "../../src/storage/layout";
 import { telemetryBatchSchema, TelemetryStore } from "../../src/storage/telemetry";
 
@@ -227,6 +231,175 @@ it("stores, aggregates, validates, and prunes structured needs.dismiss telemetry
       has_terminal_failure: true,
       missed_count: 1,
     });
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
+  }
+});
+
+it("validates, persists, aggregates, and prunes Needs you lifecycle telemetry", () => {
+  const dir = mkdtempSync(join(tmpdir(), "yaat-telemetry-lifecycle-"));
+  const now = Date.now();
+  const baseLifecycle = (overrides: Partial<NeedsLifecycleDetail> = {}): NeedsLifecycleDetail => ({
+    episode_id: "ep-1a2b3c4d",
+    workspace_id: "ws-worker-1",
+    project_id: "proj-1",
+    role: "worker",
+    reasons: ["Ask"],
+    workspace_state: "waiting",
+    unread: 1,
+    is_active: false,
+    pending_lead_review: false,
+    has_terminal_failure: false,
+    failed_aside_count: 0,
+    missed_count: 0,
+    dialog_methods: ["questions"],
+    ...overrides,
+  });
+
+  const parse = (item: unknown) =>
+    telemetryBatchSchema.safeParse({ tab_run_id: run, events: [item] });
+
+  const enterEvt = {
+    ts: now - 10_000,
+    layout: "wide" as const,
+    action: "needs.enter" as const,
+    outcome: "trigger" as const,
+    needs: baseLifecycle(),
+  };
+  const openEvt = {
+    ts: now - 7_000,
+    layout: "wide" as const,
+    action: "needs.open" as const,
+    outcome: "open" as const,
+    needs: baseLifecycle({ source: "sidebar", wait_ms: 3_000 }),
+  };
+  const clearAnsweredEvt = {
+    ts: now - 2_000,
+    layout: "wide" as const,
+    action: "needs.clear" as const,
+    outcome: "trigger" as const,
+    needs: baseLifecycle({
+      is_active: true,
+      clear_reason: "answered",
+      dwell_ms: 8_000,
+      open_to_clear_ms: 5_000,
+      was_opened: true,
+    }),
+  };
+  const clearDismissedEvt = {
+    ts: now - 1_000,
+    layout: "narrow" as const,
+    action: "needs.clear" as const,
+    outcome: "trigger" as const,
+    needs: baseLifecycle({
+      episode_id: "ep-dismissed-1",
+      workspace_id: "ws-chat-2",
+      project_id: null,
+      role: "chat",
+      reasons: ["Failed"],
+      workspace_state: "error",
+      has_terminal_failure: true,
+      dialog_methods: [],
+      clear_reason: "dismissed",
+      dwell_ms: 4_500,
+      open_to_clear_ms: null,
+      was_opened: false,
+    }),
+  };
+  expect(parse(enterEvt).success).toBe(true);
+  expect(parse(openEvt).success).toBe(true);
+  expect(parse(clearAnsweredEvt).success).toBe(true);
+  expect(parse(clearDismissedEvt).success).toBe(true);
+
+  expect(parse({ ...enterEvt, needs: baseLifecycle({ episode_id: "bad space" }) }).success).toBe(
+    false,
+  );
+  expect(parse({ ...enterEvt, needs: baseLifecycle({ clear_reason: "viewed" }) }).success).toBe(
+    false,
+  );
+  expect(parse({ ...openEvt, outcome: "trigger" }).success).toBe(false);
+  expect(parse({ ...openEvt, needs: baseLifecycle({ source: "sidebar" }) }).success).toBe(false);
+  expect(
+    parse({
+      ...clearAnsweredEvt,
+      needs: baseLifecycle({ clear_reason: "bogus" as never, dwell_ms: 1 }),
+    }).success,
+  ).toBe(false);
+  expect(
+    parse({ ...clearAnsweredEvt, needs: baseLifecycle({ clear_reason: "viewed" }) }).success,
+  ).toBe(false);
+  expect(
+    parse({
+      ts: now,
+      layout: "wide",
+      action: "chat.send",
+      outcome: "trigger",
+      needs: baseLifecycle(),
+    }).success,
+  ).toBe(false);
+  expect(parse({ ...enterEvt, detail: dismissDetail() }).success).toBe(false);
+
+  const store = new TelemetryStore(dir, { enabled: true, retention_days: 7 });
+  try {
+    store.append(
+      {
+        tab_run_id: run,
+        events: [
+          { ...enterEvt, ts: now - 10 * 86_400_000 },
+          enterEvt,
+          openEvt,
+          clearAnsweredEvt,
+          clearDismissedEvt,
+        ],
+      },
+      now,
+    );
+
+    const report = store.summary(30, now);
+    expect(report.needsLifecycle.recent).toHaveLength(4);
+    expect(report.needsLifecycle.recent[0]).toMatchObject({
+      stage: "clear",
+      episode_id: "ep-dismissed-1",
+      clear_reason: "dismissed",
+      dwell_ms: 4_500,
+      open_to_clear_ms: null,
+      was_opened: false,
+    });
+    expect(report.needsLifecycle.recent[1]).toMatchObject({
+      stage: "clear",
+      episode_id: "ep-1a2b3c4d",
+      clear_reason: "answered",
+      dwell_ms: 8_000,
+      open_to_clear_ms: 5_000,
+      was_opened: true,
+    });
+    expect(report.needsLifecycle.byStage).toContainEqual({
+      stage: "open",
+      role: "worker",
+      reasons: ["Ask"],
+      clear_reason: null,
+      was_opened: null,
+      count: 1,
+      avg_wait_ms: 3_000,
+      avg_dwell_ms: null,
+      avg_open_to_clear_ms: null,
+    });
+    expect(report.needsLifecycle.byStage).toContainEqual({
+      stage: "clear",
+      role: "worker",
+      reasons: ["Ask"],
+      clear_reason: "answered",
+      was_opened: true,
+      count: 1,
+      avg_wait_ms: null,
+      avg_dwell_ms: 8_000,
+      avg_open_to_clear_ms: 5_000,
+    });
+
+    store.configure({ enabled: true, retention_days: 0 });
+    using db = new DatabaseSync(yaatLayout(dir).telemetryFile, { readOnly: true });
+    expect(db.prepare("SELECT 1 FROM needs_lifecycle").get()).toBeUndefined();
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });

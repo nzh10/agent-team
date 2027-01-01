@@ -1121,9 +1121,10 @@ describe("server project boundaries", () => {
   });
 });
 
-it("keeps pending questions, user review and Lead review independent live and after reconnect", async () => {
+it("keeps pending questions, user review and Lead review independent live and after reconnect, and clears Review on mark_seen", async () => {
   useFakeSessions();
-  const { frames, port, prompt } = await startSeeded();
+  useRecoveryClock();
+  const { frames, port, prompt, send } = await startSeeded();
   const session_id = "ws-live",
     objective_id = "parser/test";
   const lead = sessionsByAgent.get("a-lead")!,
@@ -1150,11 +1151,22 @@ it("keeps pending questions, user review and Lead review independent live and af
     expect(flags(await reconnectSnapshot(port, session_id))).toEqual(expected);
   };
   await check(false, false, true);
+
+  // Direct human chat on a reporting worker never sets needsReview.
   prompt(session_id, "Can you revise that?");
   await until(() => worker.sent.length === 2, "direct correction delivered");
+  worker.emit("event", { kind: "text_delta", content: "Revised directly." });
+  worker.emit("event", { kind: "result", content: "" });
+  await check(false, false, true);
+
+  // A Lead follow-up stopping without finish_task sets needsReview independently of pendingLeadReview.
+  await act("message", { message: "Check one more detail" });
+  await vi.advanceTimersByTimeAsync(START_SPACING_MS);
+  await until(() => worker.sent.length === 3, "Lead follow-up delivered");
   worker.emit("event", { kind: "text_delta", content: "Please check this change." });
   worker.emit("event", { kind: "result", content: "" });
   await check(false, true, true);
+
   const dialogs = new QuestionDialogs(
     () => ({ workspaceId: session_id, agentId: "a-live", processGeneration: 1 }),
     (event, dialog, reason) => worker.emit(event, dialog, reason),
@@ -1170,6 +1182,17 @@ it("keeps pending questions, user review and Lead review independent live and af
   await check(false, true, true);
   await act("accept");
   await check(false, true, false);
+
+  // mark_seen clears needsReview permanently on the backend (live and across reconnect)
+  // and subsequent direct messages never resurrect it.
+  send({ type: "mark_seen", workspaceId: session_id });
+  await check(false, false, false);
+  prompt(session_id, "Thanks!");
+  await until(() => worker.sent.length === 4, "follow-up after mark_seen delivered");
+  worker.emit("event", { kind: "text_delta", content: "You're welcome." });
+  worker.emit("event", { kind: "result", content: "" });
+  await check(false, false, false);
+
   await expect(act("archive")).resolves.toContain("Archived");
 });
 

@@ -316,6 +316,7 @@ export interface WireWorkspaceInfo extends SessionPreview {
   awaitsUser?: boolean;
   pendingDecision?: boolean;
   needsReview?: boolean;
+  needsReviewId?: string;
   pendingLeadReview?: boolean;
   reviewStatus?: ReviewStatus;
   reviewAssignments?: Array<{

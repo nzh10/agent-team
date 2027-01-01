@@ -17,6 +17,7 @@ import {
   type SearchScope,
   type SystemStatus,
   type UiDialogRequest,
+  type UiDialogResolveReason,
   type Workspace,
 } from "../domain/client";
 import { FAST_NOTICE_ID, sameAgent } from "../../../shared/extension-ui";
@@ -85,6 +86,7 @@ export interface ClientState {
   dirSuggestions: { prefix: string; dirs: string[] };
   extensionUi: LiveUi;
   pendingDialogs: UiDialogRequest[];
+  recentDialogResolutions: Record<string, UiDialogResolveReason>;
   expiredDialogs: ExpiredDialogNotice[];
   pendingSteers: ReadonlySet<string>;
 }
@@ -344,6 +346,7 @@ export class ClientStore {
     dirSuggestions: { prefix: "", dirs: [] },
     extensionUi: emptyUi,
     pendingDialogs: [],
+    recentDialogResolutions: {},
     expiredDialogs: [],
     pendingSteers: new Set(),
   };
@@ -784,7 +787,13 @@ export class ClientStore {
         break;
 
       case "workspace_seen":
-        this.updateWorkspace(msg.workspaceId, (w) => ({ ...w, unread: 0 }));
+        this.updateWorkspace(msg.workspaceId, (w) => ({
+          ...w,
+          unread: 0,
+          needsReview: undefined,
+          needsReviewId: undefined,
+          awaitsUser: w.pendingDecision ? true : undefined,
+        }));
         break;
 
       case "project_deleted": {
@@ -909,8 +918,17 @@ export class ClientStore {
                 : (dialog.rejection ?? "This request is no longer active."),
           );
         }
+        let recentDialogResolutions = this.state.recentDialogResolutions;
+        if (reason) {
+          const nextEntries = Object.entries(recentDialogResolutions).filter(
+            ([id]) => id !== identity.requestId,
+          );
+          nextEntries.push([identity.requestId, reason]);
+          recentDialogResolutions = Object.fromEntries(nextEntries.slice(-32));
+        }
         this.commit({
           pendingDialogs: dialog ? pendingDialogs.filter((d) => d !== dialog) : pendingDialogs,
+          recentDialogResolutions,
           expiredDialogs,
         });
         break;

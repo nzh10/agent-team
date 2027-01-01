@@ -9,7 +9,7 @@ import type {
   ReviewBinding,
   WorkspaceInfo,
 } from "../workspace/types";
-import type { Workspace } from "../workspace/workspace";
+import { isLeadReviewInput, type Workspace } from "../workspace/workspace";
 import type { ProjectBoard } from "./board";
 import type { ProjectCommitLock } from "./commit-lock";
 import type { ProjectHost } from "./host";
@@ -238,12 +238,20 @@ export class ProjectReporting {
     if (
       !refresh &&
       next.pendingDecision === prev.pendingDecision &&
-      next.needsReview === prev.needsReview
+      next.needsReview === prev.needsReview &&
+      next.needsReviewId === prev.needsReviewId
     )
       return;
-    if (!prev.pendingDecision && (next.pendingDecision || (next.needsReview && !prev.needsReview)))
+    if (
+      !prev.pendingDecision &&
+      (next.pendingDecision || (next.needsReview && !prev.needsReview && w.unseen === 0))
+    )
       w.unseen++;
-    w.projectedAttention = next;
+    w.projectedAttention = {
+      pendingDecision: next.pendingDecision,
+      needsReview: next.needsReview,
+      ...(next.needsReviewId && { needsReviewId: next.needsReviewId }),
+    };
     this.deps.host.persistWorkspace(w);
     this.deps.host.workspaceChanged(w);
   }
@@ -256,12 +264,16 @@ export class ProjectReporting {
 
   attentionState(w: Workspace) {
     const link = w.projectLink;
+    const needsReviewId =
+      !!link && !this.deps.store.get(link.projectId)?.archivedAt
+        ? workerReviewInputId(w)
+        : undefined;
     return {
       pendingDecision: w.hasPendingDialogs,
       pendingLeadReview: w.pendingLeadReview,
       reviewStatus: w.reviewStatus,
-      needsReview:
-        !!link && !this.deps.store.get(link.projectId)?.archivedAt && workerNeedsReview(w),
+      needsReview: needsReviewId !== undefined,
+      ...(needsReviewId && { needsReviewId }),
     };
   }
 
@@ -1331,16 +1343,41 @@ function userReferences(w: Workspace, inputs: Message[]) {
   ].join("\n");
 }
 
-function workerNeedsReview(w: Workspace): boolean {
+// Reporting-worker `Review` projection invariant:
+// Blocking dialogs stay pinned until resolved; non-blocking cues auto-clear on
+// view/takeover; normal stops never interrupt.
+//
+// Evaluate ONLY the latest completed worker input (highest `workerInput.order`),
+// never `w.messages.some(...)` scanning historical turns. Previously, scanning
+// all history plus flagging direct human turns caused ~99% of sticky review
+// flags and >90% of manual `Needs you` dismissals because stale flags survived
+// follow-up turns indefinitely. Re-checking `isLeadReviewInput` here also
+// suppresses any pre-existing direct-turn `needsReview` flags persisted on disk.
+function workerReviewInputId(w: Workspace): string | undefined {
   const link = w.projectLink;
-  return (
-    link?.role === "worker" &&
-    !link.unreported &&
-    !w.isArchived &&
-    w.messagesLoaded &&
-    w.isQuiet &&
-    w.messages.some((m) => m.workerInput?.needsReview)
-  );
+  if (
+    link?.role !== "worker" ||
+    link.unreported ||
+    w.isArchived ||
+    !w.messagesLoaded ||
+    !w.isQuiet
+  ) {
+    return undefined;
+  }
+  let latest: Message | undefined;
+  for (const m of w.messages) {
+    if (!m.workerInput || m.status !== "done") continue;
+    if (!latest || m.workerInput.order >= latest.workerInput!.order) latest = m;
+  }
+  return latest?.workerInput?.needsReview &&
+    !latest.workerInput.finished &&
+    isLeadReviewInput(w, latest)
+    ? latest.id
+    : undefined;
+}
+
+function workerNeedsReview(w: Workspace): boolean {
+  return workerReviewInputId(w) !== undefined;
 }
 
 export function awaitsUser(w: Workspace): boolean {
@@ -1359,13 +1396,19 @@ function leadInputIds(w: Workspace): string[] {
 }
 
 // Another assignment may take over turns.delivered before the quiet
-// check. needsReview is recorded only for a completed, unstopped turn.
-// A follow-up in that same scope can still resume it.
+// check. silentCommission (or legacy needsReview) is recorded only for a
+// completed, unstopped review-routed turn. A follow-up in that same scope can
+// still resume it.
 function supersededSilentReviews(w: Workspace) {
   const inputs = w.messages.filter((m) => m.workerInput);
   return inputs.filter((m) => {
     const delivery = m.workerInput!;
-    if (!m.assignment?.reviewRoute || !delivery.needsReview || delivery.finished) return false;
+    if (
+      !m.assignment?.reviewRoute ||
+      (!delivery.silentCommission && !delivery.needsReview) ||
+      delivery.finished
+    )
+      return false;
     const later = inputs.filter(
       (n) => n.workerInput!.agentId === delivery.agentId && n.workerInput!.order > delivery.order,
     );

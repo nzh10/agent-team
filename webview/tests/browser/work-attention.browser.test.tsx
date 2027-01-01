@@ -114,3 +114,73 @@ it("keeps Lead review out of Needs you and shows independent review requests acr
   boot(both);
   await check();
 });
+
+it("pins blocking dialogs without a dismiss button and auto-clears non-blocking cues when opened", async () => {
+  await themedViewport(1280, 800, "light");
+  const lead = workspace("Lead", {
+    projectLink: { projectId: "p", role: "lead" },
+    agents: [agent("l")],
+  });
+  const blocked = workspace("BlockedWorker", {
+    projectLink: { projectId: "p", role: "worker" },
+    agents: [agent("b")],
+    pendingDecision: true,
+    awaitsUser: true,
+  });
+  const review = workspace("ReviewWorker", {
+    projectLink: { projectId: "p", role: "worker" },
+    agents: [agent("r")],
+    needsReview: true,
+    awaitsUser: true,
+    unread: 1,
+  });
+  const { sock } = mountSocketApp(
+    lead.id,
+    initFrame([lead, blocked, review], {
+      projects: [project("p")],
+      pendingDialogs: [
+        {
+          workspaceId: blocked.id,
+          agentId: "b",
+          processGeneration: 1,
+          requestId: "req-confirm",
+          method: "confirm",
+          title: "Continue?",
+          createdAt: Date.now(),
+          expiresAt: Date.now() + 60_000,
+          timeoutMs: 60_000,
+        },
+      ],
+    }),
+  );
+  const { receive } = socketReceiver(sock);
+
+  await button("Needs you").click();
+  const popover = page.getByRole("region", { name: "Needs you" });
+  // Blocking-dialog-only row has no Dismiss button; Review row retains its Dismiss escape hatch.
+  expect(button("Dismiss BlockedWorker", popover).query()).toBeNull();
+  await expect.element(button("Dismiss ReviewWorker", popover)).toBeVisible();
+
+  // Opening ReviewWorker jumps to it and auto-clears Review from Needs you.
+  await popover
+    .getByRole("button", { name: /ReviewWorker/ })
+    .first()
+    .click();
+  await button("Needs you").click();
+  await expect.element(popover.getByRole("button", { name: /BlockedWorker/ })).toBeVisible();
+  expect(popover.getByRole("button", { name: /ReviewWorker/ }).query()).toBeNull();
+
+  // Switching into BlockedWorker keeps its blocking dialog pinned until resolved.
+  await popover.getByRole("button", { name: /BlockedWorker/ }).click();
+  await expect.element(button("Needs you")).toBeVisible();
+
+  receive({
+    type: "ui_dialog_resolved",
+    workspaceId: blocked.id,
+    agentId: "b",
+    processGeneration: 1,
+    requestId: "req-confirm",
+    reason: "answered",
+  });
+  expect(button("Needs you").query()).toBeNull();
+});

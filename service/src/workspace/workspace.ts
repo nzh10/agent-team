@@ -220,7 +220,11 @@ export class Workspace {
   lastResult: WorkspaceInfo["lastResult"];
   // The aggregate suppresses duplicate unread increments on restore. Dialogs
   // are process-local and pending Lead review is rebuilt from the journal.
-  projectedAttention = { pendingDecision: false, needsReview: false };
+  projectedAttention: {
+    pendingDecision: boolean;
+    needsReview: boolean;
+    needsReviewId?: string;
+  } = { pendingDecision: false, needsReview: false };
   pendingLeadReview = false;
   reviewStatus?: import("../../../shared/workspace-types").ReviewStatus;
   reviewAssignments?: import("../../../shared/workspace-types").WireWorkspaceInfo["reviewAssignments"];
@@ -446,11 +450,27 @@ export class Workspace {
 
   // Archived: no retry is left to run, and nobody waits on a word from it.
   settleForArchive(): void {
+    this.clearNeedsReview();
     for (const a of this.agents.values()) {
       this.dispatcher.dropRetry(a);
       a.turns.pendingFailures = [];
       if (a.turns.delivered) a.turns.delivered.answered = true;
     }
+  }
+
+  // Clear user-facing `Review` attention across worker inputs so a viewed,
+  // taken-over, superseded, finished, or archived turn never resurrects in
+  // `Needs you` on subsequent messages or reloads.
+  clearNeedsReview(): boolean {
+    let cleared = false;
+    for (const m of this.messages) {
+      if (m.workerInput?.needsReview) {
+        delete m.workerInput.needsReview;
+        this.touch([m.id]);
+        cleared = true;
+      }
+    }
+    return cleared;
   }
 
   // The session no longer reports to the lead: a rate-limit retry of what
@@ -494,8 +514,10 @@ export class Workspace {
       if (!delivered || delivered.finished) continue;
       delivered.finished = true;
       delete delivered.needsReview;
+      delete delivered.silentCommission;
       this.touch([id]);
     }
+    this.clearNeedsReview();
   }
 
   isRetryPending(agentId: string): boolean {
@@ -1253,21 +1275,32 @@ export class Workspace {
             this.aside && event.interrupted && entry.live.abortingBy === "restart"
               ? "outcome_unknown"
               : "done";
+          // Reporting-worker `Review` attention invariant:
+          // Blocking dialogs stay pinned until resolved; non-blocking cues
+          // auto-clear on view/takeover; normal stops never interrupt.
+          //
+          // Only flag `delivery.needsReview = true` when a reporting worker
+          // completes an unstopped, non-interrupted Lead-assigned turn (or a
+          // panel-resumed continuation of one) without calling `finish_task`.
+          // Direct human turns (`!input.from`) MUST NEVER set `needsReview`:
+          // empirically, ~99% of sticky review flags and >90% of manual
+          // `Needs you` dismissals came from direct user turns on reporting
+          // workers sticking across follow-ups until `finish_task`.
           const turn = entry.turns.input;
           const input = turn && this.findMessage(turn.id);
           const delivery = input?.workerInput;
           if (
             delivery &&
+            this.projectLink?.role === "worker" &&
+            !this.projectLink.unreported &&
             !turn?.finished &&
             !delivery.finished &&
             !turn?.stopped &&
             !event.interrupted &&
-            (!input.from ||
-              input.assignment ||
-              (input.from.role === "panel" && this.findMessage(delivery.scopeId)?.assignment) ||
-              input === this.messages.find((m) => m.kind !== "system"))
+            isLeadReviewInput(this, input)
           ) {
             delivery.needsReview = true;
+            if (input.assignment?.reviewRoute) delivery.silentCommission = true;
             this.touch([input.id]);
           }
           currentMsg.status = terminalStatus;
@@ -1923,6 +1956,9 @@ export class Workspace {
       prompt = `${preparedAttachments.promptPrefix}${prompt || "Please look at the attached image(s)."}`;
     }
 
+    // A direct user message means the human has taken over the worker:
+    // clear any prior `Review` attention so it never resurrects later.
+    this.clearNeedsReview();
     const conversational = !cleanContent.trimStart().startsWith("/");
     await this.dispatcher.admitManual(
       agent,
@@ -2087,6 +2123,7 @@ export class Workspace {
     prompt: string,
     assignment?: Message["assignment"],
   ): "sent" | "queued" | "steered" {
+    if (from.role === "lead" || assignment) this.clearNeedsReview();
     return this.dispatcher.deliver(text, from, prompt, assignment);
   }
 
@@ -2873,8 +2910,9 @@ export class Workspace {
     return ws;
   }
 
-  // Upgrade an aggregate wait only with a completed, attributable reply.
-  // A persisted dialog alone expires with the owning process.
+  // Upgrade an aggregate wait only with a completed, attributable Lead-assigned
+  // reply. Direct human turns never qualify, and persisted dialogs expire with
+  // the owning process.
   private restoreReview() {
     const reply = [...this.messages].reverse().find((m) => m.kind === "agent" && !m.localCommand);
     if (
@@ -2895,13 +2933,17 @@ export class Workspace {
       input.status !== "done" ||
       input.triggerId ||
       input.localCommand ||
-      (input.from &&
-        ((!input.assignment && input !== this.messages.find((m) => m.kind !== "system")) ||
-          turn?.finished ||
-          turn?.stopped))
+      turn?.finished ||
+      turn?.stopped
     )
       return;
-    const task = turn && !turn.finished && !turn.stopped ? this.findMessage(turn.id) : undefined;
+    const task = turn ? this.findMessage(turn.id) : undefined;
+    if (input.assignment?.stopped || task?.assignment?.stopped) return;
+    const leadOrigin =
+      input.from?.role === "lead" ||
+      !!input.assignment ||
+      (input.from?.role === "panel" && !!task && (task.from?.role === "lead" || !!task.assignment));
+    if (!leadOrigin) return;
     if (task?.assignment && task !== input) {
       task.workerInput = { agentId: reply.agentId, order: 1, scopeId: task.id };
       this.touch([task.id]);
@@ -2914,6 +2956,23 @@ export class Workspace {
     };
     this.touch([input.id]);
   }
+}
+
+// Reporting-worker `Review` eligibility predicate shared by live turn
+// completion (`workspace.ts`) and attention projection (`reporting.ts`).
+// Direct human turns (`!m.from`) and retired/stopped assignments never qualify.
+export function isLeadReviewInput(
+  w: Pick<Workspace, "findMessage">,
+  m: Pick<Message, "from" | "assignment" | "workerInput">,
+): boolean {
+  if (m.assignment?.stopped) return false;
+  const scope = m.workerInput ? w.findMessage(m.workerInput.scopeId) : undefined;
+  if (scope?.assignment?.stopped) return false;
+  if (m.from?.role === "lead" || !!m.assignment) return true;
+  if (m.from?.role === "panel" && scope) {
+    return scope.from?.role === "lead" || !!scope.assignment;
+  }
+  return false;
 }
 
 function isInFlightMessageStatus(status: MessageStatus): boolean {

@@ -254,13 +254,14 @@ function NeedsYou({
       {(open) =>
         open &&
         attention.items.map((item) => {
-          const { id, name, context, reasons, agents, failureKeys } = item;
+          const { id, name, context, reasons, agents, failureKeys, dismissible } = item;
           return (
             <div key={id} className="needs-row">
               <button
                 type="button"
                 onClick={(e) => {
                   e.currentTarget.closest("section")?.hidePopover();
+                  attention.openNeed(item, "sidebar");
                   if (failureKeys?.length) attention.markFailureSeen(failureKeys);
                   onPeek(id);
                 }}
@@ -276,15 +277,17 @@ function NeedsYou({
                 </span>
                 <NeedReasons reasons={reasons} />
               </button>
-              <button
-                type="button"
-                className="btn-inline icon-btn"
-                aria-label={`Dismiss ${name}`}
-                title="Dismiss"
-                onClick={() => attention.dismissNeed(item)}
-              >
-                <Icon name="close" />
-              </button>
+              {dismissible && (
+                <button
+                  type="button"
+                  className="btn-inline icon-btn"
+                  aria-label={`Dismiss ${name}`}
+                  title="Dismiss"
+                  onClick={() => attention.dismissNeed(item)}
+                >
+                  <Icon name="close" />
+                </button>
+              )}
             </div>
           );
         })
