@@ -1,3 +1,4 @@
+import type { RecallEvidence } from "./observations";
 import { once } from "node:events";
 import type {
   MemoryCard,
@@ -345,6 +346,7 @@ async function lookupVectors(
 // literals outside the trigram index) with the same BM25 saturation and IDF.
 // Lengths are in characters to compare literal and trigram matches.
 interface SearchScope {
+  evidence?: RecallEvidence;
   vectorDeadline?: AbortSignal;
   vectorMemo?: QueryVectorMemo;
   usageContext?: Partial<MemoryUsageContext>;
@@ -352,7 +354,6 @@ interface SearchScope {
   onVectorFallback?: (reason: "timeout" | "unavailable") => void;
   projectId?: string | null;
   archived?: boolean;
-  skipped?: (card: MemoryCard, reason: string) => void;
 }
 
 function runLexicalSearch(
@@ -506,6 +507,27 @@ export async function searchMemories(
   request: RetrievalSandboxRequest,
   scope: SearchScope = {},
 ): Promise<RetrievalSandboxResponse> {
+  return retrieveCandidates(store, embedder, settings, request, scope, (select) => select());
+}
+
+interface Allocation {
+  omit?: ReadonlySet<string>;
+  retain?: string[];
+  accept: (card: MemoryCard, views: RetrievalViewName[]) => boolean;
+}
+
+export type CandidateSelector = (allocation?: Allocation) => RetrievalSandboxResponse;
+
+// Score and hydrate synchronously after embedding I/O. Session policy
+// applies before either view's shortlist and diversity penalty.
+export async function retrieveCandidates<T>(
+  store: MemoryStore,
+  embedder: QueryEmbedder | null,
+  settings: MemoryRetrievalSettings,
+  request: RetrievalSandboxRequest,
+  scope: SearchScope,
+  allocate: (select: CandidateSelector) => T,
+): Promise<T> {
   const startedAt = performance.now();
   const requestedMode: RetrievalMode = request.mode ?? "auto";
   const maxCards = Math.max(1, Math.min(30, request.maxCards ?? settings.maxCards));
@@ -546,6 +568,7 @@ export async function searchMemories(
   const totalActiveCandidates = Number(totalActiveRow?.cnt ?? 0);
 
   const activeModelId = embedder?.getActiveModelId() ?? null;
+  if (scope.evidence) scope.evidence.model = activeModelId;
   let fallbackReason: string | null = null;
 
   if (
@@ -553,7 +576,7 @@ export async function searchMemories(
     totalActiveCandidates === 0 ||
     (views.length === 1 && isFillerOnlyQuery(views[0].text))
   ) {
-    return {
+    return allocate(() => ({
       hits: [],
       meta: {
         requestedMode,
@@ -569,7 +592,7 @@ export async function searchMemories(
         maxCards,
         durationMs: Math.round((performance.now() - startedAt) * 100) / 100,
       },
-    };
+    }));
   }
 
   // Decide whether vector search can run (strictly using embeddings for the active model only).
@@ -587,9 +610,11 @@ export async function searchMemories(
       const results = scope.vectorDeadline?.aborted
         ? views.map(() => "timeout" as const)
         : await lookupVectors(embedder, views, slab, scope);
+      const current = store.getVectorSlab(activeModelId);
+      slab = current?.dimensions === slab.dimensions ? current : null;
       scope.onVectorTime?.(Math.round(performance.now() - start));
       results.forEach((result, index) => {
-        if (result && result !== "timeout") viewVectors.set(views[index].name, result);
+        if (slab && result && result !== "timeout") viewVectors.set(views[index].name, result);
       });
       if (viewVectors.size < views.length) {
         const timeout = results.includes("timeout");
@@ -625,7 +650,7 @@ export async function searchMemories(
   }
 
   // Score each view independently.
-  const perViewRanked = new Map<RetrievalViewName, ViewCandidate[]>();
+  const rankedViews: { name: RetrievalViewName; ranked: ViewCandidate[]; topScore: number }[] = [];
   let anyAboveZeroBeforeThreshold = false;
 
   for (const view of views) {
@@ -647,12 +672,14 @@ export async function searchMemories(
     const minScore =
       request.minScore ?? (queryVec ? settings.minScoreHybrid : settings.minScoreFts);
     const candidates: ViewCandidate[] = [];
+    scope.evidence?.view(view.name, slab, queryVec);
 
     if (usedVector && slab && queryVec && eligibleIds) {
       for (let i = 0; i < slab.ids.length; i++) {
         const id = slab.ids[i];
         if (!eligibleIds.has(id)) continue;
-        const vecScore = Math.max(0, dotCosine(slab, i, queryVec));
+        const raw = dotCosine(slab, i, queryVec);
+        const vecScore = Math.max(0, raw);
         const lex = lexical.get(id);
         const ftsScore = lex?.score ?? 0;
         const baseScore =
@@ -660,6 +687,7 @@ export async function searchMemories(
         if (baseScore > 0) anyAboveZeroBeforeThreshold = true;
         // Require stronger threshold when there is zero lexical overlap to suppress short-turn noise.
         const threshold = ftsScore > 0 ? minScore * 0.6 : minScore;
+        scope.evidence?.score(view.name, id, raw, ftsScore, baseScore, threshold);
         if (baseScore < threshold) continue;
         candidates.push({
           id,
@@ -673,6 +701,7 @@ export async function searchMemories(
       for (const [id, lex] of lexical) {
         if (slab.indexById.has(id)) continue;
         if (lex.score > 0) anyAboveZeroBeforeThreshold = true;
+        scope.evidence?.score(view.name, id, null, lex.score, lex.score, settings.minScoreFts);
         if (lex.score < settings.minScoreFts) continue;
         candidates.push({
           id,
@@ -685,6 +714,7 @@ export async function searchMemories(
     } else {
       for (const [id, lex] of lexical) {
         if (lex.score > 0) anyAboveZeroBeforeThreshold = true;
+        scope.evidence?.score(view.name, id, null, lex.score, lex.score, minScore);
         if (lex.score < minScore) continue;
         candidates.push({
           id,
@@ -697,74 +727,239 @@ export async function searchMemories(
     }
 
     candidates.sort((a, b) => b.baseScore - a.baseScore || a.id.localeCompare(b.id));
-    perViewRanked.set(view.name, candidates.slice(0, Math.max(maxCards * 6, 40)));
+    if (candidates.length)
+      rankedViews.push({
+        name: view.name,
+        ranked: candidates,
+        topScore: Math.max(0.25, candidates[0].baseScore),
+      });
   }
 
-  // Interleave views rank-by-rank and deduplicate by card ID.
-  interface MergedCandidate {
-    id: string;
-    ftsScore: number;
-    vectorScore: number | null;
-    baseScore: number;
-    recencyBoost: number;
-    relevance: number;
-    matchedViews: RetrievalViewName[];
-    matchedTerms: string[];
-  }
+  // Both passes use the same score scale, even if delivery removes
+  // every candidate in a view or changes which card ranks first.
+  const multiView = rankedViews.length > 1;
+  const nowMs = Date.now();
 
-  const mergedMap = new Map<string, MergedCandidate>();
-  const interleavedOrder: string[] = [];
-  const viewEntries = views.map((v) => {
-    const list = perViewRanked.get(v.name) ?? [];
-    const topScore = list.length ? Math.max(0.25, list[0].baseScore) : 1;
-    return { name: v.name, list, topScore };
-  });
-  const maxDepth = Math.max(0, ...viewEntries.map((e) => e.list.length));
-  const multiView = viewEntries.filter((e) => e.list.length > 0).length > 1;
+  return allocate((allocation) => {
+    // Interleave views rank-by-rank and deduplicate by card ID.
+    interface MergedCandidate {
+      id: string;
+      ftsScore: number;
+      vectorScore: number | null;
+      baseScore: number;
+      recencyBoost: number;
+      relevance: number;
+      matchedViews: RetrievalViewName[];
+      matchedTerms: string[];
+    }
 
-  for (let rank = 0; rank < maxDepth; rank++) {
-    for (const { name, list, topScore } of viewEntries) {
-      const cand = list[rank];
-      if (!cand) continue;
-      // When fusing a short last_user_turn with a longer recent_3_turns query, raw lexical
-      // coverage scales inversely with query length. Blend per-view relative score so top
-      // hits of recent_3_turns interleave fairly instead of being crowded out by tail hits.
-      const normalizedBase = multiView
-        ? 0.45 * cand.baseScore + 0.55 * (cand.baseScore / topScore)
-        : cand.baseScore;
-      const prev = mergedMap.get(cand.id);
-      if (!prev) {
-        interleavedOrder.push(cand.id);
-        mergedMap.set(cand.id, {
-          id: cand.id,
-          ftsScore: cand.ftsScore,
-          vectorScore: cand.vectorScore,
-          baseScore: normalizedBase,
-          recencyBoost: 0,
-          relevance: normalizedBase,
-          matchedViews: [name],
-          matchedTerms: [...cand.matchedTerms],
-        });
-      } else {
-        if (!prev.matchedViews.includes(name)) prev.matchedViews.push(name);
-        prev.ftsScore = Math.max(prev.ftsScore, cand.ftsScore);
-        if (cand.vectorScore !== null) {
-          prev.vectorScore =
-            prev.vectorScore === null
-              ? cand.vectorScore
-              : Math.max(prev.vectorScore, cand.vectorScore);
+    const mergedMap = new Map<string, MergedCandidate>();
+    const interleavedOrder: string[] = [];
+    const omit = allocation?.omit;
+    const viewEntries = rankedViews.map(({ name, ranked, topScore }) => ({
+      name,
+      topScore,
+      list: (omit ? ranked.filter((row) => !omit.has(row.id)) : ranked).slice(
+        0,
+        Math.max(maxCards * 6, 40),
+      ),
+    }));
+    const maxDepth = Math.max(0, ...viewEntries.map((e) => e.list.length));
+
+    for (let rank = 0; rank < maxDepth; rank++) {
+      for (const { name, list, topScore } of viewEntries) {
+        const cand = list[rank];
+        if (!cand) continue;
+        // When fusing a short last_user_turn with a longer recent_3_turns query, raw lexical
+        // coverage scales inversely with query length. Blend per-view relative score so top
+        // hits of recent_3_turns interleave fairly instead of being crowded out by tail hits.
+        const normalizedBase = multiView
+          ? 0.45 * cand.baseScore + 0.55 * (cand.baseScore / topScore)
+          : cand.baseScore;
+        const prev = mergedMap.get(cand.id);
+        if (!prev) {
+          interleavedOrder.push(cand.id);
+          mergedMap.set(cand.id, {
+            id: cand.id,
+            ftsScore: cand.ftsScore,
+            vectorScore: cand.vectorScore,
+            baseScore: normalizedBase,
+            recencyBoost: 0,
+            relevance: normalizedBase,
+            matchedViews: [name],
+            matchedTerms: [...cand.matchedTerms],
+          });
+        } else {
+          if (!prev.matchedViews.includes(name)) prev.matchedViews.push(name);
+          prev.ftsScore = Math.max(prev.ftsScore, cand.ftsScore);
+          if (cand.vectorScore !== null) {
+            prev.vectorScore =
+              prev.vectorScore === null
+                ? cand.vectorScore
+                : Math.max(prev.vectorScore, cand.vectorScore);
+          }
+          // Small multi-view agreement bonus when both latest turn and recent context agree.
+          prev.baseScore = Math.min(1, Math.max(prev.baseScore, normalizedBase) + 0.05);
+          const terms = new Set([...prev.matchedTerms, ...cand.matchedTerms]);
+          prev.matchedTerms = [...terms];
         }
-        // Small multi-view agreement bonus when both latest turn and recent context agree.
-        prev.baseScore = Math.min(1, Math.max(prev.baseScore, normalizedBase) + 0.05);
-        const terms = new Set([...prev.matchedTerms, ...cand.matchedTerms]);
-        prev.matchedTerms = [...terms];
       }
     }
-  }
 
-  if (!interleavedOrder.length) {
+    if (!interleavedOrder.length) {
+      return {
+        hits: [],
+        meta: {
+          requestedMode,
+          effectiveMode,
+          usedVector,
+          activeModelId,
+          fallbackReason,
+          viewsUsed: views.map((v) => v.name),
+          totalActiveCandidates,
+          suppressedByThreshold: anyAboveZeroBeforeThreshold,
+          budgetChars,
+          usedChars: 0,
+          maxCards,
+          durationMs: Math.round((performance.now() - startedAt) * 100) / 100,
+        },
+      };
+    }
+
+    // Hydrate candidate cards and apply fact-only recency tie-breaker.
+    const cardsMap = scope.archived ? null : store.getCardsMap(interleavedOrder, activeModelId);
+    const pool: Array<{ cand: MergedCandidate; card: MemoryCard; bigrams?: Set<string> }> = [];
+
+    for (const id of interleavedOrder) {
+      const card = cardsMap ? cardsMap.get(id) : store.getCard(id);
+      const cand = mergedMap.get(id);
+      if (!card || !cand || (card.status !== "active") !== !!scope.archived) continue;
+      cand.recencyBoost = computeFactRecencyBoost(
+        card,
+        settings.factRecencyMaxBoost,
+        settings.factRecencyHalfLifeDays,
+        nowMs,
+      );
+      cand.relevance = Math.min(1.15, cand.baseScore + cand.recencyBoost);
+      pool.push({ cand, card });
+    }
+
+    // Keep dual-view interleaving order as primary priority tie-break, while running MMR
+    // diversity reranking so near-duplicates do not crowd out distinct complementary cards.
+    const similarityBetween = (
+      a: { card: MemoryCard; bigrams?: Set<string> },
+      b: { card: MemoryCard; bigrams?: Set<string> },
+    ): number => {
+      if (slab) {
+        const idxA = slab.indexById.get(a.card.id);
+        const idxB = slab.indexById.get(b.card.id);
+        if (idxA !== undefined && idxB !== undefined) {
+          return dotBetweenRows(slab, idxA, idxB);
+        }
+      }
+      a.bigrams ??= charBigrams(cardIndexText(a.card));
+      b.bigrams ??= charBigrams(cardIndexText(b.card));
+      return jaccardSets(a.bigrams, b.bigrams);
+    };
+
+    const selected: Array<{
+      card: MemoryCard;
+      cand: MergedCandidate;
+      finalScore: number;
+      mmrPenalty: number;
+      renderedText: string;
+      renderedChars: number;
+    }> = [];
+    const remaining = [...pool];
+    const retained = allocation?.retain?.slice() ?? [];
+    let usedChars = 0;
+
+    // Give dual-view interleaved top ranks a small order bonus so multi-view interleaving
+    // is preserved even when scores between views differ in scale.
+    const interleaveRankBonus = (idx: number) => Math.max(0, 0.05 - idx * 0.006);
+
+    while (selected.length < maxCards && remaining.length > 0) {
+      let bestPos = -1;
+      const survivor = retained.shift();
+      let bestScore = -Infinity;
+      let bestPenalty = 0;
+
+      for (let i = 0; i < remaining.length; i++) {
+        const item = remaining[i];
+        let maxSim = 0;
+        for (const picked of selected) {
+          const sim = similarityBetween(item, picked);
+          if (sim > maxSim) maxSim = sim;
+        }
+        const mmrPenalty = selected.length > 0 ? (1 - mmrLambda) * maxSim : 0;
+        const origIdx = interleavedOrder.indexOf(item.card.id);
+        const score = mmrLambda * (item.cand.relevance + interleaveRankBonus(origIdx)) - mmrPenalty;
+        if (allocation && item.cand.baseScore <= 0) continue;
+        if (survivor === item.card.id) {
+          bestPos = i;
+          bestScore = score;
+          bestPenalty = mmrPenalty;
+          break;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestPos = i;
+          bestPenalty = mmrPenalty;
+        }
+      }
+
+      if (bestPos < 0) break;
+      if (allocation && bestScore <= 0) {
+        if (!survivor) break;
+        if (allocation.omit) scope.evidence?.exclusions.set(survivor, "non_positive");
+        remaining.splice(bestPos, 1);
+        continue;
+      }
+      const [picked] = remaining.splice(bestPos, 1);
+      const renderedText = renderCardForPrompt(picked.card);
+      const renderedChars = renderedText.length;
+
+      if (
+        allocation
+          ? !allocation.accept(picked.card, picked.cand.matchedViews)
+          : usedChars + renderedChars > budgetChars
+      )
+        continue;
+
+      usedChars += renderedChars;
+      selected.push({
+        card: picked.card,
+        cand: picked.cand,
+        finalScore: Math.max(0, Math.round(bestScore * 10000) / 10000),
+        mmrPenalty: Math.round(bestPenalty * 10000) / 10000,
+        renderedText,
+        renderedChars,
+      });
+    }
+
+    if (allocation?.omit && scope.evidence) {
+      for (const item of remaining)
+        scope.evidence.exclusions.set(
+          item.card.id,
+          selected.length === maxCards ? "max_cards" : "non_positive",
+        );
+    }
+    const hits: RetrievalHit[] = selected.map((item) => ({
+      card: item.card,
+      finalScore: item.finalScore,
+      ftsScore: Math.round(item.cand.ftsScore * 10000) / 10000,
+      vectorScore:
+        item.cand.vectorScore === null ? null : Math.round(item.cand.vectorScore * 10000) / 10000,
+      recencyBoost: Math.round(item.cand.recencyBoost * 10000) / 10000,
+      mmrPenalty: item.mmrPenalty,
+      matchedViews: item.cand.matchedViews,
+      matchedTerms: item.cand.matchedTerms,
+      renderedChars: item.renderedChars,
+      renderedText: item.renderedText,
+    }));
+
     return {
-      hits: [],
+      hits,
       meta: {
         requestedMode,
         effectiveMode,
@@ -773,139 +968,12 @@ export async function searchMemories(
         fallbackReason,
         viewsUsed: views.map((v) => v.name),
         totalActiveCandidates,
-        suppressedByThreshold: anyAboveZeroBeforeThreshold,
+        suppressedByThreshold: false,
         budgetChars,
-        usedChars: 0,
+        usedChars,
         maxCards,
         durationMs: Math.round((performance.now() - startedAt) * 100) / 100,
       },
     };
-  }
-
-  // Hydrate candidate cards and apply fact-only recency tie-breaker.
-  const cardsMap = scope.archived ? null : store.getCardsMap(interleavedOrder, activeModelId);
-  const nowMs = Date.now();
-  const pool: Array<{ cand: MergedCandidate; card: MemoryCard; bigrams?: Set<string> }> = [];
-
-  for (const id of interleavedOrder) {
-    const card = cardsMap ? cardsMap.get(id) : store.getCard(id);
-    const cand = mergedMap.get(id);
-    if (!card || !cand || (card.status !== "active") !== !!scope.archived) continue;
-    cand.recencyBoost = computeFactRecencyBoost(
-      card,
-      settings.factRecencyMaxBoost,
-      settings.factRecencyHalfLifeDays,
-      nowMs,
-    );
-    cand.relevance = Math.min(1.15, cand.baseScore + cand.recencyBoost);
-    pool.push({ cand, card });
-  }
-
-  // Keep dual-view interleaving order as primary priority tie-break, while running MMR
-  // diversity reranking so near-duplicates do not crowd out distinct complementary cards.
-  const similarityBetween = (
-    a: { card: MemoryCard; bigrams?: Set<string> },
-    b: { card: MemoryCard; bigrams?: Set<string> },
-  ): number => {
-    if (slab) {
-      const idxA = slab.indexById.get(a.card.id);
-      const idxB = slab.indexById.get(b.card.id);
-      if (idxA !== undefined && idxB !== undefined) {
-        return dotBetweenRows(slab, idxA, idxB);
-      }
-    }
-    a.bigrams ??= charBigrams(cardIndexText(a.card));
-    b.bigrams ??= charBigrams(cardIndexText(b.card));
-    return jaccardSets(a.bigrams, b.bigrams);
-  };
-
-  const selected: Array<{
-    card: MemoryCard;
-    cand: MergedCandidate;
-    finalScore: number;
-    mmrPenalty: number;
-    renderedText: string;
-    renderedChars: number;
-  }> = [];
-  const remaining = [...pool];
-  let usedChars = 0;
-
-  // Give dual-view interleaved top ranks a small order bonus so multi-view interleaving
-  // is preserved even when scores between views differ in scale.
-  const interleaveRankBonus = (idx: number) => Math.max(0, 0.05 - idx * 0.006);
-
-  while (selected.length < maxCards && remaining.length > 0) {
-    let bestPos = -1;
-    let bestScore = -Infinity;
-    let bestPenalty = 0;
-
-    for (let i = 0; i < remaining.length; i++) {
-      const item = remaining[i];
-      let maxSim = 0;
-      for (const picked of selected) {
-        const sim = similarityBetween(item, picked);
-        if (sim > maxSim) maxSim = sim;
-      }
-      const mmrPenalty = selected.length > 0 ? (1 - mmrLambda) * maxSim : 0;
-      const origIdx = interleavedOrder.indexOf(item.card.id);
-      const score = mmrLambda * (item.cand.relevance + interleaveRankBonus(origIdx)) - mmrPenalty;
-      if (score > bestScore) {
-        bestScore = score;
-        bestPos = i;
-        bestPenalty = mmrPenalty;
-      }
-    }
-
-    if (bestPos < 0) break;
-    const [picked] = remaining.splice(bestPos, 1);
-    const renderedText = renderCardForPrompt(picked.card);
-    const renderedChars = renderedText.length;
-
-    if (usedChars + renderedChars > budgetChars) {
-      scope.skipped?.(picked.card, "Outside the recall budget");
-      continue;
-    }
-
-    usedChars += renderedChars;
-    selected.push({
-      card: picked.card,
-      cand: picked.cand,
-      finalScore: Math.max(0, Math.round(bestScore * 10000) / 10000),
-      mmrPenalty: Math.round(bestPenalty * 10000) / 10000,
-      renderedText,
-      renderedChars,
-    });
-  }
-
-  const hits: RetrievalHit[] = selected.map((item) => ({
-    card: item.card,
-    finalScore: item.finalScore,
-    ftsScore: Math.round(item.cand.ftsScore * 10000) / 10000,
-    vectorScore:
-      item.cand.vectorScore === null ? null : Math.round(item.cand.vectorScore * 10000) / 10000,
-    recencyBoost: Math.round(item.cand.recencyBoost * 10000) / 10000,
-    mmrPenalty: item.mmrPenalty,
-    matchedViews: item.cand.matchedViews,
-    matchedTerms: item.cand.matchedTerms,
-    renderedChars: item.renderedChars,
-    renderedText: item.renderedText,
-  }));
-
-  return {
-    hits,
-    meta: {
-      requestedMode,
-      effectiveMode,
-      usedVector,
-      activeModelId,
-      fallbackReason,
-      viewsUsed: views.map((v) => v.name),
-      totalActiveCandidates,
-      suppressedByThreshold: false,
-      budgetChars,
-      usedChars,
-      maxCards,
-      durationMs: Math.round((performance.now() - startedAt) * 100) / 100,
-    },
-  };
+  });
 }

@@ -19,10 +19,20 @@ it.each([
       agents: [agent("a"), agent("b", { name: "Reviewer", isDefault: false })],
     });
     const summaryRequests: string[] = [];
+    const feedback: unknown[] = [];
     const fetchReal = globalThis.fetch;
     vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
       const value = input instanceof Request ? input.url : String(input);
       const url = new URL(value, location.href);
+      if (url.pathname === "/api/memory/feedback" && init?.method === "POST") {
+        if (typeof init.body !== "string") throw new Error("Expected JSON feedback");
+        feedback.push(JSON.parse(init.body));
+        return Promise.resolve(
+          feedback.length === 1
+            ? Response.json({ error: "Could not save feedback." }, { status: 503 })
+            : Response.json({ ok: true }),
+        );
+      }
       if (!url.pathname.endsWith("/api/memory/session-summary")) return fetchReal(input, init);
       const agentId = url.searchParams.get("agentId")!;
       summaryRequests.push(agentId);
@@ -50,7 +60,13 @@ it.each([
           active: 3,
           entries: [
             { cardId: "checklist", version: 1, title: "Release checklist", action: "injected" },
-            { cardId: "plan", version: 2, title: "Release plan", action: "updated" },
+            {
+              cardId: "plan",
+              version: 2,
+              title: "Release plan",
+              action: "updated",
+              traceId: "trace-plan",
+            },
             { cardId: "old", version: 1, title: "Old plan", action: "revoked" },
           ],
           fallback: "timeout",
@@ -88,6 +104,42 @@ it.each([
     expect(popover.element().textContent).not.toMatch(/\b(?:injected|revoked)\b|Untitled memory/);
     await expect.element(popover).toHaveFocus();
     const panel = popover.element();
+    const item = button("Feedback on Release plan", popover);
+    await item.click();
+    await expect.element(item).toHaveAttribute("aria-expanded", "true");
+    await expect.element(button("Block in session", popover)).toBeVisible();
+    const irrelevant = button("Not relevant here", popover);
+    await expect.element(irrelevant).toBeVisible();
+    await button("More feedback", popover).click();
+    for (const code of ["Wrong content", "Wrong scope", "Outdated", "Helpful"]) {
+      await expect.element(button(code, popover)).toBeVisible();
+    }
+    await irrelevant.click();
+    await expect.element(popover.getByRole("alert")).toHaveTextContent("Could not save feedback.");
+    await irrelevant.click();
+    await expect.element(popover.getByText("Recorded · Not relevant here")).toBeVisible();
+    await expect.element(item).toHaveFocus();
+    await button("Feedback on Release checklist", popover).click();
+    await button("Block in session", popover).click();
+    await expect.element(popover.getByText("Blocked in this session")).toBeVisible();
+    const report = {
+      traceId: "trace-plan",
+      replyId: "reply",
+      cardId: "plan",
+      version: 2,
+      kind: "irrelevant_here",
+    };
+    expect(feedback).toEqual([
+      report,
+      report,
+      {
+        traceId: "trace-review",
+        replyId: "reply",
+        cardId: "checklist",
+        version: 1,
+        kind: "session_block",
+      },
+    ]);
     await userEvent.keyboard("{Escape}");
     expect(panel.matches(":popover-open")).toBe(false);
     await expect.element(chip).toHaveFocus();

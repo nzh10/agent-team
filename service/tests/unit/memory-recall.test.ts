@@ -1,3 +1,4 @@
+import { attributeFeedback } from "../../src/memory/feedback";
 import { createServer } from "node:http";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { MemoryService, type MemoryServiceOptions } from "../../src/memory/service";
@@ -94,7 +95,22 @@ it("keeps the plan's reply owner when an acknowledgement arrives after the next 
   const result = (await request({ ...plan, epoch: "acp" }, "a"))!;
   state.turns.input = { id: "second", replies: [] };
   await request({ kind: "delivered", epoch: "acp", traceId: result.traceId, injected: true }, "a");
-  const [, , summary, owner] = settled.mock.calls[0];
+  const [, , settle, owner] = settled.mock.calls[0];
+  const summary = settle(undefined, "reply-1");
+  const row = service.store.db
+    .prepare("SELECT * FROM memory_recall_log WHERE trace_id=?")
+    .get(result.traceId)!;
+  expect(row).toMatchObject({
+    workspace_id: "w",
+    agent_id: "a",
+    epoch: "acp",
+    message_id: "first",
+    reply_id: "reply-1",
+  });
+  expect((JSON.parse(String(row.receipts)) as { entries: unknown[] }).entries).toMatchObject([
+    { action: "injected", version: 1 },
+  ]);
+  expect(JSON.stringify(row)).not.toContain("Private text");
   expect(owner).toBe(input);
   expect(summary.entries[0].title).toBe("t".repeat(80));
   expect(JSON.stringify(summary)).not.toContain("Private text");
@@ -102,7 +118,7 @@ it("keeps the plan's reply owner when an acknowledgement arrives after the next 
 
 it("batches both views, serves lexical results on timeout, and reuses a late HTTP response", async () => {
   const settled: MessageMemorySummary[] = [];
-  const service = setup((_, __, summary) => settled.push(summary));
+  const service = setup((_, __, summary) => settled.push(summary()));
   const queries: string[][] = [];
   const received = deferred();
   const release = deferred();
@@ -122,7 +138,11 @@ it("batches both views, serves lexical results on timeout, and reuses a late HTT
       queries.push(input);
       received.resolve();
       void release.promise.then(() =>
-        res.end(JSON.stringify({ data: input.map(() => ({ embedding: [1, 0] })) })),
+        res.end(
+          JSON.stringify({
+            data: input.map((_, i) => ({ embedding: i === 0 ? [1, 0] : [-1, 0] })),
+          }),
+        ),
       );
     });
   });
@@ -138,7 +158,7 @@ it("batches both views, serves lexical results on timeout, and reuses a late HTT
   // Seed cards before enabling the remote embedder so automatic card indexing
   // clears on engine switch and cannot race with query assertions.
   const semantic = service.createCard({ track: "behavior", content: "Amethyst guidance" });
-  service.createCard({ track: "behavior", content: "violet" });
+  const lexical = service.createCard({ track: "behavior", content: "violet" });
   await service.updateSettings({
     embedderMode: "openai-compatible",
     openaiCompatible: {
@@ -153,6 +173,13 @@ it("batches both views, serves lexical results on timeout, and reuses a late HTT
       dimensions: 2,
       vector: Float32Array.of(1, 0),
       contentHash: cardContentHash(semantic),
+    },
+    {
+      memoryId: lexical.id,
+      modelId: service.embedder.getActiveModelId()!,
+      dimensions: 2,
+      vector: Float32Array.of(0, 1),
+      contentHash: cardContentHash(lexical),
     },
   ]);
   let query: { id: string; recentTurns: string[] } | undefined;
@@ -195,7 +222,39 @@ it("batches both views, serves lexical results on timeout, and reuses a late HTT
     { active: 1, traceId: result.traceId, fallback: "timeout", vectorMs: turn.vectorMs },
   ]);
   release.resolve();
-  expect((await recall())?.tail).toContain(semantic.content);
+  const hybrid = (await recall())!;
+  expect(hybrid.tail).toContain(semantic.content);
+  const log = service.store.db
+    .prepare("SELECT * FROM memory_recall_log WHERE trace_id=?")
+    .get(hybrid.traceId)!;
+  expect(log.receipts).toBeNull();
+  const geometry = JSON.parse(String(log.geometry)) as {
+    mu_norm_sq: number;
+    last_user_turn: { q_dot_mu: number; q_centered_norm: number };
+  };
+  expect(geometry).toMatchObject({
+    mu_norm_sq: 0.5,
+    last_user_turn: { q_dot_mu: 0.5 },
+    recent_3_turns: { q_dot_mu: -0.5 },
+  });
+  const hit = (
+    JSON.parse(String(log.candidates)) as {
+      cardId: string;
+      c_dot_mu: number;
+      c_centered_norm: number;
+      views: { last_user_turn: { vec: number } };
+    }[]
+  ).find((item: { cardId: string }) => item.cardId === semantic.id)!;
+  expect(hit.views).toMatchObject({
+    last_user_turn: { vec: 1, fts: 0 },
+    recent_3_turns: { vec: -1, fts: 0 },
+  });
+  const q = geometry.last_user_turn;
+  expect(
+    (hit.views.last_user_turn.vec - q.q_dot_mu - hit.c_dot_mu + geometry.mu_norm_sq) /
+      (q.q_centered_norm * hit.c_centered_norm),
+  ).toBeCloseTo(1, 12);
+  expect(JSON.stringify(log)).not.toContain("violet");
   service.recall.block("w", "a", semantic.id);
   expect((await recall())?.tail).not.toContain(semantic.content);
   expect(queries).toHaveLength(1);
@@ -373,7 +432,7 @@ it.each(["codex", "acp"])(
     } = { clearCount: 0 };
     const settled: MessageMemorySummary[] = [];
     const service = new MemoryService(testDirectory("memory-epoch-"), {
-      onTurnSettled: (_, __, summary) => settled.push(summary),
+      onTurnSettled: (_, __, summary) => settled.push(summary()),
       sessionState: () => state,
     });
     onTestFinished(() => service.close());
@@ -479,7 +538,7 @@ it("withdraws a hard-deleted card when a replacement reuses its ID and version",
 
 it("persists carried: 0 on a cold turn injecting more than 12 cards despite display truncation", async () => {
   const settled: MessageMemorySummary[] = [];
-  const service = setup((_ws, _agent, summary) => settled.push(summary));
+  const service = setup((_ws, _agent, summary) => settled.push(summary()));
   await service.updateSettings({
     embedderMode: "fts-only",
     retrieval: { maxCards: 15, budgetChars: 8000, minScoreFts: 0.01 },
@@ -529,7 +588,7 @@ it("derives safe recall titles and revokes matching and replaced cards after res
   } = { clearCount: 0 };
   const settled: MessageMemorySummary[] = [];
   const service = new MemoryService(testDirectory("memory-derived-title-"), {
-    onTurnSettled: (_, __, summary) => settled.push(summary),
+    onTurnSettled: (_, __, summary) => settled.push(summary()),
     sessionState: () => state,
   });
   onTestFinished(() => service.close());
@@ -602,7 +661,7 @@ it("derives safe recall titles and revokes matching and replaced cards after res
   // Even after a restart (empty in-memory trace history), blocking a delivered card
   // still derives its clean label for the revocation entry.
   const restarted = new MemoryService(service.baseDir, {
-    onTurnSettled: (_, __, summary) => settled.push(summary),
+    onTurnSettled: (_, __, summary) => settled.push(summary()),
     sessionState: () => state,
   });
   onTestFinished(() => restarted.close());
@@ -624,19 +683,20 @@ it("derives safe recall titles and revokes matching and replaced cards after res
   );
   expect(revocations).toEqual([
     {
+      traceId: second.traceId,
       cardId: "ALMA-S0001",
       version: 1,
       title: "Keep main linear via rebase",
       action: "revoked",
     },
-    { cardId: "reuse-id", version: 1, title: "", action: "revoked" },
+    { traceId: second.traceId, cardId: "reuse-id", version: 1, title: "", action: "revoked" },
   ]);
   expect(JSON.stringify(settled.at(-1))).not.toContain("Unrelated replacement title");
 });
 
 it("preserves updated entries ahead of overflow revocations and resolves titles on in-place omit revokes", async () => {
   const settled: MessageMemorySummary[] = [];
-  const service = setup((_, __, summary) => settled.push(summary));
+  const service = setup((_, __, summary) => settled.push(summary()));
   await service.updateSettings({
     embedderMode: "fts-only",
     retrieval: { maxCards: 30, budgetChars: 12000, minScoreFts: 0.01 },
@@ -684,4 +744,302 @@ it("preserves updated entries ahead of overflow revocations and resolves titles 
   expect(revoked).toHaveLength(7);
   expect(updated.every((e) => e.title.startsWith("规范标题 "))).toBe(true);
   expect(revoked.every((e) => e.title.startsWith("规范标题 "))).toBe(true);
+});
+
+it("refills framed slots with fresh cards and abstains at zero marginal value", async () => {
+  const service = setup();
+  await service.updateSettings({
+    embedderMode: "fts-only",
+    retrieval: { maxCards: 1, budgetChars: 200 },
+  });
+  const add = (id: string, text: string) =>
+    service.createCard({ id, track: "behavior", content: text });
+  add("oversize", "quartz ".repeat(24));
+  add("first", "quartz guide");
+  add("second", "quartz mapping instructions");
+  const memory = service.recall.tools(
+    "w",
+    "a",
+    undefined,
+    () => true,
+    () => ({ id: "q", recentTurns: ["quartz"] }),
+  ).memory!;
+  const next = async () => {
+    const p = (await memory({ ...plan, epoch: "thread" }, "a"))!;
+    await memory({ kind: "delivered", epoch: "thread", traceId: p.traceId, injected: true }, "a");
+    return p.tail;
+  };
+  expect(await next()).toContain("#first");
+  expect(await next()).toContain("#second");
+  await service.updateSettings({ retrieval: { mmrLambda: 0 } });
+  add("third", "quartz");
+  expect(await next()).toBe("");
+});
+
+it("does not deliver a card moved to another project while planning", async () => {
+  const service = setup();
+  await service.updateSettings({ embedderMode: "fts-only" });
+  const card = service.createCard({ track: "behavior", content: "quartz guide" });
+  const memory = service.recall.tools(
+    "w",
+    "a",
+    "project",
+    () => true,
+    () => ({ id: "q", recentTurns: ["quartz"] }),
+  ).memory!;
+  const pending = memory(plan, "a");
+  service.patchCard(card.id, { projectScope: "other", content: "private guide" });
+  expect((await pending)?.tail).not.toContain("private guide");
+});
+
+it("keeps Core when a joined section separator exceeds the request", async () => {
+  const service = setup();
+  await service.updateSettings({ embedderMode: "fts-only", retrieval: { layout: "tail" } });
+  service.createCard({ track: "behavior", content: "x", alwaysOnCore: true });
+  service.createCard({ track: "behavior", content: "quartzyyy" });
+  const memory = service.recall.tools(
+    "w",
+    "a",
+    "project",
+    () => true,
+    () => ({ id: "q", recentTurns: ["quartzyyy"] }),
+  ).memory!;
+  const p = (await memory({ ...plan, availableTokens: 42 }, "a"))!;
+  expect(p.tail).toContain("Core memory");
+  expect(p.tail).not.toContain("quartzyyy");
+});
+
+it("keeps a smaller cold selection when reclaiming a delivered slot", async () => {
+  const service = setup();
+  await service.updateSettings({
+    embedderMode: "fts-only",
+    retrieval: { mmrLambda: 1, maxCards: 2, budgetChars: 210 },
+  });
+  const put = (id: string, content: string) =>
+    service.createCard({ id, track: "behavior", content });
+  put("a", "prior " + "ruby ".repeat(8));
+  put("b", "ruby ".repeat(8) + "x".repeat(56));
+  put("c", "ruby " + "y".repeat(38));
+  let query = "prior";
+  const memory = service.recall.tools(
+    "w",
+    "a",
+    undefined,
+    () => true,
+    () => ({ id: query, recentTurns: [query] }),
+  ).memory!;
+  const prior = (await memory({ ...plan, epoch: "warm" }, "a"))!;
+  await memory({ kind: "delivered", epoch: "warm", traceId: prior.traceId, injected: true }, "a");
+  query = "ruby";
+  const cold = (await memory({ ...plan, epoch: "cold" }, "a"))!;
+  expect(cold.tail).toContain("#a");
+  expect(cold.tail).toContain("#c");
+  const warm = (await memory({ ...plan, epoch: "warm" }, "a"))!;
+  expect(warm.tail).toContain("#c");
+  expect(warm.tail).not.toContain("#a");
+});
+
+it("attributes feedback against the prior decision and keeps negative context out of recent turns", async () => {
+  const service = setup((_w, _a, settle) => {
+    settle(undefined, "reply");
+  });
+  await service.updateSettings({ embedderMode: "fts-only" });
+  const card = service.createCard({ track: "behavior", content: "violet release instructions" });
+  const prior = {
+    workspaceId: "w",
+    agentId: "a",
+    messageId: "first",
+    text: "violet",
+    timestamp: Date.now(),
+    timeZone: "UTC",
+  };
+  const query = { id: prior.messageId, recentTurns: [prior.text], messageIds: [prior.messageId] };
+  const memory = service.recall.tools(
+    "w",
+    "a",
+    undefined,
+    () => true,
+    () => query,
+  ).memory!;
+  const source = { ...prior, messageId: "feedback", text: "Why did you forget violet and quartz?" };
+  const signal = {
+    signal: "missed_recall" as const,
+    subject: "violet",
+    confidence: 0.83,
+    evidence: source.text,
+  };
+  const attribute = (subject = "violet") =>
+    attributeFeedback(service.store, source, prior, { ...signal, subject })!;
+  const decide = async (injected: boolean) => {
+    const result = (await memory(plan, "a"))!;
+    await memory(
+      {
+        kind: "metrics",
+        traceId: result.traceId,
+        injected,
+        requestBytes: null,
+        stablePrefixBytes: null,
+        cacheRead: null,
+        uncachedInput: null,
+      },
+      "a",
+    );
+    return result.traceId;
+  };
+  await decide(false);
+  expect(attribute()).toMatchObject({ layer: "delivery", cardId: card.id });
+  query.recentTurns = ["other"];
+  await decide(false);
+  expect(attribute("quartz").layer).toBe("capture");
+  expect(attribute().layer).toBe("recall");
+  query.recentTurns = ["violet"];
+  const traceId = await decide(true);
+  const event = attribute();
+  expect(event).toMatchObject({
+    source: "extract",
+    layer: "execution",
+    traceId,
+    replyId: "reply",
+    feedbackMessageId: "feedback",
+    confidence: 0.83,
+  });
+  service.store.commitExtraction(source, [], event);
+  query.id = "next";
+  query.recentTurns = ["violet", source.text, "proceed"];
+  query.messageIds = ["first", "feedback", "next"];
+  expect((await memory(plan, "a"))?.tail).toBe("");
+  expect(
+    service.store.db
+      .prepare("SELECT count(*) n FROM memory_feedback_events WHERE kind IS NULL")
+      .get()?.n,
+  ).toBe(1);
+  expect(service.recall.trace("w", "a").blockedIds).toEqual([]);
+});
+
+it("keeps the user's latest task searchable when it mentions outdated dependencies", async () => {
+  const service = setup();
+  await service.updateSettings({ embedderMode: "fts-only" });
+  service.createCard({
+    track: "behavior",
+    content: "For outdated dependencies use the internal catalog",
+  });
+  const memory = service.recall.tools(
+    "w",
+    "a",
+    undefined,
+    () => true,
+    () => ({ id: "q", recentTurns: ["Check outdated dependencies using our usual command"] }),
+  ).memory!;
+  expect((await memory(plan, "a"))?.tail).toContain("internal catalog");
+});
+
+it("keeps the newly injected version visible when Pi retires the previous version", async () => {
+  const summaries: MessageMemorySummary[] = [];
+  const service = setup((_w, _a, settle) => summaries.push(settle()));
+  await service.updateSettings({ embedderMode: "fts-only" });
+  const card = service.createCard({ track: "behavior", content: "ruby one" });
+  const memory = service.recall.tools(
+    "w",
+    "a",
+    undefined,
+    () => true,
+    () => ({ id: "q", recentTurns: ["ruby"] }),
+  ).memory!;
+  const send = async () => {
+    const result = (await memory(plan, "a"))!;
+    await memory(
+      {
+        kind: "metrics",
+        traceId: result.traceId,
+        injected: true,
+        requestBytes: null,
+        stablePrefixBytes: null,
+        cacheRead: null,
+        uncachedInput: null,
+      },
+      "a",
+    );
+  };
+  await send();
+  service.patchCard(card.id, { content: "ruby two" });
+  await send();
+  expect(summaries.at(-1)).toMatchObject({
+    active: 1,
+    entries: [{ cardId: card.id, version: 2, action: "injected" }],
+  });
+});
+
+it.each(["edit", "core", "revoke"] as const)(
+  "reserves survivors in the capacity left after %s",
+  async (scenario) => {
+    const service = setup();
+    await service.updateSettings({ embedderMode: "fts-only", retrieval: { layout: "tail" } });
+    const add = (id: string, content: string, alwaysOnCore = false) =>
+      service.createCard({ id, track: "behavior", content, alwaysOnCore });
+    // Rank delivered > large > small. After mandatory context, the two
+    // smaller cards fit together but large can only fit on its own.
+    const edit = scenario === "edit";
+    add("delivered", ("prior " + "ruby ".repeat(10)).padEnd(edit ? 800 : 175, "d"));
+    if (scenario !== "core") add("change", "prior instruction");
+    let query = "prior";
+    const memory = service.recall.tools(
+      "w",
+      "a",
+      undefined,
+      () => true,
+      () => ({ id: query, recentTurns: [query] }),
+    ).memory!;
+    const epoch = "warm";
+    const first = (await memory({ ...plan, epoch }, "a"))!;
+    expect(first.tail).toContain("#delivered");
+    if (scenario !== "core") expect(first.tail).toContain("#change");
+    await memory({ kind: "delivered", epoch, traceId: first.traceId, injected: true }, "a");
+    if (edit) service.patchCard("change", { content: "u".repeat(950) });
+    if (scenario === "core") add("core", "x".repeat(230), true);
+    if (scenario === "revoke") service.deleteCard("change");
+    add("large", "ruby ".repeat(5).padEnd(edit ? 1200 : 280, "b"));
+    add("small", "ruby ".padEnd(edit ? 450 : 100, "s"));
+    query = "ruby";
+    const availableTokens = edit ? 4096 : scenario === "core" ? 260 : 202;
+    const warm = (await memory({ ...plan, epoch, availableTokens }, "a"))!;
+    expect(warm.tail).toContain(
+      edit ? "Override #change" : scenario === "core" ? "#core" : "Revoked #change",
+    );
+    expect(warm.tail).toContain("#small");
+    expect(warm.tail).not.toContain("#large");
+    expect(warm.tail).not.toContain("#delivered");
+  },
+);
+
+it("retains both recent-view matches when the latest view only matches a delivered card", async () => {
+  const service = setup();
+  await service.updateSettings({ embedderMode: "fts-only" });
+  const add = (id: string, content: string) =>
+    service.createCard({ id, track: "behavior", content });
+  add("delivered", "quartz");
+  const shared = "preserve all deployment checks before switching environments";
+  add("one", "cobalt migration " + shared);
+  add("two", "cobalt " + shared);
+  for (let i = 0; i < 12; i++) add("other-" + i, "unrelated behavior for task number " + i);
+  const recentTurns = ["quartz"];
+  const memory = service.recall.tools(
+    "w",
+    "a",
+    undefined,
+    () => true,
+    () => ({ id: recentTurns.join(), recentTurns }),
+  ).memory!;
+  const epoch = "warm";
+  const first = (await memory({ ...plan, epoch }, "a"))!;
+  expect(first.tail).toContain("#delivered");
+  await memory({ kind: "delivered", epoch, traceId: first.traceId, injected: true }, "a");
+  recentTurns.unshift("cobalt migration");
+  const cold = (await memory({ ...plan, epoch: "cold" }, "a"))!;
+  expect(cold.tail).toContain("#delivered");
+  expect(cold.tail).toContain("#one");
+  expect(cold.tail).toContain("#two");
+  const warm = (await memory({ ...plan, epoch }, "a"))!;
+  expect(warm.tail).toContain("#one");
+  expect(warm.tail).toContain("#two");
+  expect(warm.tail).not.toContain("#delivered");
 });

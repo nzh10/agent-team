@@ -1,3 +1,4 @@
+import { MemoryReplies } from "../../src/memory/reply";
 // Replays Codex and Pi fixtures through the real session and workspace,
 // captures broadcast frames, and folds them with the client's own functions.
 import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from "vitest";
@@ -283,6 +284,7 @@ describe("broadcast parity", () => {
   });
 
   it("merges streaming and late recall plans across live delivery, reconnect and history.db", async () => {
+    const replies = new MemoryReplies();
     const first = { cardId: "one", version: 1, title: "First", action: "injected" as const };
     const second = { ...first, cardId: "L1-0001", title: "在自用工具上坚持 graph-first" };
     const legacy = { cardId: "L1-LEGACY", version: 1, title: "", action: "injected" as const };
@@ -301,9 +303,17 @@ describe("broadcast parity", () => {
       await loadFixture("pi", name),
       (ws) => {
         const streaming = ws.messages.find((m) => m.kind === "agent" && m.status === "streaming")!;
-        ws.recordMemory(streaming.agentId!, initial, undefined);
+        ws.recordMemory(
+          streaming.agentId!,
+          replies.settle(initial, new Set(["one", "L1-0001", "L1-LEGACY"])),
+          undefined,
+        );
         expect(streaming.memory).toBeUndefined();
-        ws.recordMemory(streaming.agentId!, initial, ws.agentInput(streaming.agentId!));
+        ws.recordMemory(
+          streaming.agentId!,
+          replies.settle(initial, new Set(["one", "L1-0001", "L1-LEGACY"])),
+          ws.agentInput(streaming.agentId!),
+        );
       },
     );
     const reply = workspace.messages.filter((m) => m.kind === "agent").at(-1)!;
@@ -312,19 +322,21 @@ describe("broadcast parity", () => {
     const update = { ...first, version: 2, action: "updated" as const };
     workspace.recordMemory(
       reply.agentId!,
-      {
-        traceId: "plan2",
-        active: 4,
-        carried: 3,
-        entries: [update],
-        vectorMs: 2,
-      },
+      replies.settle(
+        {
+          traceId: "plan2",
+          active: 4,
+          entries: [update],
+          vectorMs: 2,
+        },
+        new Set(["one", "L1-0001", "L1-LEGACY", "other"]),
+      ),
       workspace.agentInput(reply.agentId!),
     );
     const expected = {
       traceId: "plan2",
       active: 4,
-      carried: 0,
+      carried: 1,
       entries: [second, legacy, update],
       vectorMs: 2,
     };
@@ -352,25 +364,28 @@ describe("broadcast parity", () => {
       await loadFixture("pi", name),
     );
     const reply = workspace.messages.filter((m) => m.kind === "agent").at(-1)!;
+    const replies = new MemoryReplies();
     const owner = workspace.agentInput(reply.agentId!)!;
     const injectedIds = Array.from({ length: 13 }, (_, idx) => `new-${idx + 1}`);
     const activeIds = new Set(["carried-1", "carried-2", ...injectedIds]);
     // Plan 1: 2 carried cards + 13 newly injected cards -> carried = 2, display bounded to 12.
     workspace.recordMemory(
       reply.agentId!,
-      {
-        traceId: "plan-1",
-        active: activeIds.size,
-        carried: 2,
-        entries: injectedIds.slice(-12).map((cardId) => ({
-          cardId,
-          version: 1,
-          title: cardId,
-          action: "injected",
-        })),
-      },
+      replies.settle(
+        {
+          traceId: "plan-1",
+          active: activeIds.size,
+          carried: 2,
+          entries: injectedIds.map((cardId) => ({
+            cardId,
+            version: 1,
+            title: cardId,
+            action: "injected",
+          })),
+        },
+        activeIds,
+      ),
       owner,
-      { activeIds, touchedIds: new Set(injectedIds), revokedIds: new Set() },
     );
     expect(reply.memory).toMatchObject({ active: 15, carried: 2 });
     expect(reply.memory?.entries).toHaveLength(12);
@@ -378,14 +393,16 @@ describe("broadcast parity", () => {
     // Plan 2: updates carried-1 in the same reply -> only carried-2 remains unchanged (carried = 1).
     workspace.recordMemory(
       reply.agentId!,
-      {
-        traceId: "plan-2",
-        active: activeIds.size,
-        carried: 14,
-        entries: [{ cardId: "carried-1", version: 2, title: "Carried 1", action: "updated" }],
-      },
+      replies.settle(
+        {
+          traceId: "plan-2",
+          active: activeIds.size,
+          carried: 14,
+          entries: [{ cardId: "carried-1", version: 2, title: "Carried 1", action: "updated" }],
+        },
+        activeIds,
+      ),
       owner,
-      { activeIds, touchedIds: new Set(["carried-1"]), revokedIds: new Set() },
     );
     expect(reply.memory).toMatchObject({ active: 15, carried: 1 });
     expect(reply.memory?.entries).toHaveLength(12);
@@ -398,40 +415,45 @@ describe("broadcast parity", () => {
   it("prioritizes active entries and drops superseded entries across capped memory plans", async () => {
     const { workspace } = await replayBroadcast("pi", "panel-question-roundtrip");
     const reply = workspace.messages.filter((m) => m.kind === "agent").at(-1)!;
+    const replies = new MemoryReplies();
     const owner = workspace.agentInput(reply.agentId!)!;
     const active = new Set(["card-x", "a-2", "a-3", "a-4", "a-5"]);
     workspace.recordMemory(
       reply.agentId!,
-      {
-        traceId: "plan-1",
-        active: active.size,
-        carried: 0,
-        entries: [...active].map((cardId) => ({
-          cardId,
-          version: 2,
-          title: `Active ${cardId}`,
-          action: "updated",
-        })),
-      },
+      replies.settle(
+        {
+          traceId: "plan-1",
+          active: active.size,
+          carried: 0,
+          entries: [...active].map((cardId) => ({
+            cardId,
+            version: 2,
+            title: `Active ${cardId}`,
+            action: "updated",
+          })),
+        },
+        active,
+      ),
       owner,
-      { activeIds: active, touchedIds: active, revokedIds: new Set() },
     );
     const revokedIds = Array.from({ length: 10 }, (_, idx) => `rev-${idx + 1}`);
     workspace.recordMemory(
       reply.agentId!,
-      {
-        traceId: "plan-2",
-        active: active.size,
-        carried: 0,
-        entries: revokedIds.map((cardId) => ({
-          cardId,
-          version: 1,
-          title: `Revoked ${cardId}`,
-          action: "revoked",
-        })),
-      },
+      replies.settle(
+        {
+          traceId: "plan-2",
+          active: active.size,
+          carried: 0,
+          entries: revokedIds.map((cardId) => ({
+            cardId,
+            version: 1,
+            title: `Revoked ${cardId}`,
+            action: "revoked",
+          })),
+        },
+        active,
+      ),
       owner,
-      { activeIds: active, touchedIds: new Set(), revokedIds: new Set(revokedIds) },
     );
     expect(reply.memory?.entries).toHaveLength(12);
     expect(
@@ -446,27 +468,26 @@ describe("broadcast parity", () => {
     ];
     workspace.recordMemory(
       reply.agentId!,
-      {
-        traceId: "plan-3",
-        active: updates.length,
-        carried: 0,
-        // Capped at 12: 11 updates + card-y revocation; card-x revocation was truncated out.
-        entries: [
-          ...updates.map((cardId) => ({
-            cardId,
-            version: 2,
-            title: `Updated ${cardId}`,
-            action: "updated" as const,
-          })),
-          { cardId: "card-y", version: 1, title: "Card Y", action: "revoked" as const },
-        ],
-      },
+      replies.settle(
+        {
+          traceId: "plan-3",
+          active: updates.length,
+          carried: 0,
+
+          entries: [
+            ...updates.map((cardId) => ({
+              cardId,
+              version: 2,
+              title: `Updated ${cardId}`,
+              action: "updated" as const,
+            })),
+            { cardId: "card-x", version: 2, title: "Card X", action: "revoked" },
+            { cardId: "card-y", version: 1, title: "Card Y", action: "revoked" as const },
+          ],
+        },
+        new Set(updates),
+      ),
       owner,
-      {
-        activeIds: new Set(updates),
-        touchedIds: new Set(updates),
-        revokedIds: new Set(["card-x", "card-y"]),
-      },
     );
     expect(reply.memory?.entries.find((e) => e.cardId === "card-x")).toBeUndefined();
     expect(reply.memory?.entries.filter((e) => e.action === "updated")).toHaveLength(11);
@@ -477,23 +498,21 @@ describe("broadcast parity", () => {
     const reinjected = Array.from({ length: 12 }, (_, idx) => `n-${idx + 1}`);
     workspace.recordMemory(
       reply.agentId!,
-      {
-        traceId: "plan-4",
-        active: 13,
-        carried: 0,
-        entries: reinjected.map((cardId) => ({
-          cardId,
-          version: 1,
-          title: `New ${cardId}`,
-          action: "injected" as const,
-        })),
-      },
+      replies.settle(
+        {
+          traceId: "plan-4",
+          active: 13,
+          carried: 0,
+          entries: ["card-y", ...reinjected].map((cardId) => ({
+            cardId,
+            version: 1,
+            title: `New ${cardId}`,
+            action: "injected" as const,
+          })),
+        },
+        new Set(["card-y", ...reinjected]),
+      ),
       owner,
-      {
-        activeIds: new Set(["card-y", ...reinjected]),
-        touchedIds: new Set(["card-y", ...reinjected]),
-        revokedIds: new Set(),
-      },
     );
     expect(reply.memory?.entries.find((e) => e.cardId === "card-y")).toBeUndefined();
     expect(reply.memory?.entries.filter((e) => e.action === "revoked")).toHaveLength(0);

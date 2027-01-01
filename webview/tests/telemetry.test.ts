@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { TelemetryBatch } from "../../shared/telemetry";
-import { configureTelemetry } from "../src/ui/telemetry";
+import { configureTelemetry, recordTelemetry } from "../src/ui/telemetry";
 import { ServerClient } from "../src/state/serverClient";
 import pilot from "../../service/tests/corpus/anon-pilot.jsonl?raw";
 import { summarizeMessages } from "../../service/src/workspace/summary";
@@ -89,5 +89,26 @@ it("counts direct commands and one stop for a multi-agent interrupt without payl
       "chat.stop",
       "chat.stop",
     ].map((action) => ({ layout: "narrow", outcome: "trigger", action })),
+  );
+});
+
+it("isolates opt-in memory inspections from other telemetry batches", async () => {
+  const popover = { traceId: "reply-trace", view: "popover" } as const;
+  const turn = { traceId: "older-trace", view: "turn" } as const;
+  const card = { traceId: "older-trace", view: "card", cardId: "plan" } as const;
+  recordTelemetry("memory.inspect", "open", popover);
+  configureTelemetry(true);
+  recordTelemetry("panel.stats");
+  for (const detail of [popover, turn, card]) recordTelemetry("memory.inspect", "open", detail);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(json(0).events.map((event) => event.action)).toEqual(["panel.stats"]);
+  expect(json(1).events.map(({ ts: _, ...event }) => event)).toEqual(
+    [popover, turn, card].map((memory) => ({
+      layout: "narrow",
+      action: "memory.inspect",
+      outcome: "open",
+      memory,
+    })),
   );
 });

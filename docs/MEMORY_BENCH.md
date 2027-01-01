@@ -1,5 +1,7 @@
 # Stateful memory evaluation
 
+For a read-only audit of saved cases by month, see the [historical memory baseline](MEMORY_BASELINE.md).
+
 Run from the checkout after `npm run build`. The harness bundles the ESM provider and CommonJS worker references together. The offline command reads the private fixture snapshot without changing it. The separate live command requires an authorized local agy login and consumes model quota. Both use disposable directories.
 
 ```sh

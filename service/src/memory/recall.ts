@@ -1,8 +1,9 @@
+import { RecallEvidence } from "./observations";
+import { MemoryReplies } from "./reply";
 import type { AgentState, DeliveredMemory, TurnInput } from "../workspace/types";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
-  capMessageMemoryEntries,
   type MemoryCard,
   type MemoryRetrievalSettings,
   type MemoryCardCreate,
@@ -19,13 +20,22 @@ import { resolveMemoryCandidate, type MemoryCandidateSearch } from "./candidate-
 import type { MemoryUsageSink } from "./provider";
 import {
   cleanMemoryText,
+  negativeMemoryCue,
   hasLikelyCredential,
   type MemoryExtractionTarget,
 } from "./extraction-evidence";
-import { hasMemoryReceipts, renderCardForPrompt, versionedMemory, revokeMemory } from "./render";
+import {
+  memoryDigest,
+  hasMemoryReceipts,
+  renderCardForPrompt,
+  versionedMemory,
+  revokeMemory,
+} from "./render";
 import {
   blockedMemoryIds,
   searchMemories,
+  retrieveCandidates,
+  type CandidateSelector,
   type QueryEmbedder,
   type QueryVectorMemo,
 } from "./retrieval";
@@ -48,14 +58,8 @@ type Changes = Map<string, DeliveredMemory | null>;
 function revision(card: MemoryCard): DeliveredMemory {
   return {
     version: card.version,
-    digest: createHash("sha256").update(renderCardForPrompt(card)).digest("base64url"),
+    digest: memoryDigest(card),
   };
-}
-
-export interface MemoryTurnSettleDetail {
-  activeIds: ReadonlySet<string>;
-  touchedIds: ReadonlySet<string>;
-  revokedIds: ReadonlySet<string>;
 }
 
 export interface RecallOptions {
@@ -65,9 +69,8 @@ export interface RecallOptions {
   onTurnSettled?: (
     workspaceId: string,
     agentId: string,
-    summary: MessageMemorySummary,
+    settle: (previous?: MessageMemorySummary, replyId?: string) => MessageMemorySummary,
     owner?: TurnInput,
-    detail?: MemoryTurnSettleDetail,
   ) => void;
   usageSink?: MemoryUsageSink;
 }
@@ -207,20 +210,29 @@ function memoryProjection(
   skipped?: (card: MemoryCard, reason: string) => void,
   injected?: (card: MemoryCard, reason: string, text: string) => void,
   delivered?: Map<string, DeliveredMemory>,
+  joined = false,
 ) {
   const parts = { core: "", relevant: "", revoked: "" };
+  const cost = (core: string, relevant: string) =>
+    joined
+      ? replayTextTokens([core, relevant].filter(Boolean).join("\n\n"))
+      : replayTextTokens(core) + replayTextTokens(relevant);
   // Keep revocations ahead of ordinary hits. An oversized edit may still
   // invalidate a previous version even when its replacement does not fit.
   const revoke = (text: string) => {
     const tokens = replayTextTokens(text);
-    if (tokens + replayTextTokens(parts.core) + replayTextTokens(parts.relevant) > availableTokens)
-      return false;
+    if (tokens + cost(parts.core, parts.relevant) > availableTokens) return false;
     availableTokens -= tokens;
     parts.revoked += text;
     return true;
   };
-  const seen = new Set<string>();
-  const include = (card: MemoryCard, core: boolean, reason: string) => {
+  const live = { parts, seen: new Set<string>(), delivered, skipped, injected };
+  const include = (
+    card: MemoryCard,
+    core: boolean,
+    reason: string,
+    { parts, seen, delivered, skipped, injected } = live,
+  ) => {
     const prior = delivered?.get(card.id)?.version;
     if (prior === card.version) return;
     const body = renderCardForPrompt(card);
@@ -235,17 +247,26 @@ function memoryProjection(
       skipped?.(card, core ? "Outside the Core budget" : "Outside the recall budget");
       return "overflow";
     }
-    if (
-      replayTextTokens(next) + replayTextTokens(parts[core ? "relevant" : "core"]) >
-      availableTokens
-    )
+    if (cost(core ? next : parts.core, core ? parts.relevant : next) > availableTokens)
       return skipped?.(card, "No space in the request");
     parts[part] = next;
     seen.add(body);
     injected?.(card, reason, text);
     return "included";
   };
-  return { include, parts, revoke };
+  // Price unchanged cards as fresh against the same remaining tokens,
+  // framing and deduplication state. Trial writes must not emit receipts.
+  const trial = () => {
+    const draft = {
+      parts: { ...parts },
+      seen: new Set(live.seen),
+      delivered: new Map<string, DeliveredMemory>(),
+      skipped: undefined,
+      injected: undefined,
+    };
+    return (card: MemoryCard) => include(card, false, "", draft) === "included";
+  };
+  return { include, parts, revoke, trial };
 }
 
 // Callers supply cards in the same order and scope as the live Core query.
@@ -277,6 +298,7 @@ export function projectCore(cards: readonly MemoryCard[], stateful: boolean) {
 export class SessionRecall {
   // Keep recent request diagnostics only while the agent exists. Blocks are
   // preferences, so they travel with persisted workspace agent metadata.
+  private readonly replies = new MemoryReplies();
   private readonly histories = new WeakMap<SessionState, History>();
   // Correlate revocations with retained trace rows, not just an ID/version
   // that a reimport can reuse. Never keep prose alive through the ledger.
@@ -356,7 +378,7 @@ export class SessionRecall {
     agentId: string,
     projectId: string | undefined,
     allowed: () => boolean,
-    memoryQuery?: () => { id: string; recentTurns: string[] } | undefined,
+    memoryQuery?: () => { id: string; recentTurns: string[]; messageIds?: string[] } | undefined,
   ): Pick<PanelToolset, "memory" | "tools"> {
     const current = () => {
       const state = this.options.sessionState?.(workspaceId, agentId);
@@ -364,6 +386,7 @@ export class SessionRecall {
       return state;
     };
     const service = this.service;
+    const log = service.store.observations;
     const remember = (state: SessionState, epoch: string, changes: Changes) => {
       const old = state.memoryDelivery;
       const cards = new Map(old?.epoch === epoch ? old.cards : []);
@@ -385,6 +408,7 @@ export class SessionRecall {
       for (const { cardId, version, title, content, action } of turn.entries) {
         if (action === "skipped") continue;
         entries.set(cardId, {
+          traceId: turn.id,
           cardId,
           version,
           title: deriveMemoryEntryTitle(title, content),
@@ -393,35 +417,35 @@ export class SessionRecall {
       }
       // Pi rebuilds the full projection on each request. Stateful providers
       // send only deltas, so count their acknowledged ledger before truncation.
-      const touchedIds = new Set<string>();
-      const revokedIds = new Set<string>();
-      for (const { cardId, action } of entries.values()) {
-        if (action === "revoked") revokedIds.add(cardId);
-        else touchedIds.add(cardId);
-      }
       const activeIds = turnEpoch
         ? new Set(
             state.memoryDelivery?.epoch === turnEpoch
               ? state.memoryDelivery.cards.map(([id]) => id)
               : [],
           )
-        : touchedIds;
-      const active = activeIds.size;
-      let carried = 0;
-      for (const id of activeIds) if (!touchedIds.has(id)) carried++;
-      this.options.onTurnSettled(
-        workspaceId,
-        agentId,
+        : new Set(
+            [...entries.values()]
+              .filter((item) => item.action !== "revoked")
+              .map((item) => item.cardId),
+          );
+      const merge = this.replies.settle(
         {
           traceId: turn.id,
-          active,
-          carried,
-          entries: capMessageMemoryEntries(entries.values()),
+          active: activeIds.size,
+          entries: [...entries.values()],
           ...(turn.vectorFallback && { fallback: turn.vectorFallback }),
           ...(turn.vectorMs !== undefined && { vectorMs: turn.vectorMs }),
         },
+        activeIds,
+      );
+      this.options.onTurnSettled(
+        workspaceId,
+        agentId,
+        (previous, replyId) => {
+          if (replyId) log.attach(turn.id, replyId);
+          return merge(previous);
+        },
         owner,
-        { activeIds, touchedIds, revokedIds },
       );
     };
     return {
@@ -446,6 +470,7 @@ export class SessionRecall {
             latest.input = request.uncachedInput ?? null;
             latest.cacheRead = request.cacheRead ?? null;
             latest.stablePrefixBytes = request.stablePrefixBytes ?? null;
+            log.metrics(latest);
             this.options.onEvent?.({ kind: "trace_changed", workspaceId, agentId });
             return;
           }
@@ -472,8 +497,18 @@ export class SessionRecall {
               }
             }
           }
+          turn.cacheRead = request.cacheRead ?? null;
+          turn.input = request.uncachedInput ?? null;
+          turn.stablePrefixBytes = request.stablePrefixBytes ?? null;
           if (request.kind === "delivered") {
             if (request.injected) remember(state, request.epoch, changes);
+            log.receipt(
+              turn,
+              request.epoch,
+              state.memoryDelivery?.epoch === request.epoch ? state.memoryDelivery.cards : [],
+              request.injected,
+              this.traceDigests,
+            );
             if (!history.epoch) {
               // Codex assigns its thread ID after accepting developerInstructions.
               history.epoch = request.epoch;
@@ -482,17 +517,14 @@ export class SessionRecall {
               settle(state, pending, history.epoch);
               return;
             }
-          }
+          } else log.receipt(turn, undefined, [], request.injected, this.traceDigests);
           history.pending = undefined;
-          turn.cacheRead = request.cacheRead ?? null;
-          turn.input = request.uncachedInput ?? null;
-          turn.stablePrefixBytes = request.stablePrefixBytes ?? null;
+          settle(state, pending, history.epoch);
           if (history.core) {
             turn.entries.unshift(...history.core);
             history.core = undefined;
           }
           history.turns.unshift(turn);
-          settle(state, pending, history.epoch);
           // Populate session-local trace titles for revocations that had no explicit title.
           for (const row of turn.entries) {
             if (row.action === "revoked" && !row.title)
@@ -520,7 +552,16 @@ export class SessionRecall {
         const coreOnly = request.kind === "core";
         if (coreOnly || epoch) turn.stateful = true;
         const query = coreOnly ? undefined : memoryQuery?.();
-        const recentTurns = query?.recentTurns ?? [];
+        const window = query?.recentTurns ?? [];
+        const negative = log.negativeInputs(workspaceId, agentId, query?.messageIds ?? []);
+        let start = 0;
+        for (const [index, text] of window.entries()) {
+          if (negativeMemoryCue(text) || negative.has(query?.messageIds?.[index] ?? ""))
+            start = index + 1;
+        }
+        // A negative cue fences the accumulated view only. Even a correction
+        // can contain a new task worth matching on its own.
+        const recentTurns = window.slice(Math.min(start, Math.max(0, window.length - 1)));
         if (
           !history.query ||
           history.query.id !== query?.id ||
@@ -537,6 +578,8 @@ export class SessionRecall {
           state,
           history.query.vectors,
           changes,
+          epoch,
+          query?.id ?? history.pending.owner?.id,
           projectId,
           turn.stateful
             ? new Map(
@@ -702,204 +745,240 @@ export class SessionRecall {
     state: SessionState,
     vectorMemo: QueryVectorMemo,
     changes: Changes,
+    epoch: string | undefined,
+    messageId: string | undefined,
     projectId?: string,
     delivered?: Map<string, DeliveredMemory>,
   ): Promise<MemoryPlan> {
     const settings = this.service.retrieval;
+    const evidence = new RecallEvidence();
     const result: MemoryPlan = { traceId: turn.id, prefix: "", tail: "" };
     const skipped = (card: MemoryCard, reason: string) => {
+      evidence.exclusions.set(card.id, reason);
       if (turn.entries.filter((e) => e.action === "skipped").length < settings.maxCards)
         turn.entries.push(entry(card, "skipped", reason));
     };
 
-    const { hits } =
-      settings.layout === "off"
-        ? { hits: [] }
-        : await searchMemories(
-            this.service.store,
-            this.service.embedder,
-            settings,
-            {
-              lastUserTurn: recentTurns.at(-1) ?? "",
-              recentTurns,
-              sessionBlockedIds: state.memoryBlockedIds,
-            },
-            {
-              projectId: projectId ?? null,
-              skipped,
-              usageContext: {
-                role: "embed_query",
-                scope: `${workspaceId}:${agentId}`,
-                workspaceId,
-                turnId: turn.id,
-              },
-              // Share one budget across query views. Leave room inside Pi's 2500 ms
-              // panel request for lexical ranking, Core and the bridge round trip.
-              vectorDeadline: AbortSignal.timeout(
-                this.service.embedder.getStatusSync?.().mode === "openai-compatible" ? 1800 : 1000,
-              ),
-              onVectorTime: (ms) => {
-                turn.vectorMs = ms;
-              },
-              vectorMemo,
-              onVectorFallback: (reason) => {
-                turn.vectorFallback = reason;
-              },
-            },
+    const allocate = (select?: CandidateSelector) => {
+      // A block or library edit can land while the embedder is awaiting I/O.
+      const blocked = blockedMemoryIds(this.service.store, state.memoryBlockedIds);
+      // Reconcile the whole acknowledged epoch even on unrelated follow-ups.
+      // A missing candidate only means "not relevant now", never "revoked".
+      const {
+        parts,
+        include,
+        revoke: appendRevocation,
+        trial,
+      } = memoryProjection(
+        settings.budgetChars,
+        availableTokens,
+        skipped,
+        (card, reason, text) => {
+          const prior = delivered?.get(card.id)?.version;
+          if (prior !== undefined) (result.invalidations ??= []).push({ id: card.id, text });
+          const row = entry(
+            card,
+            prior === undefined ? "injected" : "updated",
+            prior === undefined ? reason : `Replaces v${prior}`,
           );
-    // A block or library edit can land while the embedder is awaiting I/O.
-    const blocked = blockedMemoryIds(this.service.store, state.memoryBlockedIds);
-    // Reconcile the whole acknowledged epoch even on unrelated follow-ups.
-    // A missing candidate only means "not relevant now", never "revoked".
-    const {
-      parts,
-      include,
-      revoke: appendRevocation,
-    } = memoryProjection(
-      settings.budgetChars,
-      availableTokens,
-      skipped,
-      (card, reason, text) => {
-        const prior = delivered?.get(card.id)?.version;
-        if (prior !== undefined) (result.invalidations ??= []).push({ id: card.id, text });
-        const row = entry(
-          card,
-          prior === undefined ? "injected" : "updated",
-          prior === undefined ? reason : `Replaces v${prior}`,
-        );
-        if (delivered) {
           const receipt = revision(card);
-          changes.set(card.id, receipt);
+          if (delivered) changes.set(card.id, receipt);
           this.traceDigests.set(row, receipt.digest);
+          turn.entries.push(row);
+        },
+        delivered,
+        settings.layout !== "split",
+      );
+      const updates: [MemoryCard, number][] = [];
+      const revoke = (id: string, version: number, reason: string, fallbackCard?: MemoryCard) => {
+        const text = revokeMemory(id, version);
+        if (!appendRevocation(text + "\n")) return;
+        (result.invalidations ??= []).push({ id, text });
+        changes.set(id, null);
+        const digest = delivered?.get(id)?.digest;
+        let prior: MemoryTraceEntry | undefined;
+        for (const past of turns) {
+          prior = past.entries.find(
+            (e) =>
+              e.cardId === id &&
+              e.version === version &&
+              (e.action === "injected" || e.action === "updated") &&
+              this.traceDigests.get(e) === digest,
+          );
+          if (prior) break;
         }
-        turn.entries.push(row);
-      },
-      delivered,
-    );
-    const updates: [MemoryCard, number][] = [];
-    const revoke = (id: string, version: number, reason: string, fallbackCard?: MemoryCard) => {
-      const text = revokeMemory(id, version);
-      if (!appendRevocation(text + "\n")) return;
-      (result.invalidations ??= []).push({ id, text });
-      changes.set(id, null);
-      const digest = delivered?.get(id)?.digest;
-      let prior: MemoryTraceEntry | undefined;
-      for (const past of turns) {
-        prior = past.entries.find(
-          (e) =>
-            e.cardId === id &&
-            e.version === version &&
-            (e.action === "injected" || e.action === "updated") &&
-            this.traceDigests.get(e) === digest,
-        );
-        if (prior) break;
-      }
-      turn.entries.push({
-        cardId: id,
-        version,
-        action: "revoked",
-        reason,
-        title: prior?.title.trim() ? prior.title : (fallbackCard?.title ?? ""),
-        content: prior?.content.trim() ? prior.content : (fallbackCard?.content ?? ""),
-      });
-    };
-    if (delivered) {
-      const cards = this.service.store.getCardsMap([...delivered.keys()]);
-      for (const [id, { version, digest }] of delivered) {
-        const card = cards.get(id);
-        const reason = blocked.has(id)
-          ? "Blocked in this session"
-          : !card
-            ? "Deleted"
-            : card.status === "archived"
-              ? "Archived"
-              : card.status === "superseded"
-                ? "Superseded"
-                : card.projectScope && card.projectScope !== projectId
-                  ? "Outside this project"
-                  : settings.layout === "off"
-                    ? "Recall disabled"
-                    : "";
-        if (reason) {
-          const matchingCard =
-            card && card.version === version && revision(card).digest === digest ? card : undefined;
-          revoke(id, version, reason, matchingCard);
-        } else if (
-          card &&
-          (card.version < version || (card.version === version && revision(card).digest !== digest))
-        ) {
-          revoke(id, version, "Replaced in library");
-          if (changes.has(id)) delivered.delete(id);
-        } else if (card && card.version !== version) updates.push([card, version]);
-      }
-    }
-    if (settings.layout !== "off") {
-      for (const [card, version] of updates) {
-        if (include(card, false, "Edited") !== "included")
-          revoke(card.id, version, "Replacement omitted", card);
-      }
-      // Determine Core membership before delta filtering so a warm turn
-      // cannot silently promote overflow cards into a second Core.
-      const core = delivered
-        ? projectCore(this.core(blocked, projectId), true).delivered
-        : this.core(blocked, projectId);
-      for (const card of core) if (!delivered?.has(card.id)) include(card, true, "Always-on Core");
-      for (const hit of hits) {
-        const current = this.service.store.getCard(hit.card.id);
-        if (current?.status !== "active" || current.version !== hit.card.version) continue;
-        if (delivered?.has(current.id)) continue;
-        if (blocked.has(current.id)) {
-          skipped(current, "Blocked in this session");
-          continue;
+        turn.entries.push({
+          cardId: id,
+          version,
+          action: "revoked",
+          reason,
+          title: prior?.title.trim() ? prior.title : (fallbackCard?.title ?? ""),
+          content: prior?.content.trim() ? prior.content : (fallbackCard?.content ?? ""),
+        });
+      };
+      if (delivered) {
+        const cards = this.service.store.getCardsMap([...delivered.keys()]);
+        for (const [id, { version, digest }] of delivered) {
+          const card = cards.get(id);
+          const reason = blocked.has(id)
+            ? "Blocked in this session"
+            : !card
+              ? "Deleted"
+              : card.status === "archived"
+                ? "Archived"
+                : card.status === "superseded"
+                  ? "Superseded"
+                  : card.projectScope && card.projectScope !== projectId
+                    ? "Outside this project"
+                    : settings.layout === "off"
+                      ? "Recall disabled"
+                      : "";
+          if (reason) {
+            const matchingCard =
+              card && card.version === version && revision(card).digest === digest
+                ? card
+                : undefined;
+            revoke(id, version, reason, matchingCard);
+          } else if (
+            card &&
+            (card.version < version ||
+              (card.version === version && revision(card).digest !== digest))
+          ) {
+            revoke(id, version, "Replaced in library");
+            if (changes.has(id)) delivered.delete(id);
+          } else if (card && card.version !== version) updates.push([card, version]);
         }
-        include(
-          current,
-          false,
-          hit.matchedViews.includes("last_user_turn")
-            ? "Matches the latest message"
-            : "Matches recent messages",
-        );
       }
-    }
-    if (parts.revoked) {
-      if (parts.core) parts.core = parts.revoked + parts.core;
-      else parts.relevant = parts.revoked + parts.relevant;
-    }
-    const previous = turns[0];
-    for (const prior of delivered || previous?.stateful ? [] : (previous?.entries ?? [])) {
-      if (
-        prior.action !== "injected" ||
-        turn.entries.some(
-          (e) =>
-            e.action === "injected" && e.cardId === prior.cardId && e.version === prior.version,
+      if (settings.layout !== "off") {
+        for (const [card, version] of updates) {
+          if (include(card, false, "Edited") !== "included")
+            revoke(card.id, version, "Replacement omitted", card);
+        }
+        // Determine Core membership before delta filtering so a warm turn
+        // cannot silently promote overflow cards into a second Core.
+        const core = delivered
+          ? projectCore(this.core(blocked, projectId), true).delivered
+          : this.core(blocked, projectId);
+        for (const card of core)
+          if (!delivered?.has(card.id)) include(card, true, "Always-on Core");
+        if (select) {
+          const omit = new Set(delivered?.keys());
+          for (const id of omit) evidence.exclusions.set(id, "delivered");
+          // Reserve the still-valid portion of the cold slate before reclaiming
+          // redundant slots. An expensive runner-up cannot evict a survivor.
+          // Only fresh cards participate in the refill's MMR comparisons.
+          const retain = omit.size
+            ? select({ accept: trial() })
+                .hits.filter((hit) => !omit.has(hit.card.id))
+                .map((hit) => hit.card.id)
+            : [];
+          select({
+            omit,
+            retain,
+            accept: (card, views) => {
+              if (blocked.has(card.id)) {
+                skipped(card, "Blocked in this session");
+                return false;
+              }
+              return (
+                include(
+                  card,
+                  false,
+                  views.includes("last_user_turn")
+                    ? "Matches the latest message"
+                    : "Matches recent messages",
+                ) === "included"
+              );
+            },
+          });
+        }
+      }
+      if (parts.revoked) {
+        if (parts.core) parts.core = parts.revoked + parts.core;
+        else parts.relevant = parts.revoked + parts.relevant;
+      }
+      const previous = turns[0];
+      for (const prior of delivered || previous?.stateful ? [] : (previous?.entries ?? [])) {
+        if (
+          prior.action !== "injected" ||
+          turn.entries.some(
+            (e) =>
+              e.action === "injected" && e.cardId === prior.cardId && e.version === prior.version,
+          )
         )
-      )
-        continue;
-      const now = this.service.store.getCard(prior.cardId);
-      const reason = blocked.has(prior.cardId)
-        ? "Blocked in this session"
-        : !now
-          ? "Deleted"
-          : now.status === "archived"
-            ? "Archived"
-            : now.status === "superseded"
-              ? "Superseded"
-              : now.version !== prior.version
-                ? "Edited"
-                : "";
-      if (reason) {
-        turn.entries = turn.entries.filter(
-          (e) => e.cardId !== prior.cardId || e.version !== prior.version,
-        );
-        turn.entries.push({ ...prior, action: "revoked", reason });
+          continue;
+        const now = this.service.store.getCard(prior.cardId);
+        const reason = blocked.has(prior.cardId)
+          ? "Blocked in this session"
+          : !now
+            ? "Deleted"
+            : now.status === "archived"
+              ? "Archived"
+              : now.status === "superseded"
+                ? "Superseded"
+                : now.version !== prior.version
+                  ? "Edited"
+                  : "";
+        if (reason) {
+          turn.entries = turn.entries.filter(
+            (e) => e.cardId !== prior.cardId || e.version !== prior.version,
+          );
+          // Retire the old revision before folding its replacement by ID.
+          turn.entries.unshift({ ...prior, action: "revoked", reason });
+        }
       }
-    }
-    if (settings.layout === "prefix" || settings.layout === "tail") {
-      result[settings.layout] = [parts.core, parts.relevant].filter(Boolean).join("\n\n");
-    } else {
-      result.prefix = parts.core;
-      result.tail = parts.relevant;
-    }
-    return result;
+      if (settings.layout === "prefix" || settings.layout === "tail") {
+        result[settings.layout] = [parts.core, parts.relevant].filter(Boolean).join("\n\n");
+      } else {
+        result.prefix = parts.core;
+        result.tail = parts.relevant;
+      }
+      this.service.store.observations.decision(
+        turn,
+        evidence,
+        settings,
+        availableTokens,
+        workspaceId,
+        agentId,
+        projectId,
+        epoch,
+        messageId,
+      );
+      return result;
+    };
+    if (settings.layout === "off") return allocate();
+    return retrieveCandidates(
+      this.service.store,
+      this.service.embedder,
+      settings,
+      {
+        lastUserTurn: recentTurns.at(-1) ?? "",
+        recentTurns,
+        sessionBlockedIds: state.memoryBlockedIds,
+      },
+      {
+        projectId: projectId ?? null,
+        evidence,
+        usageContext: {
+          role: "embed_query",
+          scope: `${workspaceId}:${agentId}`,
+          workspaceId,
+          turnId: turn.id,
+        },
+        // Share one budget across query views. Leave room inside Pi's 2500 ms
+        // panel request for lexical ranking, Core and the bridge round trip.
+        vectorDeadline: AbortSignal.timeout(
+          this.service.embedder.getStatusSync?.().mode === "openai-compatible" ? 1800 : 1000,
+        ),
+        onVectorTime: (ms) => {
+          turn.vectorMs = ms;
+        },
+        vectorMemo,
+        onVectorFallback: (reason) => {
+          turn.vectorFallback = reason;
+        },
+      },
+      allocate,
+    );
   }
 }

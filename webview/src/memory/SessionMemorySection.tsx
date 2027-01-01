@@ -8,6 +8,7 @@ import {
   patchMemoryCard,
   setSessionBlock,
 } from "./api";
+import { recordTelemetry } from "../ui/telemetry";
 import { Icon } from "../ui/Icon";
 import { Disclosure, ProjectScope, cardHeadline, ErrorBanner, PanelButton } from "./primitives";
 import "./SessionMemorySection.css";
@@ -37,11 +38,13 @@ const actionIcons = {
 
 function CardActions({
   entry,
+  traceId,
   blocked,
   onBlock,
   onCardsChanged,
 }: {
   entry: MemoryTraceEntry | MemoryCard;
+  traceId?: string;
   blocked: boolean;
   onBlock: (id: string, blocked: boolean) => Promise<void>;
   onCardsChanged: () => void;
@@ -69,6 +72,10 @@ function CardActions({
   return (
     <Disclosure
       className="mem-trace-entry"
+      onExpand={() => {
+        if (traceId)
+          recordTelemetry("memory.inspect", "open", { traceId, view: "card", cardId: id });
+      }}
       icon={"action" in entry ? actionIcons[entry.action] : "pin"}
       label={
         <>
@@ -335,12 +342,13 @@ export function SessionMemorySection({
     await setSessionBlock(workspaceId, agentId, id, blocked);
     reload();
   }
-  function renderEntry(entry: MemoryCard | MemoryTraceEntry, index: number) {
+  function renderEntry(entry: MemoryCard | MemoryTraceEntry, index: number, traceId?: string) {
     const id = "cardId" in entry ? entry.cardId : entry.id;
     return (
       <CardActions
         key={"cardId" in entry ? `${index}:${id}` : id}
         entry={entry}
+        traceId={traceId}
         blocked={!!trace?.blockedIds.includes(id)}
         onBlock={onBlock}
         onCardsChanged={onCardsChanged}
@@ -395,7 +403,7 @@ export function SessionMemorySection({
                       This session, including framing, before turn limits.
                     </p>
                     {activeCore.length ? (
-                      activeCore.map(renderEntry)
+                      activeCore.map((entry, i) => renderEntry(entry, i))
                     ) : (
                       <p className="mem-muted">Pin a card for recall within the Core budget.</p>
                     )}
@@ -436,6 +444,9 @@ export function SessionMemorySection({
               {trace.turns.map((turn, index) => (
                 <Disclosure
                   key={turn.id}
+                  onExpand={() =>
+                    recordTelemetry("memory.inspect", "open", { traceId: turn.id, view: "turn" })
+                  }
                   defaultOpen={index === 0}
                   className="mem-trace-turn"
                   icon="clock"
@@ -487,7 +498,7 @@ export function SessionMemorySection({
                   {!turn.vectorFallback && turn.vectorMs != null && (
                     <p className="mem-muted tnum">Semantic lookup: {turn.vectorMs} ms</p>
                   )}
-                  {turn.entries.map(renderEntry)}
+                  {turn.entries.map((entry, i) => renderEntry(entry, i, turn.id))}
                 </Disclosure>
               ))}
             </>

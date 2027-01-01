@@ -7,6 +7,7 @@ import process from "node:process";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { MemoryWsEvent } from "../../../shared/memory";
 import type { UsageObservation } from "../../../shared/usage";
+import { loadConfig } from "../../src/config/config";
 import { MemoryService } from "../../src/memory/service";
 import { Auth } from "../../src/server/auth";
 import { HttpHandler } from "../../src/server/http";
@@ -1248,4 +1249,43 @@ it("drains unrelated queued writes after a transient 503 failure without requeue
   expect(svc.getCardDetail("A")?.hasActiveEmbedding).toBe(false);
   expect(requests.filter((batch) => batch.includes("card-A"))).toHaveLength(3);
   expect(requests.filter((batch) => batch.includes("card-B"))).toHaveLength(1);
+});
+
+it("defaults memory.embed_batch_size to 32 and honors configured batch limits", async () => {
+  const dir = testDirectory("memory-embed-batch-size-");
+  const configPath = yaatLayout(dir).configFile;
+  fs.writeFileSync(configPath, "[memory]\nenabled = true\n");
+  expect(loadConfig(dir).memory.embed_batch_size).toBe(32);
+
+  fs.writeFileSync(configPath, "[memory]\nenabled = true\nembed_batch_size = 0\n");
+  expect(() => loadConfig(dir)).toThrow(/embed_batch_size/);
+
+  fs.writeFileSync(configPath, "[memory]\nenabled = true\nembed_batch_size = 2\n");
+  const config = loadConfig(dir);
+  expect(config.memory.embed_batch_size).toBe(2);
+
+  const svc = new MemoryService(dir, { config: config.memory });
+  onTestFinished(() => svc.close());
+  for (const id of ["c1", "c2", "c3", "c4", "c5"])
+    svc.createCard({ id, track: "fact", content: id });
+  const batchSizes: number[] = [];
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.setEncoding("utf8").on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      const { input } = JSON.parse(body) as { input: string[] };
+      batchSizes.push(input.length);
+      res.end(JSON.stringify({ data: input.map(() => ({ embedding: [1, 0] })) }));
+    });
+  });
+  const port = await listenOnLoopback(server);
+  onTestFinished(() => closeLoopback(server));
+  await svc.updateSettings({
+    embedderMode: "openai-compatible",
+    openaiCompatible: { baseUrl: `http://127.0.0.1:${port}/v1`, model: "text-embedding-v4" },
+  });
+  const job = svc.startEmbeddingJob("rebuild")!;
+  await svc.waitForActiveEmbedJob();
+  expect(svc.getJob(job.id)).toMatchObject({ status: "completed", processed: 5, failed: 0 });
+  expect(batchSizes).toEqual([2, 2, 1]);
 });

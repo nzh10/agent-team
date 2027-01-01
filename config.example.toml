@@ -108,6 +108,7 @@ retention_days = 30 # integer 1–365; pruned while enabled (default: 30)
 # ---------------------------------------------------------------------------
 [memory]
 enabled = false
+# embed_batch_size = 32            # integer 1–2048; cards per embedding request (default: 32; DashScope max is 10)
 # budget_chars = 2400              # integer 200–32000
 # max_cards = 6                    # integer 1–30
 # min_score = 0.3                  # 0–1 for both modes; omitted defaults to 0.3 hybrid, 0.08 text

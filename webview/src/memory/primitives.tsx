@@ -64,12 +64,14 @@ export function Disclosure({
   children,
   className,
   defaultOpen = false,
+  onExpand,
 }: {
   label: ReactNode;
   icon: IconName;
   children: ReactNode;
   className?: string;
   defaultOpen?: boolean;
+  onExpand?: () => void;
 }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
@@ -78,7 +80,10 @@ export function Disclosure({
         type="button"
         className="mem-fold"
         aria-expanded={open}
-        onClick={() => setOpen(!open)}
+        onClick={() => {
+          if (!open) onExpand?.();
+          setOpen(!open);
+        }}
       >
         <Icon name={icon} />
         <span>{label}</span>

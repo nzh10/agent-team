@@ -294,7 +294,7 @@ describe("state/memory.db, retrieval, Channel A import & dual-mode Embedder", ()
     expect(svc.store.getWatermark("extract:a")).toBe("infra");
   });
 
-  it("creates private 0600 memory.db with minimal 6-object schema and repairs permissions", () => {
+  it("creates private 0600 memory.db with recall and feedback tables and repairs permissions", () => {
     const base = testDirectory("mem-schema-");
     const svc = new MemoryService(base);
     onTestFinished(() => svc.close());
@@ -317,9 +317,12 @@ describe("state/memory.db, retrieval, Channel A import & dual-mode Embedder", ()
     expect(tables).toEqual([
       "memories",
       "memories_fts",
+      "memory_confirmations",
       "memory_embeddings",
+      "memory_feedback_events",
       "memory_jobs",
       "memory_lineage",
+      "memory_recall_log",
       "memory_watermarks",
     ]);
   });
@@ -816,7 +819,9 @@ describe("state/memory.db, retrieval, Channel A import & dual-mode Embedder", ()
     before.patchCard("edited", { content: "Manual correction" });
     before.deleteCard("archived");
     // Restore the on-disk schema that predates binding provenance.
-    before.store.db.exec("ALTER TABLE memories DROP COLUMN scope_unverified");
+    before.store.db.exec(
+      "ALTER TABLE memories DROP COLUMN scope_unverified; DROP TABLE memory_recall_log; DROP TABLE memory_feedback_events; DROP TABLE memory_confirmations;",
+    );
     await before.close();
     const state = {};
     const svc = new MemoryService(dir, { sessionState: () => state });
@@ -830,6 +835,7 @@ describe("state/memory.db, retrieval, Channel A import & dual-mode Embedder", ()
       { ...original[5], project_scope: "A" },
     ]);
     expect(svc.store.db.prepare("PRAGMA user_version").get()?.user_version).toBe(1);
+    expect(svc.store.db.prepare("SELECT count(*) AS n FROM memory_recall_log").get()?.n).toBe(0);
     const search = () =>
       svc.recall
         .tools("w", "a", undefined, () => true)

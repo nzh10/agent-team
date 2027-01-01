@@ -1,3 +1,4 @@
+import { attributeFeedback } from "./feedback";
 import type { UserSubmission } from "../workspace/types";
 import {
   bindMemoryCandidate,
@@ -9,6 +10,7 @@ import {
   explicitMemoryAddition,
   extractMemoryOperations,
   type MemoryEvidence,
+  type FeedbackSignal,
   type MemoryExtractionTarget,
 } from "./extraction-evidence";
 import { MemoryDraftError, type MemoryUsageSink } from "./provider";
@@ -74,10 +76,14 @@ export class MemoryExtractor {
       .then(async () => {
         if (signal.aborted || this.store.getWatermark(`extract:${id}`) === source.messageId) return;
         const remote = eligible && target?.mode === "openai-compatible" && !explicit;
+        let feedback: FeedbackSignal | undefined;
         const operations = explicit
           ? [explicit]
           : remote
             ? await extractMemoryOperations(evidence, target!, signal, {
+                onFeedback: (value) => {
+                  feedback = value;
+                },
                 usage: this.usageSink && {
                   sink: this.usageSink,
                   context: {
@@ -113,7 +119,8 @@ export class MemoryExtractor {
         if (signal.aborted) return;
         const recovered = remote && this.lastError !== null;
         if (remote) this.lastError = this.lastErrorAt = null;
-        if (this.store.commitExtraction(source, resolved) || recovered) this.changed();
+        const event = feedback && attributeFeedback(this.store, source, prior.at(-1), feedback);
+        if (this.store.commitExtraction(source, resolved, event) || recovered) this.changed();
       })
       .catch((error: unknown) => {
         if (signal.aborted) return;

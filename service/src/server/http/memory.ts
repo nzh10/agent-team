@@ -1,3 +1,6 @@
+import { z } from "zod";
+import { MEMORY_FEEDBACK_KINDS } from "../../../../shared/memory";
+import { explicitFeedback } from "../../memory/feedback";
 import type * as http from "node:http";
 import type {
   ChannelBScanRequest,
@@ -145,6 +148,32 @@ export async function handleMemoryHttp(
 
     if (!deps.memory) {
       json(res, 503, { error: "Memory is disabled in config", disabled: true });
+      return true;
+    }
+
+    if (pathname === "/api/memory/feedback") {
+      if (method !== "POST") {
+        json(res, 405, { error: "Expected POST" });
+        return true;
+      }
+      const parsed = await readJson(req, res, MAX_JSON_BODY_BYTES);
+      if (!parsed) return true;
+      const body = z
+        .strictObject({
+          traceId: z.string().min(1),
+          replyId: z.string().min(1),
+          cardId: z.string().min(1),
+          version: z.int().positive(),
+          kind: z.enum(MEMORY_FEEDBACK_KINDS),
+        })
+        .safeParse(parsed.value);
+      if (!body.success)
+        throw new RangeError("Expected a reply, trace, card, version and feedback kind.");
+      const memory = deps.memory;
+      explicitFeedback(memory.store, body.data, (workspace, agent, card) =>
+        memory.recall.block(workspace, agent, card),
+      );
+      json(res, 200, { ok: true });
       return true;
     }
 

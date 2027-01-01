@@ -1,3 +1,9 @@
+import {
+  MemoryObservations,
+  installObservations,
+  type VectorCorpus,
+  type Feedback,
+} from "./observations";
 import type { UserSubmission } from "../workspace/types";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
@@ -64,13 +70,8 @@ export interface UpsertImportedCardInput {
   lineageEdges?: Array<{ sourceId: string; relation: string }>;
 }
 
-export interface VectorSlab {
+export interface VectorSlab extends VectorCorpus {
   modelId: string;
-  dimensions: number;
-  ids: string[];
-  /** Contiguous Float32Array of length ids.length * dimensions (L2-normalized). */
-  vectors: Float32Array;
-  indexById: Map<string, number>;
 }
 
 interface MemoryRow {
@@ -259,6 +260,7 @@ export class MemoryStateConflictError extends Error {}
 export class MemoryStore {
   readonly db: DatabaseSync;
   readonly dbPath: string;
+  readonly observations: MemoryObservations;
   private vectorCache: { modelId: string; generation: number; slab: VectorSlab } | null = null;
   private embeddingGeneration = 0;
 
@@ -272,6 +274,7 @@ export class MemoryStore {
     this.db.exec("PRAGMA busy_timeout = 5000");
     this.db.exec("PRAGMA foreign_keys = ON");
     this.initSchema();
+    this.observations = new MemoryObservations(this.db);
   }
 
   private initSchema(): void {
@@ -282,7 +285,7 @@ export class MemoryStore {
       this.db
         .prepare("SELECT 1 FROM pragma_table_info('memories') WHERE name='scope_unverified'")
         .get();
-    if (version === SCHEMA_VERSION && hasScopeMarker()) return;
+
     if (version !== 0 && version !== SCHEMA_VERSION) {
       throw new Error(
         `Unsupported memory.db schema version ${version} (expected ${SCHEMA_VERSION})`,
@@ -385,6 +388,7 @@ export class MemoryStore {
             WHERE project_scope IS NOT NULL AND import_record_key IS NOT NULL;
         `);
       }
+      installObservations(this.db);
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -789,7 +793,11 @@ export class MemoryStore {
 
   // Commit the cursor and all accepted operations together; never resurrect
   // an inactive card or hard-delete on authority of a background extraction.
-  commitExtraction(source: UserSubmission, resolutions: readonly MemoryResolution[]): boolean {
+  commitExtraction(
+    source: UserSubmission,
+    resolutions: readonly MemoryResolution[],
+    feedback?: Feedback,
+  ): boolean {
     const key = `extract:${source.workspaceId}`;
     let changed = false;
     this.db.exec("BEGIN IMMEDIATE");
@@ -810,7 +818,30 @@ export class MemoryStore {
         const now = Date.now();
         for (const planned of decisions) {
           const decision = this.checkMemoryResolution(planned);
-          if (decision.kind === "skip" || decision.kind === "duplicate") continue;
+          if (decision.kind === "skip") continue;
+          if (decision.kind === "duplicate") {
+            // Only delivered user submissions enter Extract. Do not count the
+            // originating session, repeated turns, or an inactive observation.
+            const { id, version } = decision.existing;
+            if (!targetCounts.has(id))
+              this.db
+                .prepare(
+                  `INSERT OR IGNORE INTO memory_confirmations
+            SELECT id,version,?,?,?,? FROM memories WHERE id=? AND version=? AND status='active'
+            AND NOT EXISTS (SELECT 1 FROM memory_lineage WHERE memory_id=? AND relation='derived_from' AND instr(source_id,?)=1)`,
+                )
+                .run(
+                  source.workspaceId,
+                  source.projectId ?? null,
+                  source.messageId,
+                  source.timestamp,
+                  id,
+                  version,
+                  id,
+                  source.workspaceId + "/",
+                );
+            continue;
+          }
           if (decision.kind === "replace" || decision.kind === "archive") {
             const previous = this.getCard(decision.existing.id)!;
             if (
@@ -852,6 +883,7 @@ export class MemoryStore {
             changed = true;
           }
         }
+        if (feedback) this.observations.feedback(feedback);
         this.setWatermark(key, source.messageId);
       }
       this.db.exec("COMMIT");

@@ -1,6 +1,17 @@
 import type { ContextUsage } from "./context-usage";
 
+export const MEMORY_FEEDBACK_KINDS = [
+  "irrelevant_here",
+  "session_block",
+  "wrong_content",
+  "wrong_scope",
+  "outdated",
+  "helpful",
+] as const;
+export type MemoryFeedbackKind = (typeof MEMORY_FEEDBACK_KINDS)[number];
+
 export interface MessageMemoryEntry {
+  traceId?: string;
   cardId: string;
   version: number;
   title: string;

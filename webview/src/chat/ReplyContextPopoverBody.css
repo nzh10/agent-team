@@ -1,0 +1,43 @@
+.rc-card-toggle {
+  padding-block: 1px;
+  & .icon {
+    flex: none;
+    width: 12px;
+    height: 12px;
+  }
+  &[aria-expanded="true"] .rc-item-title {
+    -webkit-line-clamp: unset;
+  }
+}
+.rc-feedback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding-block: 5px;
+  font-size: var(--fs-meta);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  & [aria-disabled="true"] {
+    opacity: 0.6;
+    cursor: progress;
+  }
+  & [role="alert"] {
+    color: var(--error);
+  }
+}
+.rc-feedback-details {
+  flex-basis: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: inherit;
+}
+@media (max-width: 768px), (max-height: 500px) {
+  .rc-card-toggle,
+  .rc-feedback .btn-inline {
+    min-height: var(--hit-control);
+  }
+  .rc-feedback .icon-btn {
+    min-width: var(--hit-control);
+  }
+}

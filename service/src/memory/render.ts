@@ -54,6 +54,10 @@ export function renderCardForPrompt(card: PromptRenderableCard): string {
   return lines.join("\n");
 }
 
+export function memoryDigest(card: PromptRenderableCard) {
+  return createHash("sha256").update(renderCardForPrompt(card)).digest("base64url");
+}
+
 /** Canonical text fed to the embedder and lexical search index. */
 export function cardIndexText(
   card: Pick<PromptRenderableCard, "title" | "content" | "scopeCondition">,

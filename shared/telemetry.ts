@@ -58,6 +58,7 @@ export const ACTIVE_TELEMETRY_ACTIONS = [
   "trace.tool_toggle",
   "trace.load_details",
   "search.start",
+  "memory.inspect",
   "search.palette",
   "search.jump",
   "usage.open",
@@ -183,7 +184,14 @@ export interface NeedsLifecycleDetail {
   was_opened?: boolean;
 }
 
+export interface MemoryInspectionDetail {
+  traceId: string;
+  view: "popover" | "turn" | "card";
+  cardId?: string;
+}
+
 export interface TelemetryEvent {
+  memory?: MemoryInspectionDetail;
   ts: number;
   layout: TelemetryLayout;
   action: TelemetryAction;

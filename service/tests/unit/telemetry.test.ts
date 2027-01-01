@@ -405,3 +405,44 @@ it("validates, persists, aggregates, and prunes Needs you lifecycle telemetry", 
     rmSync(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
   }
 });
+
+it("links strict memory inspection events and prunes them with the UI event", () => {
+  const dir = mkdtempSync(join(tmpdir(), "yaat-telemetry-memory-"));
+  const store = new TelemetryStore(dir, { enabled: true, retention_days: 3 });
+  const ts = Date.now() - 2 * 86400000;
+  const inspect = { ...event(ts), action: "memory.inspect" };
+  const traceId = "trace";
+  const parse = (item: unknown) =>
+    telemetryBatchSchema.safeParse({ tab_run_id: run, events: [item] });
+  const memory = { view: "card", traceId, cardId: "偏好/文字" };
+  expect(parse({ ...inspect, memory: { view: "card", traceId } }).success).toBe(false);
+  expect(parse({ ...inspect, memory: { ...memory, content: "private" } }).success).toBe(false);
+  expect(parse({ ...event(ts), memory }).success).toBe(false);
+  try {
+    store.append(
+      telemetryBatchSchema.parse({
+        tab_run_id: run,
+        events: [
+          { ...inspect, memory },
+          ...["turn", "popover"].map((view) => ({ ...inspect, memory: { traceId, view } })),
+        ],
+      }),
+      Date.now(),
+    );
+    const db = new DatabaseSync(yaatLayout(dir).telemetryFile, { readOnly: true });
+    try {
+      const rows = () =>
+        db
+          .prepare("SELECT view FROM memory_inspections WHERE trace_id=? ORDER BY event_id")
+          .all(traceId);
+      expect(rows().map((r) => r.view)).toEqual(["card", "turn", "popover"]);
+      store.configure({ enabled: true, retention_days: 1 });
+      expect(rows()).toEqual([]);
+    } finally {
+      db.close();
+    }
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

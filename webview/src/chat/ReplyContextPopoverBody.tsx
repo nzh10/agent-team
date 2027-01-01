@@ -1,8 +1,14 @@
-import { useState } from "react";
-import { MESSAGE_MEMORY_ENTRY_CAP, type MessageMemoryEntry } from "../../../shared/memory";
+import { useRef, useState } from "react";
+import {
+  MESSAGE_MEMORY_ENTRY_CAP,
+  type MemoryFeedbackKind,
+  type MessageMemoryEntry,
+} from "../../../shared/memory";
 import type { Message } from "../domain/client";
 import { ContextRing, contextPercent } from "../ui/ContextRing";
 import { Icon } from "../ui/Icon";
+import { recordTelemetry } from "../ui/telemetry";
+import "./ReplyContextPopoverBody.css";
 
 type EntryGroupKind = "added" | "updated" | "removed";
 
@@ -22,23 +28,151 @@ function entryDisplay(entry: MessageMemoryEntry): {
   };
 }
 
+type FeedbackTarget = { traceId: string; replyId: string };
+
+const feedbackLabels: Record<MemoryFeedbackKind, string> = {
+  irrelevant_here: "Not relevant here",
+  session_block: "Block in session",
+  wrong_content: "Wrong content",
+  wrong_scope: "Wrong scope",
+  outdated: "Outdated",
+  helpful: "Helpful",
+};
+
+function FeedbackRow({ entry, target }: { entry: MessageMemoryEntry; target: FeedbackTarget }) {
+  const { cardId, version } = entry;
+  const traceId = entry.traceId ?? target.traceId;
+  const { label, tooltip, isFallbackId } = entryDisplay(entry);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [more, setMore] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [saved, setSaved] = useState<MemoryFeedbackKind>();
+  const [error, setError] = useState("");
+
+  async function submit(kind: MemoryFeedbackKind) {
+    setPending(true);
+    setError("");
+    try {
+      const response = await fetch("/api/memory/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ traceId, replyId: target.replyId, cardId, version, kind }),
+      });
+      const result = (await response.json()) as { ok?: boolean; error?: string } | null;
+      if (!response.ok || result?.ok !== true) {
+        setError(typeof result?.error === "string" ? result.error : "Could not save feedback.");
+        return;
+      }
+      // Removing a focused action would leave Escape without a return target.
+      if (toggle.current?.parentElement?.contains(document.activeElement))
+        toggle.current.focus({ preventScroll: true });
+      setSaved(kind);
+    } catch {
+      setError("Could not confirm feedback. Check your connection.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  function action(kind: MemoryFeedbackKind) {
+    return (
+      <button
+        type="button"
+        className="btn-inline"
+        aria-disabled={pending}
+        onClick={() => {
+          if (!pending) void submit(kind);
+        }}
+      >
+        {feedbackLabels[kind]}
+      </button>
+    );
+  }
+
+  return (
+    <li>
+      <button
+        type="button"
+        ref={toggle}
+        className="rc-group-toggle rc-card-toggle"
+        title={tooltip}
+        aria-label={`Feedback on ${label}`}
+        aria-expanded={expanded}
+        onClick={() => {
+          if (!expanded)
+            recordTelemetry("memory.inspect", "open", { traceId, view: "card", cardId });
+          setExpanded(!expanded);
+        }}
+      >
+        <span className={`rc-item-title${isFallbackId ? " rc-item-id" : ""}`}>{label}</span>
+        {entry.action === "updated" && <span className="rc-item-ver tnum">v{version}</span>}
+        {saved && <Icon name="check" />}
+        <Icon name="chevron" className="rc-group-caret" />
+      </button>
+      {expanded && (
+        <div className="rc-feedback" role="group" aria-label={`Feedback on ${label}`}>
+          {saved ? (
+            <span role="status">
+              {saved === "session_block"
+                ? "Blocked in this session"
+                : `Recorded · ${feedbackLabels[saved]}`}
+            </span>
+          ) : (
+            <>
+              {action("irrelevant_here")}
+              {action("session_block")}
+              <button
+                className="btn-inline icon-btn"
+                type="button"
+                title="More feedback"
+                aria-label="More feedback"
+                aria-expanded={more}
+                onClick={() => setMore(!more)}
+              >
+                <Icon name="pending" />
+              </button>
+              {more && (
+                <div className="rc-feedback-details">
+                  {action("wrong_content")}
+                  {action("wrong_scope")}
+                  {action("outdated")}
+                  {action("helpful")}
+                </div>
+              )}
+              {error && <span role="alert">{error}</span>}
+            </>
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
+
 function EntryList({
   entries,
-  showVersion = false,
+  target,
 }: {
   entries: readonly MessageMemoryEntry[];
-  showVersion?: boolean;
+  target?: FeedbackTarget;
 }) {
   return (
     <ul className="rc-list">
       {entries.map((entry) => {
+        if (target)
+          return (
+            <FeedbackRow
+              key={`${entry.traceId ?? target.traceId}:${entry.cardId}:${entry.version}`}
+              target={target}
+              entry={entry}
+            />
+          );
         const { label, tooltip, isFallbackId } = entryDisplay(entry);
         return (
           <li key={entry.cardId} className="rc-item">
             <span className={`rc-item-title${isFallbackId ? " rc-item-id" : ""}`} title={tooltip}>
               {label}
             </span>
-            {showVersion && <span className="rc-item-ver tnum">v{entry.version}</span>}
           </li>
         );
       })}
@@ -50,12 +184,12 @@ function EntryGroup({
   kind,
   heading,
   entries,
-  showVersion = false,
+  target,
 }: {
   kind: EntryGroupKind;
   heading: string;
   entries: readonly MessageMemoryEntry[];
-  showVersion?: boolean;
+  target?: FeedbackTarget;
 }) {
   if (entries.length === 0) return null;
   return (
@@ -67,7 +201,7 @@ function EntryGroup({
         </span>
         <span className="rc-group-count tnum">{entries.length}</span>
       </div>
-      <EntryList entries={entries} showVersion={showVersion} />
+      <EntryList entries={entries} target={target} />
     </div>
   );
 }
@@ -101,14 +235,17 @@ function RemovedGroup({ entries }: { entries: readonly MessageMemoryEntry[] }) {
 }
 
 export function ReplyContextPopoverBody({
+  replyId,
   usage,
   context,
   memory,
   onOpenMemory,
 }: Pick<Message, "context" | "memory"> & {
+  replyId?: string;
   usage: string;
   onOpenMemory: () => void;
 }) {
+  const target = replyId && memory ? { traceId: memory.traceId, replyId } : undefined;
   const pct = contextPercent(context);
   const level = pct != null ? (pct >= 90 ? "high" : pct >= 70 ? "warn" : "normal") : undefined;
 
@@ -182,8 +319,13 @@ export function ReplyContextPopoverBody({
               </p>
             )}
 
-            <EntryGroup kind="added" heading="Added this turn" entries={added} />
-            <EntryGroup kind="updated" heading="Updated this turn" entries={updated} showVersion />
+            <EntryGroup kind="added" heading="Added this turn" entries={added} target={target} />
+            <EntryGroup
+              kind="updated"
+              heading="Updated this turn"
+              entries={updated}
+              target={target}
+            />
 
             {hiddenActive > 0 && activeThisTurn > 0 && (
               <p className="rc-note tnum">+{hiddenActive} more applied this turn</p>

@@ -294,6 +294,7 @@ const previewSchema = z.strictObject({
 const memorySchema = tomlTableSchema().pipe(
   z.strictObject({
     enabled: z.boolean().default(false),
+    embed_batch_size: z.int().min(1).max(2048).default(32),
     budget_chars: z.int().min(200).max(32000).optional(),
     max_cards: z.int().min(1).max(30).optional(),
     min_score: z.number().min(0).max(1).optional(),

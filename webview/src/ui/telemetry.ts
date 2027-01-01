@@ -1,6 +1,7 @@
 import {
   TELEMETRY_BATCH_MAX,
   TELEMETRY_BODY_MAX,
+  type MemoryInspectionDetail,
   type NeedsDismissalDetail,
   type NeedsLifecycleDetail,
   type SearchDetail,
@@ -46,7 +47,7 @@ export function telemetryId() {
 export function recordTelemetry(
   action: TelemetryAction,
   outcome: TelemetryOutcome = "trigger",
-  detail?: NeedsDismissalDetail | NeedsLifecycleDetail | SearchDetail,
+  detail?: NeedsDismissalDetail | NeedsLifecycleDetail | SearchDetail | MemoryInspectionDetail,
 ): void {
   if (!enabled || pending.length >= TELEMETRY_BATCH_MAX) return;
   try {
@@ -60,11 +61,13 @@ export function recordTelemetry(
       action,
       outcome,
       ...(detail &&
-        ("visit" in detail
-          ? { search: detail }
-          : "episode_id" in detail
-            ? { needs: detail }
-            : { detail })),
+        ("traceId" in detail
+          ? { memory: detail }
+          : "visit" in detail
+            ? { search: detail }
+            : "episode_id" in detail
+              ? { needs: detail }
+              : { detail })),
     });
     if (pending.length >= FLUSH_SIZE) void flush();
     else if (timer === undefined)
@@ -90,11 +93,13 @@ async function flush(final = false): Promise<void> {
   if (!final) sending = true;
   try {
     // Older servers reject unknown actions for the entire batch.
-    const regular = batch.events.filter((e) => !e.search && !e.needs);
+    const regular = batch.events.filter((e) => !e.memory && !e.search && !e.needs);
     const searches = batch.events.filter((e) => e.search);
     const needs = batch.events.filter((e) => e.needs);
     await Promise.all(
-      [regular, searches, needs].map((events) => sendBatch(batch.tab_run_id, events, final)),
+      [regular, searches, needs, batch.events.filter((e) => e.memory)].map((events) =>
+        sendBatch(batch.tab_run_id, events, final),
+      ),
     );
   } catch {
     // Best effort: don't retry ambiguous writes or surface network failures.

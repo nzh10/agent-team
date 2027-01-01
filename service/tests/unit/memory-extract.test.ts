@@ -287,3 +287,44 @@ it("anchors corrections and forgets to the latest user, and only changes one eli
   for (const id of ["foreign", "protected", "pinned", "ambiguous1", "ambiguous2"])
     expect(store.getCard(id)).toMatchObject({ version: 1, status: "active" });
 });
+
+it("counts only independent user sessions for reconfirmation, retaining project evidence", () => {
+  const dir = testDirectory("memory-confirm-");
+  const store = new MemoryStore(dir);
+  const add = (workspaceId: string, messageId: string, projectId?: string) =>
+    store.commitExtraction(
+      {
+        workspaceId,
+        messageId,
+        projectId,
+        timestamp: 1,
+        text: "Remember that my build host is local.",
+        timeZone: "UTC",
+      },
+      [
+        {
+          kind: "add",
+          card: { ...fact("My build host is local."), projectScope: projectId },
+          preserveInactive: true,
+        },
+      ],
+    );
+  expect(add("original", "first")).toBe(true);
+  expect(add("original", "repeat")).toBe(false);
+  expect(add("second", "two", "project-a")).toBe(false);
+  expect(add("second", "three", "project-a")).toBe(false);
+  expect(add("third", "four", "project-b")).toBe(false);
+  store.close();
+  const reopened = new MemoryStore(dir);
+  onTestFinished(() => reopened.close());
+  expect(
+    reopened.db
+      .prepare(
+        "SELECT workspace_id,project_id,version FROM memory_confirmations ORDER BY workspace_id",
+      )
+      .all(),
+  ).toEqual([
+    { workspace_id: "second", project_id: "project-a", version: 1 },
+    { workspace_id: "third", project_id: "project-b", version: 1 },
+  ]);
+});

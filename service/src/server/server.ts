@@ -160,8 +160,8 @@ export class Server {
         config: this.config.memory,
         sessionState: (workspaceId, agentId) => this.registry.any(workspaceId)?.agents.get(agentId),
         persistSession: (workspaceId) => this.residency.schedule(workspaceId),
-        onTurnSettled: (workspaceId, agentId, summary, owner, detail) =>
-          this.registry.any(workspaceId)?.recordMemory(agentId, summary, owner, detail),
+        onTurnSettled: (workspaceId, agentId, settle, owner) =>
+          this.registry.any(workspaceId)?.recordMemory(agentId, settle, owner),
         onEvent: (event) => this.wsHub.broadcastUI({ type: "memory_event", event }),
         usageSink: createMemoryUsageSink(baseDir),
       });

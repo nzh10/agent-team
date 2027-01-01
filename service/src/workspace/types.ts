@@ -341,7 +341,9 @@ export type AgentDispatchPhase =
       readonly input?: Message;
       writeClaimed: boolean;
       replied: boolean;
-      memory?: Message["memory"];
+      memory?: Array<
+        (previous: Message["memory"], replyId: string) => NonNullable<Message["memory"]>
+      >;
       deliveryTimer?: ReturnType<typeof setTimeout>;
     }
   | { readonly kind: "probing_recovery" };
@@ -441,6 +443,7 @@ export interface ManualInputAdmission {
 }
 
 export interface UserSubmission {
+  agentId?: string;
   workspaceId: string;
   projectId?: string;
   messageId: string;

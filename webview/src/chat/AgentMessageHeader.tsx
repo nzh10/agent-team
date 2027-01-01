@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type ReactNode } from "react";
 import type { AgentInfo, Message } from "../domain/client";
 import { ContextRing, contextPercent } from "../ui/ContextRing";
+import { recordTelemetry } from "../ui/telemetry";
 import { formatTokens } from "../ui/format";
 import { Icon } from "../ui/Icon";
 import { useManagedPopover } from "../ui/selectionOverlay";
@@ -59,12 +60,14 @@ function ReplyContextPopover({
   usage,
   title,
   chip,
+  replyId,
   context,
   memory,
   onOpenContext,
 }: Pick<Message, "context" | "memory"> & {
   usage: string;
   title: string;
+  replyId?: string;
   chip: ReactNode;
   onOpenContext: () => void;
 }) {
@@ -97,6 +100,8 @@ function ReplyContextPopover({
         tabIndex={-1}
         onBeforeToggle={(e) => {
           const opening = e.newState === "open";
+          if (opening && memory)
+            recordTelemetry("memory.inspect", "open", { traceId: memory.traceId, view: "popover" });
           sync(opening);
           setOpen(opening);
         }}
@@ -108,6 +113,7 @@ function ReplyContextPopover({
           <LazyOverlay
             loader={loadReplyContextBody}
             properties={{
+              replyId,
               usage,
               context,
               memory,
@@ -139,7 +145,7 @@ function ReplyContextPopover({
 // Fast mode, timestamp and context occupancy line under an agent message
 // header. Thinking time and tokens show on the blocks in the steps.
 export function MessageStatus({
-  msg: { fast, context: ctx, memory },
+  msg: { id, fast, context: ctx, memory },
   time,
   timeTitle,
   starting,
@@ -147,7 +153,7 @@ export function MessageStatus({
   onOpenContext,
 }: {
   onOpenContext?: () => void;
-  msg: Pick<Message, "fast" | "context" | "memory">;
+  msg: Pick<Message, "fast" | "context" | "memory"> & { id?: string };
   time?: string;
   timeTitle?: string;
   starting?: boolean;
@@ -207,6 +213,7 @@ export function MessageStatus({
       {showChip &&
         (onOpenContext ? (
           <ReplyContextPopover
+            replyId={id}
             title={title}
             usage={usage}
             chip={chip}

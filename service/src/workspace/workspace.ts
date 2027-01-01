@@ -5,7 +5,6 @@ import {
   summarizeTurnProgress,
 } from "../../../shared/peek-summary";
 import { isQuestionDialog } from "../../../shared/ui-dialog";
-import { capMessageMemoryEntries } from "../../../shared/memory";
 import { routeMessage } from "../../../shared/mentions";
 import type { ReportKind, SessionPreview } from "../../../shared/workspace-types";
 import { isAdmittedIntentId, MAX_ADMITTED_REQUEST_IDS } from "../../../shared/ws-protocol";
@@ -241,9 +240,6 @@ export class Workspace {
   // Original prose is not recoverable from the assembled Pi messages. Keep only
   // this live agent's last three delivered submissions, never transcript copies.
   private readonly memorySubmissions = new WeakMap<AgentEntry, UserSubmission[]>();
-  // Track full touched active card IDs per reply so multi-plan carried counts stay
-  // exact even after persisted display entries are bounded to 12.
-  private readonly memoryReplyTouched = new WeakMap<TurnInput, Set<string>>();
   private hostRegistry: HostRegistry;
   private disposed = false;
   // Messages changed since the history was last saved; new and dropped
@@ -312,6 +308,7 @@ export class Workspace {
               const entry = recipient && this.agents.get(recipient);
               if (this.projectLink?.isolated || this.aside) return;
               const turns = entry ? this.memorySubmissions.get(entry) : undefined;
+              if (entry) source.agentId = entry.info.id;
               if (entry) this.memorySubmissions.set(entry, [...(turns?.slice(-2) ?? []), source]);
               cb.onUserSubmission?.(source, turns);
             },
@@ -606,13 +603,8 @@ export class Workspace {
 
   recordMemory(
     agentId: string,
-    summary: NonNullable<Message["memory"]>,
+    settle: (previous?: Message["memory"], replyId?: string) => NonNullable<Message["memory"]>,
     owner: TurnInput | undefined,
-    detail?: {
-      activeIds: ReadonlySet<string>;
-      touchedIds: ReadonlySet<string>;
-      revokedIds: ReadonlySet<string>;
-    },
   ): void {
     const entry = this.agents.get(agentId);
     if (!owner || !entry || this.sealed || this.disposed) return;
@@ -627,64 +619,25 @@ export class Workspace {
       if (!id || (!this.messagesLoaded && !this.cb?.ensureLoaded?.(this))) return;
       message = this.hydrateMessage(id);
     }
-    const target = pending ?? message;
-    if (!target) return;
-    const prev = target.memory;
-    const entries = new Map((prev?.entries ?? []).map((e) => [e.cardId, e]));
-    if (detail) {
-      // Drop prior entries superseded by complete turn sets even when the
-      // incoming summary was capped and omitted the replacement/revocation row.
-      for (const id of detail.revokedIds) entries.delete(id);
-      for (const id of detail.touchedIds) entries.delete(id);
+    if (pending) {
+      (pending.memory ??= []).push(settle);
+      return;
     }
-    for (const item of summary.entries) {
-      entries.delete(item.cardId);
-      entries.set(item.cardId, item);
-    }
-    const touched = this.memoryReplyTouched.get(owner) ?? new Set<string>();
-    this.memoryReplyTouched.set(owner, touched);
-    if (detail) {
-      for (const id of detail.touchedIds) touched.add(id);
-      for (const id of detail.revokedIds) touched.delete(id);
-    } else {
-      for (const item of summary.entries) {
-        if (item.action === "revoked") touched.delete(item.cardId);
-        else touched.add(item.cardId);
-      }
-    }
-    let carried: number | undefined;
-    if (detail) {
-      let unchanged = 0;
-      for (const id of detail.activeIds) if (!touched.has(id)) unchanged++;
-      carried = unchanged;
-    } else if (summary.carried !== undefined) {
-      const incomingIds = new Set(summary.entries.map((e) => e.cardId));
-      const priorTouchedActive = (prev?.entries ?? []).filter(
-        (e) => e.action !== "revoked" && !incomingIds.has(e.cardId),
-      ).length;
-      carried = prev
-        ? Math.min(
-            prev.carried ?? summary.carried,
-            Math.max(0, summary.carried - priorTouchedActive),
-          )
-        : summary.carried;
-    }
-    target.memory = {
-      ...summary,
-      ...(carried !== undefined && { carried }),
-      entries: capMessageMemoryEntries(entries.values()),
-    };
-    if (!pending && message && message.status !== "streaming")
-      this.finishMessage(message, message.status);
+    if (!message) return;
+    message.memory = settle(message.memory, message.id);
+    if (message.status !== "streaming") this.finishMessage(message, message.status);
   }
 
-  memoryQuery(agentId: string): { id: string; recentTurns: string[] } | undefined {
+  memoryQuery(
+    agentId: string,
+  ): { id: string; recentTurns: string[]; messageIds: string[] } | undefined {
     const entry = this.agents.get(agentId);
     const id = entry?.turns.input?.id;
     if (!entry || !id) return;
     const turns = (this.memorySubmissions.get(entry) ?? []).filter(
       (source) => source.projectId === this.projectLink?.projectId,
     );
+    const messageIds = turns.map((source) => source.messageId);
     const recentTurns = turns.map((source) => source.text);
     // Codex plans before the write fence, Pi may race its receipt. Only the current
     // opening may supply a pending submission, never a queued draft.
@@ -694,10 +647,11 @@ export class Workspace {
       (input.status === "dispatching" || input.status === "starting") &&
       input.pendingSubmission &&
       input.pendingSubmission.projectId === this.projectLink?.projectId
-    )
+    ) {
       recentTurns.push(input.pendingSubmission.text);
-    else if (turns.at(-1)?.messageId !== id) return;
-    return { id, recentTurns: recentTurns.slice(-3) };
+      messageIds.push(id);
+    } else if (turns.at(-1)?.messageId !== id) return;
+    return { id, recentTurns: recentTurns.slice(-3), messageIds: messageIds.slice(-3) };
   }
 
   takeChanged(): Set<string> {
@@ -1023,7 +977,11 @@ export class Workspace {
     if (!entry.live.currentMsg) {
       const opening = this.dispatcher.replyOpened(entry);
       entry.live.currentMsg = this.makeAgentMsg(entry.info.id, entry.live.turnFast);
-      if (opening?.memory) entry.live.currentMsg.memory = opening.memory;
+      for (const settle of opening?.memory ?? [])
+        entry.live.currentMsg.memory = settle(
+          entry.live.currentMsg.memory,
+          entry.live.currentMsg.id,
+        );
       if (opening?.input) entry.live.currentMsg.replyTo = opening.input.id;
       else if (opening?.envelope.inputId) {
         // Automatic replay re-sends the original envelope with no input row

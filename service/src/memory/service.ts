@@ -38,12 +38,12 @@ import { MemoryStore, type ListCardsQuery } from "./store";
 
 export type MemoryServiceOptions = Omit<MemoryEmbedderOptions, "getStoredDimensions"> &
   RecallOptions & {
-    config?: AppConfig["memory"];
+    config?: Partial<AppConfig["memory"]>;
     sleepSynthesizer?: SleepSynthesizer;
     channelBDistiller?: ChannelBDistiller;
   };
 
-const EMBED_BATCH_SIZE = 32;
+const DEFAULT_EMBED_BATCH_SIZE = 32;
 
 interface CardSnapshot {
   version: number;
@@ -52,6 +52,7 @@ interface CardSnapshot {
 
 export class MemoryService {
   private readonly overrides: Partial<MemoryRetrievalSettings> = {};
+  private readonly embedBatchSize: number;
   readonly store: MemoryStore;
   readonly recall: SessionRecall;
   readonly sleep: SleepManager;
@@ -80,6 +81,7 @@ export class MemoryService {
     options?: MemoryServiceOptions,
   ) {
     const config = options?.config;
+    this.embedBatchSize = config?.embed_batch_size ?? DEFAULT_EMBED_BATCH_SIZE;
     if (config?.max_cards !== undefined) this.overrides.maxCards = config.max_cards;
     if (config?.budget_chars !== undefined) this.overrides.budgetChars = config.budget_chars;
     if (config?.min_score !== undefined) {
@@ -525,8 +527,8 @@ export class MemoryService {
     };
     const promise = Promise.resolve().then(async () => {
       try {
-        for (let i = 0; i < workItems.length && !finalized; i += EMBED_BATCH_SIZE) {
-          await runBatch(workItems.slice(i, i + EMBED_BATCH_SIZE));
+        for (let i = 0; i < workItems.length && !finalized; i += this.embedBatchSize) {
+          await runBatch(workItems.slice(i, i + this.embedBatchSize));
         }
         if (!finalized) report(failed ? "failed" : "completed");
       } catch {

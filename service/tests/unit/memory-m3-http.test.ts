@@ -780,3 +780,93 @@ it("runs cold-start Channel B, auto-index, Sleep, batched recall, extract, and i
   expect(chatUsage.input + chatUsage.cacheRead + chatUsage.cacheWrite + chatUsage.output).toBe(0);
   expect(chatUsage.availableChannels).toEqual([]);
 });
+
+it("ties all feedback to acknowledged card versions and blocks only on a session block", async () => {
+  const state = {};
+  const { memory, port } = await startMemoryHttpServer({
+    sessionState: () => state,
+    onTurnSettled: (_w, _a, settle) => {
+      settle(undefined, "reply");
+    },
+  });
+  await memory.updateSettings({ embedderMode: "fts-only" });
+  const card = memory.createCard({ track: "behavior", content: "Use quartzyyy" });
+  const query = { id: "input", recentTurns: ["quartzyyy"], messageIds: ["input"] };
+  const request = memory.recall.tools(
+    "room",
+    "owner",
+    "project",
+    () => true,
+    () => query,
+  ).memory!;
+  const plan = { kind: "plan" as const, compacted: false, availableTokens: 5000 };
+  const { traceId } = (await request(plan, "owner"))!;
+  const post = (kind: string, version = 1) =>
+    loopbackRequest(port, "/api/memory/feedback", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ traceId, replyId: "reply", cardId: card.id, version, kind }),
+    });
+  expect((await post("helpful")).status).toBe(400);
+  await request(
+    {
+      kind: "metrics",
+      traceId,
+      injected: true,
+      requestBytes: null,
+      stablePrefixBytes: null,
+      cacheRead: null,
+      uncachedInput: null,
+    },
+    "owner",
+  );
+  expect((await post("helpful", 2)).status).toBe(400);
+  expect((await post("unknown")).status).toBe(400);
+  const kinds = [
+    "irrelevant_here",
+    "wrong_content",
+    "wrong_scope",
+    "outdated",
+    "helpful",
+    "session_block",
+  ];
+  for (const kind of kinds) {
+    expect(memory.recall.trace("room", "owner").blockedIds).toEqual([]);
+    expect((await post(kind)).status).toBe(200);
+    if (kind === "irrelevant_here") {
+      query.recentTurns.push("carry on");
+      query.messageIds.push("next");
+      query.id = "next";
+      expect((await request(plan, "owner"))?.tail).toBe("");
+      query.recentTurns.push("quartzyyy");
+      query.messageIds.push("another");
+      query.id = "another";
+      expect((await request(plan, "owner"))?.tail).toContain("quartzyyy");
+    }
+  }
+  expect(memory.recall.trace("room", "owner").blockedIds).toEqual([card.id]);
+  expect((await request(plan, "owner"))?.tail).toBe("");
+  const rows = memory.store.db.prepare("SELECT * FROM memory_feedback_events ORDER BY id").all();
+  expect(rows.map((row) => row.kind)).toEqual(kinds);
+  expect(rows[0]).toMatchObject({
+    workspace_id: "room",
+    agent_id: "owner",
+    message_id: "input",
+    reply_id: "reply",
+    project_id: "project",
+    source: "explicit",
+    confidence: 1,
+    trace_id: traceId,
+    version: card.version,
+  });
+  memory.recall.block("room", "owner", card.id, false);
+  memory.deleteCard(card.id, true);
+  const replacement = memory.createCard({
+    id: card.id,
+    track: "behavior",
+    content: "Different card",
+  });
+  expect(replacement.version).toBe(card.version);
+  expect((await post("session_block")).status).toBe(400);
+  expect(memory.recall.trace("room", "owner").blockedIds).toEqual([]);
+});

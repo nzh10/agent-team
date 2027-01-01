@@ -126,6 +126,39 @@ const operation = z.discriminatedUnion("operation", [
   z.strictObject({ operation: z.literal("forget"), target: prose, evidence: prose }),
 ]);
 const operations = z.array(operation).max(4);
+const feedback = z.strictObject({
+  signal: z.enum([
+    "correction",
+    "missed_recall",
+    "scope_mismatch",
+    "temporary_override",
+    "confirmation",
+    "outdated",
+    "irrelevant",
+    "session_block",
+  ]),
+  subject: prose.nullable(),
+  evidence: prose,
+  confidence: z.number().min(0).max(1),
+});
+export type FeedbackSignal = z.infer<typeof feedback>;
+type ExtractOptions = {
+  addOnly?: boolean;
+  usage?: MemoryUsageRecording;
+  onFeedback?: (value: FeedbackSignal) => void;
+};
+
+// Suppress the recent context immediately, including before Extract settles.
+export function negativeMemoryCue(text: string) {
+  return (
+    /^(?:correction\b|更正|纠正|订正)/iu.test(text) ||
+    FORGET.test(text) ||
+    /\b(?:not relevant|irrelevant|wrong (?:scope|memory)|not (?:here|this time)|just this once|only this time|do not apply|stop using|outdated memory)\b|不适用|别再|不要再|记错|无关|搞错|仅本次|只限这次|这次不要|这次不用|记忆过时/iu.test(
+      text,
+    )
+  );
+}
+
 const objectResult = z
   .object({ operations })
   .strict()
@@ -212,7 +245,7 @@ Use only the final user message as authority. Earlier evidence (including any as
 Keep only confirmed stable facts about the owner or their environment, deliberately durable preferences and recurring rules, and genuinely transferable lessons. A proposal, current task instruction, unresolved guess, one-off frustration or isolated project detail is not a memory. Retain project-specific information only if useful across future sessions within that project. Never include secrets. Prefer abstention to a weak inference.
 Author concise self-contained cards in the user's own language, preserving identifiers, negation, exceptions and scope; do not simply copy the request. Use user_profile or environment_infra for facts; preference_taste or lesson_antipattern for behavior. Put any applicability limits in scopeCondition, or use an empty string if none. Do not invent a project or remove an applicability limit. The server binds the project.
 Use stable for enduring facts, permanent for enduring behavior, and temporary only for important multi-session, time-bound information. Preserve the actual observation/effective date when material. asOf is YYYY-MM-DD or null if not known or not needed. Resolve relative time only from the original message timestamp and timezone (not today or import time); abstain if a material date cannot be resolved. Do not store elapsed temporary requests.
-Return only a JSON object with one key, "operations", containing an array of up to four operations. Return {"operations":[]} if none. Each add is {"operation":"add","card":{"track":"fact|behavior","category":"...","title":"short descriptive title","content":"...","scopeCondition":"...","durability":"...","asOf":null}}.`;
+Return a JSON object with "operations" containing an array of up to four operations. Return {"operations":[]} if none. Each add is {"operation":"add","card":{"track":"fact|behavior","category":"...","title":"short descriptive title","content":"...","scopeCondition":"...","durability":"...","asOf":null}}.`;
 
 export function extractMemoryOperations(
   evidence: readonly MemoryEvidence[],
@@ -224,13 +257,13 @@ export function extractMemoryOperations(
   evidence: readonly MemoryEvidence[],
   target: MemoryExtractionTarget,
   signal: AbortSignal,
-  options?: { addOnly?: boolean; usage?: MemoryUsageRecording },
+  options?: ExtractOptions,
 ): Promise<MemoryExtractionOperation[]>;
 export async function extractMemoryOperations(
   evidence: readonly MemoryEvidence[],
   target: MemoryExtractionTarget,
   signal: AbortSignal,
-  { addOnly = false, usage }: { addOnly?: boolean; usage?: MemoryUsageRecording } = {},
+  { addOnly = false, usage, onFeedback }: ExtractOptions = {},
 ): Promise<MemoryExtractionOperation[]> {
   const latest = evidence.at(-1);
   const maxChars = addOnly ? 12_000 : 8000;
@@ -251,7 +284,12 @@ export async function extractMemoryOperations(
     );
   const language = originalLanguage(latest.text);
   const instructions =
-    INSTRUCTIONS +
+    (onFeedback
+      ? INSTRUCTIONS +
+        `
+Optionally include a separate "feedback" object ONLY for clear feedback about a remembered fact, preference or prior application of memory in the final user message. Use {"signal":"correction|missed_recall|scope_mismatch|temporary_override|confirmation|outdated|irrelevant|session_block","subject":"verbatim identifying phrase or null","evidence":"verbatim statement","confidence":0.0}. Pick one signal, give confidence from 0 to 1. Subject must be inside evidence. Use missed_recall when the user says a past instruction was forgotten. Temporary exceptions are feedback only. Silence, generic thanks, quoted or assistant claims are never confirmation. Omit feedback when uncertain.
+`
+      : INSTRUCTIONS) +
     (addOnly
       ? "\nOnly add is permitted. Skip historical corrections and forget requests; they cannot change live memories."
       : `\nOnly for an explicit, specific user invalidation, include in the operations array {"operation":"forget","target":"old memory to look up","evidence":"verbatim user instruction"}, or {"operation":"correct","target":"old memory to look up","evidence":"verbatim user correction","card":{...}}. A correction must provide the new confirmed version. Use a verbatim span of the evidence identifying the old subject as target, never a pronoun or your own paraphrase. Do not use an add instead of a correction, or guess what to invalidate.`) +
@@ -271,7 +309,12 @@ export async function extractMemoryOperations(
     signal,
     usage,
   );
-  const validated = result.safeParse(raw);
+  const envelope = onFeedback
+    ? z.strictObject({ operations: z.unknown(), feedback: z.unknown() }).safeParse(raw)
+    : undefined;
+  const validated = result.safeParse(
+    envelope?.success ? { operations: envelope.data.operations } : raw,
+  );
   if (!validated.success)
     throw new MemoryDraftError(
       `Extraction returned invalid memory operations (${describeSchemaFailure(raw)}).`,
@@ -292,6 +335,15 @@ export async function extractMemoryOperations(
           )))
     )
       throw new MemoryDraftError("Extraction returned unsupported memory operations.");
+  }
+  if (onFeedback && envelope?.success) {
+    const parsed = feedback.safeParse(envelope.data.feedback);
+    if (
+      parsed.success &&
+      latest.text.includes(parsed.data.evidence) &&
+      (!parsed.data.subject || parsed.data.evidence.includes(parsed.data.subject))
+    )
+      onFeedback(parsed.data);
   }
   return validated.data;
 }

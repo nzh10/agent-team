@@ -120,7 +120,18 @@ function validOutcome({
   detail,
   needs,
   search,
+  memory,
 }: TelemetryBatch["events"][number]): boolean {
+  if (action === "memory.inspect")
+    return (
+      !!memory &&
+      !search &&
+      !detail &&
+      !needs &&
+      outcome === "open" &&
+      (memory.view === "card") === (memory.cardId !== undefined)
+    );
+  if (memory !== undefined) return false;
   if (action === "search.palette") {
     if (!search || detail || needs) return false;
     if (outcome === "activate")
@@ -199,6 +210,13 @@ export const telemetryBatchSchema = z.strictObject({
           detail: needsDismissalDetailSchema.optional(),
           needs: needsLifecycleDetailSchema.optional(),
           search: searchDetail.optional(),
+          memory: z
+            .strictObject({
+              traceId: z.string().regex(OPAQUE_ID),
+              view: z.enum(["popover", "turn", "card"]),
+              cardId: z.string().trim().min(1).transform(cleanSearchText).optional(),
+            })
+            .optional(),
         })
         .refine(validOutcome),
     )
@@ -247,6 +265,10 @@ export class TelemetryStore {
           outcome TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS ui_events_ts ON ui_events(ts);
+        CREATE TABLE IF NOT EXISTS memory_inspections (
+          event_id INTEGER PRIMARY KEY REFERENCES ui_events(id) ON DELETE CASCADE,
+          trace_id TEXT NOT NULL, view TEXT NOT NULL, card_id TEXT
+        );
         CREATE TABLE IF NOT EXISTS search_events (
           event_id INTEGER PRIMARY KEY REFERENCES ui_events(id) ON DELETE CASCADE,
           detail TEXT NOT NULL
@@ -329,6 +351,7 @@ export class TelemetryStore {
     const insert = db.prepare(
       "INSERT INTO ui_events (ts, tab_run_id, layout, action, outcome) VALUES (?, ?, ?, ?, ?)",
     );
+    const insertMemory = db.prepare("INSERT INTO memory_inspections VALUES (?,?,?,?)");
     const insertSearch = db.prepare("INSERT INTO search_events (event_id, detail) VALUES (?, ?)");
     const insertDismiss = db.prepare(`
       INSERT INTO needs_dismissals (
@@ -349,9 +372,16 @@ export class TelemetryStore {
     `);
     db.exec("BEGIN");
     try {
-      for (const { ts, layout, action, outcome, detail, needs, search } of batch.events) {
+      for (const { ts, layout, action, outcome, detail, needs, search, memory } of batch.events) {
         if (ts >= now - this.config.retention_days * DAY && ts <= now + MAX_CLOCK_SKEW) {
           const row = insert.run(ts, batch.tab_run_id, layout, action, outcome);
+          if (memory)
+            insertMemory.run(
+              row.lastInsertRowid,
+              memory.traceId,
+              memory.view,
+              memory.cardId ?? null,
+            );
           if (action === "search.palette" && search)
             insertSearch.run(row.lastInsertRowid, JSON.stringify(search));
           if (action === "needs.dismiss" && detail) {
