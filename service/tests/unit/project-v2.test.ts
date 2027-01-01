@@ -61,6 +61,7 @@ async function reportFixture() {
       f.workspaces.set(w.id, w);
       for (const entry of w.agents.values()) entry.session.setPanelTools?.(manager.toolsFor(w));
     }
+    online = true;
     const leadAfter = f.workspaces.get(lead.id)!;
     const restoredManager = manager;
     return {
@@ -77,7 +78,7 @@ async function reportFixture() {
       .session(w)
       .panelTools!.tools.find((tool) => tool.name === name)!
       .handler(args, undefined, id);
-  const stageQueuedReport = async () => {
+  const submitOffline = async () => {
     const finish = piFrames("panel-tools-roundtrip").find(
       (f) => f.type === "tool_execution_start" && f.toolName === "finish_task",
     )!;
@@ -88,8 +89,10 @@ async function reportFixture() {
       finish.args as Record<string, unknown>,
       finish.toolCallId as string,
     );
+  };
+  const stageQueuedReport = async () => {
+    await submitOffline();
     const next = restart();
-    online = true;
     await next.drain(false);
     return next;
   };
@@ -103,6 +106,7 @@ async function reportFixture() {
     project,
     original,
     invoke: call,
+    submitOffline,
     stageQueuedReport,
     compactLegacyFirst,
     inboxFile,
@@ -396,34 +400,29 @@ it("restores a later Lead review request and fences it from the earlier report r
   const w = h.workspaces.get(h.worker.id)!;
   await h.invoke(w, "finish_task", { summary: "ready" }, "first");
   expect(manager.awaitsUser(w)).toBe(true);
-  expect(w.pendingLeadReview).toBe(true);
+  expect(manager.reviewView(w).pendingLeadReview).toBe(true);
   await h.call(w, "finish_task", { summary: "Revision confirmed" });
   h.endTurn(w);
   expect(manager.awaitsUser(w)).toBe(false);
 });
 
-it("restores a legacy Lead review request from before per-input receipts, never a direct human turn", async () => {
+it("delivers an offline report and restores Lead review on unseal after restart", async () => {
   const h = await reportFixture();
-  h.session(h.worker).emit("event", { kind: "text_delta", content: "For your review" });
-  h.endTurn(h.worker);
-  const leadState = h.worker.getState();
-  expect(leadState.attention?.awaitsUser).toBe(true);
-  for (const m of leadState.messages!) delete m.workerInput;
-  saveWorkspace(h.base, leadState);
-  const restoredLead = h.restart();
-  restoredLead.manager.showAllAwaiting();
-  expect(restoredLead.manager.awaitsUser(h.workspaces.get(h.worker.id)!)).toBe(true);
+  await h.submitOffline();
+  const report = h.firstReport();
+  expect(report).toMatchObject({ boardState: "pending", leadDelivery: { state: "pending" } });
+  await h.manager.sealProject(h.project.id);
+  h.save(h.worker);
+  h.save(h.lead);
 
-  // Direct human turn with legacy awaitsUser: true and no workerInput must NOT restore Review.
-  const live = h.workspaces.get(h.worker.id)!;
-  await live.sendMessage("Revise this directly");
-  h.session(live).emit("event", { kind: "text_delta", content: "Updated directly." });
-  h.endTurn(live);
-  const humanState = live.getState();
-  humanState.attention = { ...humanState.attention!, awaitsUser: true };
-  for (const m of humanState.messages!) delete m.workerInput;
-  saveWorkspace(h.base, humanState);
-  const restoredHuman = h.restart();
-  restoredHuman.manager.showAllAwaiting();
-  expect(restoredHuman.manager.awaitsUser(h.workspaces.get(h.worker.id)!)).toBe(false);
+  const { manager, lead } = h.restart();
+  expect(lead.sealed).toBe(true);
+  expect(lead.findMessage(report.leadMessageId)).toBeUndefined();
+  await manager.unsealProject(h.project.id);
+  expect.soft(lead.findMessage(report.leadMessageId)?.content).toBe(report.payload.text);
+  expect.soft(h.firstReport().boardState).toBe("applied");
+  expect(h.session(lead).sent).toEqual([expect.stringContaining(report.reportId)]);
+  expect(await h.call(lead, "project_status")).toContain(
+    `pending Lead review ${report.reportId} t1`,
+  );
 });

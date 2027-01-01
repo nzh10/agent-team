@@ -114,6 +114,101 @@ export function outstandingAssignments(
   return choices;
 }
 
+function isUnscopedLeadMessage(
+  m: Workspace["messages"][number] | undefined,
+  leadId: string,
+  through: number,
+): m is Workspace["messages"][number] & {
+  workerInput: NonNullable<Workspace["messages"][number]["workerInput"]>;
+} {
+  if (
+    !m ||
+    m.from?.role !== "lead" ||
+    m.from.workspaceId !== leadId ||
+    m.status !== "done" ||
+    !m.workerInput ||
+    m.workerInput.order > through ||
+    m.workerInput.finished
+  )
+    return false;
+  const a = m.assignment;
+  return (
+    !a ||
+    (!a.stopped &&
+      !hasItems(a) &&
+      !a.inspectReportId &&
+      !a.objectiveId &&
+      !a.review &&
+      !a.reviewRoute)
+  );
+}
+
+function isCurrentUnscopedLeadInput(
+  worker: Workspace,
+  leadId: string,
+  assignmentId: string,
+  through: number,
+  currentScopeId?: string,
+): boolean {
+  if (!currentScopeId) return false;
+  const root = worker.findMessage(currentScopeId);
+  const m = worker.findMessage(assignmentId);
+  return (
+    isUnscopedLeadMessage(root, leadId, through) &&
+    isUnscopedLeadMessage(m, leadId, through) &&
+    m.workerInput.scopeId === currentScopeId
+  );
+}
+
+function formatFinishError(
+  choices: Assignment[],
+  matching: Assignment[],
+  finish: FinishPatch,
+): string {
+  const formatMenu = (items: Assignment[]) =>
+    items.map((a) => `${a.assignmentId} (${describeWork(a)})`).join(", ");
+  if (!choices.length) {
+    return "No outstanding scoped assignment is delivered. Omit assignment_id, task_ids, and issue_ids only when replying to an unscoped Lead request.";
+  }
+  if (matching.length > 1) {
+    return `Multiple outstanding assignments match; pass assignment_id (and a valid subset if partial) to finish one at a time: ${formatMenu(matching)}`;
+  }
+  const menu = formatMenu(choices);
+  const byId =
+    finish.assignmentId === undefined
+      ? choices
+      : choices.filter((a) => a.assignmentId === finish.assignmentId);
+  if (!byId.length) {
+    return `Unknown or already settled assignment_id "${finish.assignmentId}". Outstanding assignments: ${menu}`;
+  }
+  if (byId.length > 1) {
+    return `No single outstanding assignment covers that selection; pass assignment_id and a subset from one assignment at a time: ${menu}`;
+  }
+  const [target] = byId;
+  const reasons: string[] = [];
+  if (finish.objectiveId !== undefined && finish.objectiveId !== target.objectiveId) {
+    reasons.push(
+      `objective_id "${finish.objectiveId}" does not match "${target.objectiveId ?? "none"}" on ${target.assignmentId}`,
+    );
+  }
+  const badTasks = (finish.taskIds ?? []).filter((id) => !target.taskIds.includes(id));
+  if (badTasks.length) {
+    reasons.push(
+      `task_ids (${badTasks.join(", ")}) are not in outstanding task_ids [${target.taskIds.join(", ") || "none"}] on ${target.assignmentId}`,
+    );
+  }
+  const badIssues = (finish.issueIds ?? []).filter((id) => !target.issueIds.includes(id));
+  if (badIssues.length) {
+    reasons.push(
+      target.issueIds.length
+        ? `issue_ids (${badIssues.join(", ")}) are not in outstanding issue_ids [${target.issueIds.join(", ")}] on ${target.assignmentId}`
+        : `issue_ids (${badIssues.join(", ")}) are not independently assigned on ${target.assignmentId}; omit issue_ids (objective-linked issues are already covered by the objective/tasks)`,
+    );
+  }
+  const detail = reasons.length ? `${reasons.join("; ")}. ` : "";
+  return `${detail}Omit filter fields to finish the whole assignment (${target.assignmentId}: ${describeWork(target)}).`;
+}
+
 export function resolveFinish(
   worker: Workspace,
   leadId: string,
@@ -121,23 +216,30 @@ export function resolveFinish(
   finish: FinishPatch,
   through: number,
   unbound: boolean,
+  currentScopeId?: string,
 ): { assignment: Assignment; complete: boolean } | undefined {
-  const explicit = selected(finish) || finish.assignmentId !== undefined;
+  const hasSelection = selected(finish);
+  const explicit = hasSelection || finish.assignmentId !== undefined;
   if (unbound && !explicit) return;
   const choices = outstandingAssignments(worker, leadId, journal).filter(
     (a) => (worker.findMessage(a.assignmentId)?.workerInput?.order ?? 0) <= through,
   );
   if (!choices.length && !explicit) return;
+  if (
+    !hasSelection &&
+    finish.assignmentId !== undefined &&
+    (unbound || !choices.length) &&
+    isCurrentUnscopedLeadInput(worker, leadId, finish.assignmentId, through, currentScopeId)
+  ) {
+    return;
+  }
   const matching = choices.filter(
     (a) =>
       (finish.assignmentId === undefined || a.assignmentId === finish.assignmentId) &&
       covers(a, finish),
   );
   if (matching.length !== 1) {
-    const menu = choices.map((a) => `${a.assignmentId} (${describeWork(a)})`).join(", ");
-    throw new Error(
-      `Select one outstanding assignment with assignment_id and a valid subset: ${menu || "none delivered"}`,
-    );
+    throw new Error(formatFinishError(choices, matching, finish));
   }
   const chosen = matching[0];
   const part = subset(chosen, finish);

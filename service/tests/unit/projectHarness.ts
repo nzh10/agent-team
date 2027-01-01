@@ -121,7 +121,7 @@ export function setupProjects(onSaveNow?: WorkspaceCallbacks["onSaveNow"]) {
       void frames.push({
         type: "workspace_updated",
         id: w.id,
-        ...(w.reviewAssignments && { reviewAssignments: w.reviewAssignments }),
+        ...manager.reviewView(w),
         ...(manager.awaitsUser(w) && { awaitsUser: true }),
       }),
     broadcast: (m) => void frames.push(m as Record<string, unknown>),

@@ -7,6 +7,7 @@ import {
   MAX_ADMITTED_REQUEST_IDS,
   parseClientWsMessage,
 } from "../../../shared/ws-protocol";
+import { ProjectManager } from "../../src/project/manager";
 import { newMessageFrame } from "../../src/server/transcript-wire";
 import { WorkspaceHub, type WorkspaceHubDeps } from "../../src/server/workspace-hub";
 import { WorkspaceRegistry } from "../../src/server/workspace-registry";
@@ -266,6 +267,7 @@ function sends() {
     },
   };
   const workspaceHub = new WorkspaceHub({
+    baseDir: dir,
     registry,
     wsHub,
     dispatchAllowed,
@@ -275,14 +277,11 @@ function sends() {
     quotaService: { state: () => null },
     globalFast: { current: () => null },
     hostRegistry,
-    projects: () => ({
-      list: () => [],
-      issueSets: () => ({}),
-      awaitsUser: () => false,
-      attentionState: () => ({ pendingDecision: false, needsReview: false }),
-    }),
+    projects: () => projects,
     schedules: { list: () => [] },
   } as unknown as WorkspaceHubDeps);
+  const projects = new ProjectManager(dir, workspaceHub.projectHost());
+  onTestFinished(() => projects.close());
   const fetchImages = vi.fn(async () => {});
   const works: Promise<unknown>[] = [];
   const router = new WsMessageRouter({

@@ -371,8 +371,8 @@ it("validates whole selections before dispatch or report, and reviews issues wit
   const [w] = h.workers();
   const finish = (args: Record<string, unknown>) =>
     h.call(w, "finish_task", { summary: "ready", ...args });
-  await expect(finish({ task_ids: ["t1", "t3"] })).rejects.toThrow(/assignment_id/);
-  await expect(finish({ issue_ids: ["missing"] })).rejects.toThrow(/assignment_id/);
+  await expect(finish({ task_ids: ["t1", "t3"] })).rejects.toThrow(/task_ids \(t3\).*t1, t2/);
+  await expect(finish({ issue_ids: ["missing"] })).rejects.toThrow(/issue_ids \(missing\).*bug/);
   expect(h.lead.messages.filter((m) => m.reportKind)).toHaveLength(0);
   await finish({ task_ids: ["t1"] });
   expect(h.states()).toEqual(["review", "doing", "todo"]);
@@ -381,7 +381,7 @@ it("validates whole selections before dispatch or report, and reviews issues wit
   expect(
     await h.manage({ action: "accept", report_id: h.tasks()[1].reportId, issue_ids: ["bug"] }),
   ).toContain("Still pending Lead review: " + objective_id + " t2");
-  expect(w.pendingReviewItems).toContainEqual({
+  expect(h.manager.reviewView(w).pendingReviewItems).toContainEqual({
     reportId: h.tasks()[1].reportId,
     taskIds: ["t2"],
     issueIds: [],
@@ -743,14 +743,14 @@ it("sends bounded attributed references from the delivered assignment through sh
     "Do not modify the grammar.",
   );
   expect(h.manager.awaitsUser(w)).toBe(false);
-  expect(w.pendingLeadReview).toBe(true);
+  expect(h.manager.reviewView(w).pendingLeadReview).toBe(true);
   await h.call(w, "finish_task", { summary: "rest" });
   expect(h.manager.awaitsUser(w)).toBe(false);
-  expect(w.pendingLeadReview).toBe(true);
+  expect(h.manager.reviewView(w).pendingLeadReview).toBe(true);
   await h.manage({ action: "accept", report_id: h.tasks()[0].reportId });
-  expect(w.pendingLeadReview).toBe(true);
+  expect(h.manager.reviewView(w).pendingLeadReview).toBe(true);
   await h.manage({ action: "accept", report_id: h.tasks()[1].reportId });
-  expect(w.pendingLeadReview).toBe(false);
+  expect(h.manager.reviewView(w).pendingLeadReview).toBeUndefined();
 });
 
 it("clears prior Review when a new Lead assignment takes over and reports cleanly", async () => {
@@ -825,9 +825,9 @@ it("drops the Lead review cue when project deletion releases a worker", async ()
   await h.start({ objective_id, task_id: "t1" });
   const [w] = h.workers();
   await h.call(w, "finish_task", { summary: "done" });
-  expect(h.manager.attentionState(w).pendingLeadReview).toBe(true);
+  expect(h.manager.reviewView(w).pendingLeadReview).toBe(true);
   await h.manager.delete(h.project.id);
-  expect(h.manager.attentionState(w).pendingLeadReview).toBe(false);
+  expect(h.manager.reviewView(w).pendingLeadReview).toBeUndefined();
 });
 
 it("resolves issue handoffs and fences evidence by membership and issue instance", async () => {
@@ -942,4 +942,94 @@ it("resumes explicitly stopped tasks in an evicted archive without a prior read"
   await h.manage({ action: "message", objective_id, task_id: "t1", message: "resume" });
   await vi.advanceTimersByTimeAsync(START_SPACING_MS);
   expect(h.session(worker).sent.at(-1)).toContain("resume");
+});
+
+it("explains strict issue_ids, unscoped Lead assignment_id, and multi-assignment finish_task errors", async () => {
+  const h = await workBoard();
+  await h.run("write_issue_group", { module: "parser", title: "Parser" });
+  await h.run("write_issues", {
+    issues: [
+      { id: "linked-1", module: "parser", text: "linked issue", objective_ids: [objective_id] },
+    ],
+  });
+  await h.start({ objective_id, task_ids: ["t1", "t2"] });
+  const [scoped] = h.workers();
+  const scopedId = scoped.messages.find((m) => m.assignment)?.id;
+  await expect(
+    h.call(scoped, "finish_task", {
+      objective_id,
+      task_ids: ["t1", "t2"],
+      issue_ids: ["linked-1"],
+      summary: "done",
+    }),
+  ).rejects.toThrow(/not independently assigned.*omit issue_ids/i);
+  await expect(
+    h.call(scoped, "finish_task", { assignment_id: "missing-id", summary: "done" }),
+  ).rejects.toThrow(/Unknown or already settled assignment_id "missing-id"/);
+  await h.call(scoped, "finish_task", { summary: "done" });
+  // Settled scoped assignment_id must not downgrade into an unscoped report.
+  await expect(
+    h.call(scoped, "finish_task", { assignment_id: scopedId, summary: "duplicate" }),
+  ).rejects.toThrow(/No outstanding scoped assignment is delivered.*Omit assignment_id/);
+
+  // Multiple outstanding assignments: combining tasks across assignments explains one-at-a-time.
+  await h.start({ title: "Multi", objective_id, task_id: "t3" });
+  const multi = h.workers()[1];
+  await vi.advanceTimersByTimeAsync(START_SPACING_MS);
+  await h.run("write_item", { action: "add", objective_id, tasks: ["fourth"] });
+  await h.manage({
+    action: "message",
+    session_id: multi.id,
+    objective_id,
+    task_id: "t4",
+    message: "also t4",
+  });
+  h.endTurn(multi);
+  await vi.advanceTimersByTimeAsync(0);
+  await expect(
+    h.call(multi, "finish_task", { task_ids: ["t3", "t4"], summary: "both" }),
+  ).rejects.toThrow(/No single outstanding assignment covers that selection/);
+
+  // Unscoped free-form start and unscoped Lead message accept their own Lead input ID as assignment_id.
+  await h.start({ title: "Freeform" });
+  const free = h.workers()[2];
+  await vi.advanceTimersByTimeAsync(START_SPACING_MS);
+  const freeStartId = free.messages.find((m) => m.from?.role === "lead")!.id;
+  await expect(
+    h.call(free, "finish_task", {
+      assignment_id: freeStartId,
+      task_ids: ["t1"],
+      summary: "wrong filter",
+    }),
+  ).rejects.toThrow(/No outstanding scoped assignment is delivered/);
+  expect(
+    await h.call(free, "finish_task", { assignment_id: freeStartId, summary: "triage complete" }),
+  ).toBe("Reported to the lead.");
+
+  await h.manage({ action: "message", session_id: free.id, message: "follow-up check" });
+  h.endTurn(free);
+  await vi.advanceTimersByTimeAsync(0);
+  const followUpId = free.messages.filter((m) => m.from?.role === "lead").at(-1)!.id;
+  // Stale finished unscoped Lead ID must not silently finish a newer follow-up request.
+  await expect(
+    h.call(free, "finish_task", { assignment_id: freeStartId, summary: "stale A" }),
+  ).rejects.toThrow(/No outstanding scoped assignment is delivered/);
+  expect(free.findMessage(followUpId)?.workerInput?.finished).toBeUndefined();
+  expect(
+    await h.call(free, "finish_task", {
+      assignment_id: followUpId,
+      objective_id,
+      progress: "Freeform progress note",
+      summary: "follow-up complete",
+    }),
+  ).toBe("Reported to the lead.");
+
+  // An unscoped supplement inside a scoped assignment must not downgrade that scoped assignment.
+  await h.manage({ action: "message", session_id: multi.id, message: "clarification" });
+  h.endTurn(multi);
+  await vi.advanceTimersByTimeAsync(0);
+  const supplementId = multi.messages.filter((m) => m.from?.role === "lead").at(-1)!.id;
+  await expect(
+    h.call(multi, "finish_task", { assignment_id: supplementId, summary: "bypass" }),
+  ).rejects.toThrow(/Unknown or already settled assignment_id/);
 });

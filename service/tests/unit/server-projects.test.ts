@@ -4,10 +4,11 @@ import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 
 import { execFileSync } from "node:child_process";
 import * as fs from "fs";
 import { savedAgent as agent, serverDirectories, watchClient } from "./helpers/seeded-server";
+import { endSessionTurn } from "./helpers/project-scenarios";
 import { DeployControl } from "../../src/server/deploy-control";
 import * as path from "path";
 import WebSocket from "ws";
-import type { Message, WorkspaceState, AgentState } from "../../src/workspace/types";
+import type { Message, WorkspaceInfo, WorkspaceState, AgentState } from "../../src/workspace/types";
 import type { Project } from "../../src/project/store";
 import { yaatLayout } from "../../src/storage/layout";
 import { PushStore } from "../../src/push/store";
@@ -153,7 +154,7 @@ function waitForLaunch(count: number, what: string) {
 function workspaceUpdates(frames: Frame[], workspaceId: string) {
   return frames
     .filter((f) => f.type === "workspace_updated")
-    .map((f) => f.workspace as { id: string; awaitsUser?: boolean })
+    .map((f) => f.workspace as WorkspaceInfo)
     .filter((w) => w.id === workspaceId);
 }
 
@@ -1194,6 +1195,51 @@ it("keeps pending questions, user review and Lead review independent live and af
   await check(false, false, false);
 
   await expect(act("archive")).resolves.toContain("Archived");
+});
+
+it("hides archived worker reviews and restores the assignment immediately on reopen", async () => {
+  useFakeSessions();
+  const dirs = seed();
+  const first = await dirs.start();
+  const lead = sessionsByAgent.get("a-lead")!;
+  const objective_id = "parser/check";
+  const workspaceId = "ws-live";
+  await lead.projectTool("write_objective").handler({ objective_id, title: "Check", goal: "Ship" });
+  await lead.projectTool("write_item").handler({ objective_id, action: "add", tasks: ["Verify"] });
+  await lead.projectTool("manage_session").handler({
+    action: "message",
+    session_id: workspaceId,
+    message: "Verify",
+    objective_id,
+    task_id: "t1",
+    review_session_id: "ws-w",
+  });
+  endSessionTurn(sessionsByAgent.get("a-live")!);
+  const before = await reconnectSnapshot(first.port, workspaceId);
+  const assignmentId = before.reviewAssignments![0].assignmentId;
+  expect(before.reviewStatus?.round).toBe(0);
+  expect(before.needsReviewId).toBe(assignmentId);
+
+  first.send({ type: "archive_workspace", workspaceId });
+  await first.waitForFrame("workspace_archived", "worker archive");
+  const archived = await reconnectSnapshot(first.port, workspaceId);
+  expect.soft(archived.reviewAssignments).toBeUndefined();
+  expect.soft(archived.reviewStatus).toBeUndefined();
+  const updates = workspaceUpdates(first.frames, workspaceId).filter((w) => w.archivedAt);
+  expect(updates).toHaveLength(1);
+  expect(updates[0]).not.toHaveProperty("reviewAssignments");
+  expect(updates[0]).not.toHaveProperty("needsReviewId");
+  await first.stop();
+
+  const second = await dirs.start();
+  second.send({ type: "unarchive_workspace", workspaceId });
+  await second.waitForFrame("workspace_unarchived", "worker reopen");
+  const status = await sessionsByAgent.get("a-lead")!.projectTool("project_status").handler({});
+  expect.soft(status).toContain(`assignment_id=${assignmentId}`);
+  expect(await reconnectSnapshot(second.port, workspaceId)).toMatchObject({
+    reviewAssignments: before.reviewAssignments,
+    reviewStatus: before.reviewStatus,
+  });
 });
 
 it("refreshes board work for a silent verdict and serves the same verified receipt after reconnect", async () => {

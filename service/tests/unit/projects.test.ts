@@ -6,7 +6,7 @@ import * as path from "path";
 import { execFileSync } from "node:child_process";
 import { READ_ONLY_ADVISOR_INSTRUCTIONS } from "../../../shared/aside";
 import { initializePrivateStorage, yaatLayout } from "../../src/storage/layout";
-import { SETTLE_MS, START_SPACING_MS, awaitsUser } from "../../src/project/manager";
+import { SETTLE_MS, START_SPACING_MS } from "../../src/project/manager";
 import { historyKey } from "../../src/session/acp/capabilities";
 import { CodexSession } from "../../src/session/codex";
 import { LocalHost } from "../../src/session/host";
@@ -1268,7 +1268,7 @@ describe("a worker that goes idle without reporting", () => {
   });
 
   it("clears awaitsUser on user takeover, finish_task, Stop, or archive and never flags direct human turns", async () => {
-    const { w, say, endTurn, ask, restart, host, shown, endAndSettle, reportFinish } =
+    const { manager, w, say, endTurn, ask, restart, host, shown, endAndSettle, reportFinish } =
       await started();
 
     host.addAgent(w, "Allen", "gpt-6-astra", "b", "c");
@@ -1278,7 +1278,7 @@ describe("a worker that goes idle without reporting", () => {
     // Lead-assigned turn stopping without finish_task enters Review.
     say("Here is my plan. Thoughts?");
     endTurn(w);
-    expect(awaitsUser(w)).toBe(true);
+    expect(manager.awaitsUser(w)).toBe(true);
     expect(shown()).toEqual([
       [false, true],
       [false, true],
@@ -1287,30 +1287,30 @@ describe("a worker that goes idle without reporting", () => {
 
     // Direct user chat takes over, clears prior Review, and never sets Review.
     await w.sendMessage("@Allen review this");
-    expect(awaitsUser(w)).toBe(false);
+    expect(manager.awaitsUser(w)).toBe(false);
     allen.emit("event", { kind: "text_delta", content: "Looks solid." });
     endSessionTurn(allen);
-    expect(awaitsUser(w)).toBe(false);
+    expect(manager.awaitsUser(w)).toBe(false);
 
     await w.sendMessage("LGTM, go ahead");
     await reportFinish("ft1", "done");
     await endAndSettle();
-    expect(awaitsUser(w)).toBe(false);
+    expect(manager.awaitsUser(w)).toBe(false);
 
     // Neither local slash commands nor new direct human turns after finish_task
     // ever set awaitsUser (live or after restart).
     await w.sendMessage("@Allen /usage");
     const afterFinish = restart(w);
-    expect(awaitsUser(afterFinish)).toBe(false);
+    expect(manager.awaitsUser(afterFinish)).toBe(false);
 
     const [, allenAfter] = [...afterFinish.agents.values()];
     const allenRestarted = allenAfter.session as FakeSession;
     await afterFinish.sendMessage("@Allen one more check?");
     allenRestarted.emit("event", { kind: "text_delta", content: "Looks good, merge it?" });
     endSessionTurn(allenRestarted);
-    expect(awaitsUser(afterFinish)).toBe(false);
+    expect(manager.awaitsUser(afterFinish)).toBe(false);
     const afterHuman = restart(afterFinish);
-    expect(awaitsUser(afterHuman)).toBe(false);
+    expect(manager.awaitsUser(afterHuman)).toBe(false);
 
     // A Lead follow-up that stops without finish_task enters Review;
     // manual Stop / interrupted never enters Review.
@@ -1320,7 +1320,7 @@ describe("a worker that goes idle without reporting", () => {
     // Interrupted Lead turn must never set needsReview.
     const s = liveWorker.resolveAgent()!.session as FakeSession;
     endSessionTurn(s, { interrupted: true });
-    expect(awaitsUser(liveWorker)).toBe(false);
+    expect(manager.awaitsUser(liveWorker)).toBe(false);
 
     // Clean unstopped Lead follow-up without finish_task sets Review, and
     // archiving clears it permanently so unarchive never resurrects it.
@@ -1331,19 +1331,19 @@ describe("a worker that goes idle without reporting", () => {
       content: "Checked metrics without calling finish_task.",
     });
     endTurn(liveWorker);
-    expect(awaitsUser(liveWorker)).toBe(true);
+    expect(manager.awaitsUser(liveWorker)).toBe(true);
     liveWorker.settleForArchive();
     liveWorker.archivedAt = Date.now();
-    expect(awaitsUser(liveWorker)).toBe(false);
+    expect(manager.awaitsUser(liveWorker)).toBe(false);
     liveWorker.archivedAt = null;
-    expect(awaitsUser(liveWorker)).toBe(false);
+    expect(manager.awaitsUser(liveWorker)).toBe(false);
   });
 
-  it("evaluates workerNeedsReview strictly on the latest settled turn and ignores stale historical flags", async () => {
-    const { w, say, endTurn, ask } = await started();
+  it("evaluates worker review strictly on the latest settled turn and ignores stale historical flags", async () => {
+    const { manager, w, say, endTurn, ask } = await started();
     say("Paused for review");
     endTurn(w);
-    expect(awaitsUser(w)).toBe(true);
+    expect(manager.awaitsUser(w)).toBe(true);
     const firstInput = w.messages.find((m) => m.workerInput)!;
     expect(firstInput.workerInput?.needsReview).toBe(true);
 
@@ -1352,21 +1352,21 @@ describe("a worker that goes idle without reporting", () => {
     await w.sendMessage("I will handle it from here");
     endTurn(w);
     firstInput.workerInput!.needsReview = true;
-    expect(awaitsUser(w)).toBe(false);
+    expect(manager.awaitsUser(w)).toBe(false);
 
     // And even if a legacy disk direct-user message carries needsReview: true as
     // the latest turn, direct human turns are ineligible for Review.
     const latestHuman = [...w.messages].reverse().find((m) => m.workerInput)!;
     expect(latestHuman.from).toBeUndefined();
     latestHuman.workerInput!.needsReview = true;
-    expect(awaitsUser(w)).toBe(false);
+    expect(manager.awaitsUser(w)).toBe(false);
 
     // A fresh Lead follow-up stopping quietly still surfaces Review cleanly.
     await ask("Re-check after fix");
     await vi.advanceTimersByTimeAsync(START_SPACING_MS);
     say("Done checking");
     endTurn(w);
-    expect(awaitsUser(w)).toBe(true);
+    expect(manager.awaitsUser(w)).toBe(true);
   });
 
   it("never recreates Review when reporting is disabled mid-turn and later re-enabled", async () => {
@@ -1376,15 +1376,15 @@ describe("a worker that goes idle without reporting", () => {
     manager.setReporting(w.id, false);
     say("Finished after reporting was turned off.");
     endTurn(w);
-    expect(awaitsUser(w)).toBe(false);
+    expect(manager.awaitsUser(w)).toBe(false);
     expect(manager.attentionState(w).needsReview).toBe(false);
 
     // Re-enabling reporting must NOT resurrect the retired in-flight assignment.
     manager.setReporting(w.id, true);
-    expect(awaitsUser(w)).toBe(false);
+    expect(manager.awaitsUser(w)).toBe(false);
     expect(manager.attentionState(w).needsReview).toBe(false);
     const afterRestart = restart(w);
-    expect(awaitsUser(afterRestart)).toBe(false);
+    expect(manager.awaitsUser(afterRestart)).toBe(false);
 
     // Same for an unbound Lead follow-up disabled mid-turn.
     await ask("Quick follow-up");
@@ -1409,8 +1409,6 @@ describe("a worker that goes idle without reporting", () => {
       pendingDecision: false,
       needsReview: true,
       needsReviewId: taskId,
-      pendingLeadReview: false,
-      reviewStatus: undefined,
     });
     const before = w.unseen;
     session(w).emit("ui_dialog_request", {
@@ -1425,8 +1423,6 @@ describe("a worker that goes idle without reporting", () => {
       pendingDecision: true,
       needsReview: true,
       needsReviewId: taskId,
-      pendingLeadReview: false,
-      reviewStatus: undefined,
     });
     expect(w.unseen).toBe(before + 1);
   });

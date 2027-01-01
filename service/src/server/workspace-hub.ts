@@ -98,17 +98,13 @@ export class WorkspaceHub {
     const info = w.getInfo(false);
     if (w.aside) return info;
     info.schedules = this.deps.schedules.list(w.id);
-    const { pendingDecision, needsReview, needsReviewId, pendingLeadReview, reviewStatus } =
-      this.deps.projects().attentionState(w);
+    const projects = this.deps.projects();
+    const { pendingDecision, needsReview, needsReviewId } = projects.attentionState(w);
     if (pendingDecision || needsReview) info.awaitsUser = true;
     if (pendingDecision) info.pendingDecision = true;
     if (needsReview) info.needsReview = true;
     if (needsReviewId) info.needsReviewId = needsReviewId;
-    if (pendingLeadReview) info.pendingLeadReview = true;
-    if (reviewStatus) info.reviewStatus = reviewStatus;
-    if (w.reviewAssignments) info.reviewAssignments = w.reviewAssignments;
-    if (w.pendingReviewItems) info.pendingReviewItems = w.pendingReviewItems;
-    return info;
+    return Object.assign(info, projects.reviewView(w));
   }
 
   initPayload(buildId: string, telemetryEnabled: boolean): InitFrame {
@@ -782,6 +778,7 @@ export class WorkspaceHub {
     this.deps.asideHub?.().archiveChildrenOf(ws.id);
     this.deps.schedules.invalidate(ws.id);
     const archivedAt = this.deps.residency.archive(ws, by);
+    this.deps.projects().archived(ws);
     void this.closeTerminal(ws, true);
     this.deps.wsHub.broadcastUI({ type: "workspace_archived", workspaceId: ws.id, archivedAt });
     this.deps.onWorkspaceArchived?.(ws.id);

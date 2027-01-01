@@ -80,7 +80,13 @@ export interface ProjectReportingDeps {
   ): "applied" | "pending" | "skipped";
 }
 
+export type WorkerReviewView = Pick<
+  WorkspaceInfo,
+  "pendingLeadReview" | "reviewStatus" | "reviewAssignments" | "pendingReviewItems"
+>;
+
 export class ProjectReporting {
+  private readonly reviewViews = new Map<string, WorkerReviewView>();
   private readonly journals = new Map<string, ReportJournalStore>();
   private readonly deferredInboxes = new Set<string>();
   private readonly settling = new Map<string, ReturnType<typeof setTimeout>>();
@@ -103,6 +109,7 @@ export class ProjectReporting {
     for (const w of members) {
       this.settling.delete(w.id);
       this.carrying.delete(w.id);
+      if (this.forgetReviews(w)) this.deps.host.workspaceChanged(w);
     }
   }
 
@@ -167,44 +174,55 @@ export class ProjectReporting {
     this.settleAfter(w, SETTLE_MS);
   }
 
+  reviewView(w: Workspace): WorkerReviewView {
+    return this.reviewViews.get(w.id) ?? {};
+  }
+
+  forgetReviews(w: Workspace): boolean {
+    return this.reviewViews.delete(w.id);
+  }
+
   // Verdict eligibility also covers issue-only reports. Refresh on board
   // and journal changes, outside the high-frequency workspace snapshot path.
   refreshReviews(id: string) {
     const journal = this.journals.get(id);
     if (!journal) return;
-    const reviewable = reviewableReports(this.deps.board, id, journal);
-    const lead = this.leadOf(id);
-    const held = journal.list().filter(isHeldAuthorReport);
+    const project = this.deps.store.get(id);
+    const lead =
+      project?.status === "active" && !project.archivedAt
+        ? projectLead(this.deps.host, project)
+        : undefined;
+    const reviewable = lead ? reviewableReports(this.deps.board, id, journal) : [];
+    const held = lead ? journal.list().filter(isHeldAuthorReport) : [];
     for (const w of this.workers(id)) {
-      const visible = lead && !w.projectLink?.unreported && !w.aside;
-      const pending = visible
-        ? reviewable
-            .filter((r) => r.workerId === w.id)
-            .map(({ reportId, taskIds, issueIds }) => ({ reportId, taskIds, issueIds }))
-        : [];
-      const assignments: NonNullable<WorkspaceInfo["reviewAssignments"]> = [];
-      if (visible && !w.isArchived) {
-        const add = (a: Assignment, review?: ReviewBinding, round?: number, reportId?: string) => {
-          const row = w.findMessage(a.assignmentId);
-          assignments.push({
-            assignmentId: a.assignmentId,
-            title: describeWork(a) || oneLine(row?.content ?? w.name, 100),
-            queued: !reportId && row?.status !== "done",
-            reportId,
-            round,
-            review: review && {
-              sessionId: review.sessionId,
-              mode: review.mode,
-              maxRounds: review.maxRounds,
-            },
-          });
-        };
-        for (const r of held)
-          if (r.workerWsId === w.id && r.assignment)
-            add(r.assignment, r.reviewRoute.binding, r.reviewRoute.round, r.reportId);
-        for (const a of outstandingAssignments(w, lead.id, journal, true))
-          add(a, a.review, a.reviewRound);
+      if (!lead || w.projectLink?.unreported || w.aside || w.isArchived) {
+        if (this.forgetReviews(w)) this.deps.host.workspaceChanged(w);
+        continue;
       }
+      const pending = reviewable
+        .filter((r) => r.workerId === w.id)
+        .map(({ reportId, taskIds, issueIds }) => ({ reportId, taskIds, issueIds }));
+      const assignments: NonNullable<WorkspaceInfo["reviewAssignments"]> = [];
+      const add = (a: Assignment, review?: ReviewBinding, round?: number, reportId?: string) => {
+        const row = w.findMessage(a.assignmentId);
+        assignments.push({
+          assignmentId: a.assignmentId,
+          title: describeWork(a) || oneLine(row?.content ?? w.name, 100),
+          queued: !reportId && row?.status !== "done",
+          reportId,
+          round,
+          review: review && {
+            sessionId: review.sessionId,
+            mode: review.mode,
+            maxRounds: review.maxRounds,
+          },
+        });
+      };
+      for (const r of held)
+        if (r.workerWsId === w.id && r.assignment)
+          add(r.assignment, r.reviewRoute.binding, r.reviewRoute.round, r.reportId);
+      for (const a of outstandingAssignments(w, lead.id, journal, true))
+        add(a, a.review, a.reviewRound);
       const active = assignments.find((a) => a.review);
       const binding = active?.review;
       const reviewStatus: WorkspaceInfo["reviewStatus"] = binding
@@ -216,17 +234,14 @@ export class ProjectReporting {
             reviewerName: this.deps.host.workspace(binding.sessionId)?.name ?? binding.sessionId,
           }
         : undefined;
-      if (
-        w.pendingLeadReview === !!pending.length &&
-        isDeepStrictEqual(w.reviewStatus, reviewStatus) &&
-        isDeepStrictEqual(w.reviewAssignments ?? [], assignments) &&
-        isDeepStrictEqual(w.pendingReviewItems ?? [], pending)
-      )
-        continue;
-      w.pendingLeadReview = !!pending.length;
-      w.reviewStatus = reviewStatus;
-      w.reviewAssignments = assignments.length ? assignments : undefined;
-      w.pendingReviewItems = pending.length ? pending : undefined;
+      const next: WorkerReviewView = {
+        ...(pending.length && { pendingLeadReview: true, pendingReviewItems: pending }),
+        ...(assignments.length && { reviewAssignments: assignments }),
+        ...(reviewStatus && { reviewStatus }),
+      };
+      if (isDeepStrictEqual(this.reviewView(w), next)) continue;
+      if (pending.length || assignments.length) this.reviewViews.set(w.id, next);
+      else this.forgetReviews(w);
       this.deps.host.workspaceChanged(w);
     }
   }
@@ -270,8 +285,6 @@ export class ProjectReporting {
         : undefined;
     return {
       pendingDecision: w.hasPendingDialogs,
-      pendingLeadReview: w.pendingLeadReview,
-      reviewStatus: w.reviewStatus,
       needsReview: needsReviewId !== undefined,
       ...(needsReviewId && { needsReviewId }),
     };
@@ -832,6 +845,7 @@ export class ProjectReporting {
             finish,
             inputs.at(-1)?.workerInput?.order ?? 0,
             currentScope?.from?.role === "lead" && !currentScope.assignment,
+            currentScope?.id,
           )
         : undefined;
       const assignment = delivery?.assignment;
@@ -1374,14 +1388,6 @@ function workerReviewInputId(w: Workspace): string | undefined {
     isLeadReviewInput(w, latest)
     ? latest.id
     : undefined;
-}
-
-function workerNeedsReview(w: Workspace): boolean {
-  return workerReviewInputId(w) !== undefined;
-}
-
-export function awaitsUser(w: Workspace): boolean {
-  return w.hasPendingDialogs || workerNeedsReview(w);
 }
 
 function isLeadInput(m: Message): boolean {

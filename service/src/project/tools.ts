@@ -1065,10 +1065,14 @@ function reportTools(api: PanelApi, workspaceId: string, isolated: boolean): Pro
   const finishShape = {
     summary: z.string(),
     progress: textField(`Your objective's progress (changes ≤${LIMITS.context})`),
-    objective_id: textField("When you work on more than one"),
-    assignment_id: textField("Input ID when ambiguous"),
-    task_ids: textList("Only these tasks"),
-    issue_ids: textList("Only these issues"),
+    objective_id: textField("Omit unless disambiguating multiple objectives"),
+    assignment_id: textField("Omit unless choosing among multiple scoped assignments"),
+    task_ids: textList(
+      "Partial subset of assigned tasks; omit both task_ids and issue_ids to submit all",
+    ),
+    issue_ids: textList(
+      "Partial subset of independently assigned verdict issues only; omit for objective-linked issues",
+    ),
     verdict: optional(z.enum(["pass", "rework", "escalate"]), "Required for host-routed reviews"),
   };
   return [
@@ -1081,7 +1085,7 @@ function reportTools(api: PanelApi, workspaceId: string, isolated: boolean): Pro
     ),
     writeTool(
       "finish_task",
-      "Submit completed/cancelled outstanding assignment or subset for Lead acceptance. Include review verdict when assigned and User corrections: if redirected. After user critique/rework require explicit sign-off, request to report back or later in-scope Lead request. Unrelated replies never release work.",
+      "Submit completed/cancelled assignment for Lead acceptance. Omit assignment_id, objective_id, task_ids, and issue_ids to finish the single active assignment (or an unscoped Lead request). Include review verdict when assigned and User corrections: if redirected. After user critique/rework require explicit sign-off, request to report back or later in-scope Lead request. Unrelated replies never release work.",
       isolated
         ? {
             summary: finishShape.summary,

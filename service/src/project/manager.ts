@@ -23,7 +23,7 @@ import { listNotes, readNote, writeNote } from "./notes";
 import type { Stamp } from "./objectives";
 import { sameRoot } from "./paths";
 import { reportLeadMessageId, type ReportLeadDelivery } from "./report-journal";
-import { ProjectReporting, SETTLE_MS, awaitsUser } from "./reporting";
+import { ProjectReporting, SETTLE_MS } from "./reporting";
 import { scheduleMessageTool, type ScheduleAction, type ScheduleActionArgs } from "./schedule-tool";
 import { projectLead, projectMembers } from "./session-view";
 import { ProjectStore, type Project } from "./store";
@@ -38,7 +38,7 @@ import {
   workerToolset,
 } from "./tools";
 
-export { START_SPACING_MS, SETTLE_MS, awaitsUser };
+export { START_SPACING_MS, SETTLE_MS };
 export type { ProjectHost, ProjectInfo, ScheduleAction, ScheduleActionArgs };
 
 // Model for seeded demo sessions, not a runtime fallback.
@@ -424,9 +424,16 @@ export class ProjectManager {
     }
   }
 
+  archived(w: Workspace): void {
+    // Publish the cleared reviews and any cleared user cue in one snapshot.
+    if (this.reporting.forgetReviews(w)) this.reporting.showAwaiting(w, true);
+  }
+
   restored(w: Workspace): void {
     const project = w.projectLink && this.store.get(w.projectLink.projectId);
-    if (project?.status === "active" && project.archivedAt) this.setArchived(project.id, false);
+    if (project?.status !== "active") return;
+    if (project.archivedAt) this.setArchived(project.id, false);
+    else if (w.projectLink?.role === "worker") this.reporting.refreshReviews(project.id);
   }
 
   rename(id: string, name: string): void {
@@ -513,10 +520,7 @@ export class ProjectManager {
     // No cancellation or externally visible tool change until every link is durable.
     for (const w of workers) {
       if (!reports) {
-        w.pendingLeadReview = false;
-        w.reviewStatus = undefined;
-        w.reviewAssignments = undefined;
-        w.pendingReviewItems = undefined;
+        this.reporting.forgetReviews(w);
         if (w.projectLink) this.sessionUnavailable(w.projectLink.projectId, w.id);
         this.clearLeadWork(w, reports === undefined);
       }
@@ -579,6 +583,7 @@ export class ProjectManager {
   // A worker session is being deleted: the objectives stop pointing at it,
   // and what it was doing goes back to todo. Never fails the delete itself.
   async forget(workspace: Workspace): Promise<void> {
+    this.reporting.forgetReviews(workspace);
     const id = workspace.projectLink?.projectId;
     if (!id || this.store.get(id)?.status !== "active") return;
     await this.commitLock
@@ -622,8 +627,8 @@ export class ProjectManager {
     });
   }
 
-  unsealProject(id: string): Promise<void> {
-    return this.commitLock.run(id, async () => {
+  async unsealProject(id: string): Promise<void> {
+    const reopened = await this.commitLock.run(id, async () => {
       const project = this.store.require(id);
       if (project.status === "active") return;
       const { lead, workers } = this.checkedMembers(id);
@@ -636,7 +641,10 @@ export class ProjectManager {
         this.host.workspaceChanged(w);
       }
       this.changed(id);
+      return true;
     });
+    // Inbox reconciliation takes the same project lock.
+    if (reopened) await this.drainInbox(id);
   }
 
   private async reopenMembers(members: Workspace[], commit: () => void): Promise<void> {
@@ -854,6 +862,10 @@ export class ProjectManager {
     this.reporting.showAllAwaiting();
   }
 
+  reviewView(w: Workspace) {
+    return this.reporting.reviewView(w);
+  }
+
   attentionState(w: Workspace) {
     return this.reporting.attentionState(w);
   }
@@ -1054,6 +1066,7 @@ export class ProjectManager {
       };
     return {
       ...projectQueries({
+        reviewView: (w) => this.reviewView(w),
         baseDir: this.baseDir,
         store: this.store,
         quotaDetailsInContext: () =>

@@ -20,6 +20,7 @@ import { issueSummary } from "./issue-board";
 import type { IssueStore } from "./issues";
 import type { ObjectiveStore } from "./objectives";
 import { inFolders, sameRoot } from "./paths";
+import type { WorkerReviewView } from "./reporting";
 import { oneLine, projectLead, projectMembers, sessionState } from "./session-view";
 import type { ProjectStore } from "./store";
 import type { ObjectiveFilter, PanelApi, PanelCaller } from "./domain";
@@ -30,6 +31,7 @@ type QueryTools = Pick<
 >;
 
 interface ProjectQueryDeps {
+  reviewView(w: Workspace): WorkerReviewView;
   baseDir: string;
   store: ProjectStore;
   quotaDetailsInContext(): boolean;
@@ -196,15 +198,16 @@ export function projectQueries(deps: ProjectQueryDeps): QueryTools {
         const dialog = w.hasPendingDialogs ? "; pending dialog waiting for the user" : "";
         const userReview =
           w.isQuiet && w.projectedAttention.needsReview ? "; waiting for user review" : "";
+        const { reviewStatus, reviewAssignments, pendingReviewItems } = deps.reviewView(w);
         const reviewNote = [
-          w.reviewStatus
-            ? `; in review ${w.reviewStatus.round}/${w.reviewStatus.maxRounds} by ${w.reviewStatus.reviewerName}`
+          reviewStatus
+            ? `; in review ${reviewStatus.round}/${reviewStatus.maxRounds} by ${reviewStatus.reviewerName}`
             : "",
-          ...(w.reviewAssignments ?? []).map(
+          ...(reviewAssignments ?? []).map(
             (a) =>
               `; ${a.queued ? "queued " : ""}assignment_id=${a.assignmentId}${a.reportId ? " report_id=" + a.reportId : ""}${a.review ? " " + a.review.mode + " via " + a.review.sessionId : ""}`,
           ),
-          ...(w.pendingReviewItems ?? []).map(
+          ...(pendingReviewItems ?? []).map(
             (r) => `; pending Lead review ${r.reportId} ${[...r.taskIds, ...r.issueIds].join(" ")}`,
           ),
         ].join("");

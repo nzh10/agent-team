@@ -13,7 +13,6 @@ import { clampGeminiEffort } from "../quota/gemini-pools";
 import { sharedGeminiSlug, splitAcpEffortModel } from "../../../shared/models";
 import {
   isContextClearedMessage,
-  isInterruptedMessage,
   needsWake,
   originLabel,
   type AsideDividerMeta,
@@ -229,10 +228,6 @@ export class Workspace {
     needsReview: boolean;
     needsReviewId?: string;
   } = { pendingDecision: false, needsReview: false };
-  pendingLeadReview = false;
-  reviewStatus?: import("../../../shared/workspace-types").ReviewStatus;
-  reviewAssignments?: import("../../../shared/workspace-types").WireWorkspaceInfo["reviewAssignments"];
-  pendingReviewItems?: import("../../../shared/workspace-types").WireWorkspaceInfo["pendingReviewItems"];
   // False once the history has been unloaded (archived workspace). Every
   // path that touches `messages` must call ensureLoaded via the server first.
   messagesLoaded = true;
@@ -2918,61 +2913,7 @@ export class Workspace {
       }
     }
 
-    if (
-      state.attention?.awaitsUser &&
-      ws.projectLink?.role === "worker" &&
-      !ws.projectLink.unreported &&
-      !ws.messages.some((m) => m.workerInput)
-    )
-      ws.restoreReview();
     return ws;
-  }
-
-  // Upgrade an aggregate wait only with a completed, attributable Lead-assigned
-  // reply. Direct human turns never qualify, and persisted dialogs expire with
-  // the owning process.
-  private restoreReview() {
-    const reply = [...this.messages].reverse().find((m) => m.kind === "agent" && !m.localCommand);
-    if (
-      !reply?.agentId ||
-      reply.status !== "done" ||
-      isInterruptedMessage(reply) ||
-      reply.events?.some(
-        (e) =>
-          e.kind === "tool_use" && e.toolName === "mcp__panel__finish_task" && !e.toolResultIsError,
-      )
-    )
-      return;
-    const turn = this.agents.get(reply.agentId)?.turns.delivered;
-    const inputId = reply.replyTo ?? (turn?.replies.includes(reply.id) ? turn.id : undefined);
-    const input = inputId && this.findMessage(inputId);
-    if (
-      !input ||
-      input.status !== "done" ||
-      input.triggerId ||
-      input.localCommand ||
-      turn?.finished ||
-      turn?.stopped
-    )
-      return;
-    const task = turn ? this.findMessage(turn.id) : undefined;
-    if (input.assignment?.stopped || task?.assignment?.stopped) return;
-    const leadOrigin =
-      input.from?.role === "lead" ||
-      !!input.assignment ||
-      (input.from?.role === "panel" && !!task && (task.from?.role === "lead" || !!task.assignment));
-    if (!leadOrigin) return;
-    if (task?.assignment && task !== input) {
-      task.workerInput = { agentId: reply.agentId, order: 1, scopeId: task.id };
-      this.touch([task.id]);
-    }
-    input.workerInput = {
-      agentId: reply.agentId,
-      order: task?.workerInput ? 2 : 1,
-      scopeId: task?.assignment ? task.id : input.id,
-      needsReview: true,
-    };
-    this.touch([input.id]);
   }
 }
 

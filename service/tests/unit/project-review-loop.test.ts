@@ -101,14 +101,14 @@ it("routes report_challenge rounds directly between author and reviewer and auto
   expect(h.objectives()[0].context).toBe(initialContext);
   await vi.advanceTimersByTimeAsync(START_SPACING_MS);
   expect(h.lead.messages.filter((m) => m.from?.role === "worker")).toEqual([]);
-  expect(author.reviewStatus).toEqual({
+  expect(h.manager.reviewView(author).reviewStatus).toEqual({
     state: "active",
     round: 1,
     maxRounds: 4,
     reviewerName: "max-reviewer",
     mode: "report_challenge",
   });
-  expect(author.pendingLeadReview).toBe(false);
+  expect(h.manager.reviewView(author).pendingLeadReview).toBeUndefined();
   expect(await h.run("project_status")).toContain("in review 1/4 by max-reviewer");
   const revPrompt1 = h.session(h.reviewer).sent.at(-1)!;
   expect(revPrompt1).toContain('[From the project lead · review 1/4 of "xhigh-solver"');
@@ -177,8 +177,8 @@ it("routes report_challenge rounds directly between author and reviewer and auto
   });
   expect(v2Ack).toContain("accepted and reported to Lead");
   expect(h.tasks()[0].state).toBe("done");
-  expect(author.reviewStatus).toBeUndefined();
-  expect(author.pendingLeadReview).toBe(false);
+  expect(h.manager.reviewView(author).reviewStatus).toBeUndefined();
+  expect(h.manager.reviewView(author).pendingLeadReview).toBeUndefined();
   const leadReports = h.lead.messages.filter((m) => m.from?.role === "worker");
   expect(leadReports).toHaveLength(1);
   const leadPrompt = h.session(h.lead).sent.at(-1)!;
@@ -295,7 +295,7 @@ it("escalates to Lead without accepting on max_rounds exhaustion or explicit esc
   await h.call(h.reviewer, "finish_task", { summary: "Still broken", verdict: "rework" });
   expect(h.tasks()[0].state).toBe("review");
   expect(h.session(h.lead).sent.at(-1)).toContain("Review budget exhausted (1/1)");
-  expect(authorA.pendingLeadReview).toBe(true);
+  expect(h.manager.reviewView(authorA).pendingLeadReview).toBe(true);
 
   h.endTurn(h.reviewer);
   h.endTurn(h.lead);
@@ -337,17 +337,17 @@ it("preserves held and pre-R1 assignments across user Stop", async () => {
   const author = h.workers()[1];
   await h.call(author, "finish_task", { summary: "First draft" });
   await vi.advanceTimersByTimeAsync(START_SPACING_MS);
-  expect(author.reviewStatus?.state).toBe("active");
+  expect(h.manager.reviewView(author).reviewStatus?.state).toBe("active");
 
   await author.sendMessage("Actually change the requirement first.");
   await vi.advanceTimersByTimeAsync(0);
-  expect(author.reviewStatus?.state).toBe("active");
+  expect(h.manager.reviewView(author).reviewStatus?.state).toBe("active");
   expect(h.lead.messages.filter((m) => m.from?.role === "worker")).toEqual([]);
 
   author.abortAll("user");
   await vi.advanceTimersByTimeAsync(0);
-  expect(author.reviewStatus?.state).toBe("active");
-  expect(author.pendingLeadReview).toBe(false);
+  expect(h.manager.reviewView(author).reviewStatus?.state).toBe("active");
+  expect(h.manager.reviewView(author).pendingLeadReview).toBeUndefined();
   await h.call(h.reviewer, "finish_task", { summary: "Looks good", verdict: "pass" });
   expect(h.tasks()[0].state).toBe("done");
 
@@ -399,7 +399,7 @@ it("keeps a held review after rejected Lead operations and releases it only afte
   const rejectWithoutReleasing = async (args: Record<string, unknown>, error: RegExp) => {
     await expect(manage(args)).rejects.toThrow(error);
     await vi.advanceTimersByTimeAsync(0);
-    expect(author.reviewStatus?.state).toBe("active");
+    expect(h.manager.reviewView(author).reviewStatus?.state).toBe("active");
     expect(leadReports()).toEqual([]);
   };
 
@@ -458,7 +458,7 @@ it("releases held report to Lead when reviewer turn fails without a verdict and 
   // Reviewer crashes without finish_task -> settle releases held report to Lead.
   failSessionTurn(h.session(h.reviewer), "Provider crash");
   await vi.advanceTimersByTimeAsync(SETTLE_MS);
-  expect(author.pendingLeadReview).toBe(true);
+  expect(h.manager.reviewView(author).pendingLeadReview).toBe(true);
   expect(h.lead.messages.some((m) => m.content === "Ready for review")).toBe(true);
 
   // Verify durable cancellation in inbox.json and reconcile an undispatched
@@ -534,8 +534,8 @@ it("recovers from a persisted proxy action missing its reviewer input instead of
   });
   h.host.dispatchAllowed = () => true;
   await h.manager.drainInbox(h.project.id);
-  expect(author.reviewStatus).toBeUndefined();
-  expect(author.pendingLeadReview).toBe(true);
+  expect(h.manager.reviewView(author).reviewStatus).toBeUndefined();
+  expect(h.manager.reviewView(author).pendingLeadReview).toBe(true);
   expect(h.session(h.lead).sent.at(-1)).toContain("Prior proxy inspect delivery did not persist");
 });
 
@@ -653,14 +653,14 @@ it("preserves free-form reviews when the reviewer stops", async () => {
   await h.call(author, "finish_task", { summary: "Unscoped proof" });
   h.endTurn(author);
   await vi.advanceTimersByTimeAsync(START_SPACING_MS);
-  expect(author.reviewStatus?.state).toBe("active");
+  expect(h.manager.reviewView(author).reviewStatus?.state).toBe("active");
 
   vi.spyOn(h.session(h.reviewer), "abort").mockImplementationOnce(() =>
     endSessionTurn(h.session(h.reviewer), { interrupted: true }),
   );
   h.reviewer.abortAll("user");
   await vi.advanceTimersByTimeAsync(0);
-  expect(author.reviewStatus?.state).toBe("active");
+  expect(h.manager.reviewView(author).reviewStatus?.state).toBe("active");
   h.session(h.reviewer).emit("event", {
     kind: "compact",
     phase: "completed",
@@ -670,7 +670,7 @@ it("preserves free-form reviews when the reviewer stops", async () => {
   await h.reviewer.sendMessage("Resume the review");
   expect(await h.call(h.reviewer, "current_task")).toContain("Unscoped proof");
   await h.call(h.reviewer, "finish_task", { summary: "Verified after stop", verdict: "pass" });
-  expect(author.reviewStatus).toBeUndefined();
+  expect(h.manager.reviewView(author).reviewStatus).toBeUndefined();
 });
 
 it("releases the author report when an already-linked queued reviewer input is cancelled", async () => {
@@ -699,14 +699,14 @@ it("releases the author report when an already-linked queued reviewer input is c
   const queuedInspect = h.reviewer.messages.find((m) => m.assignment?.reviewRoute)!;
   expect(queuedInspect.status).toBe("queued");
   await h.run("stop_session", { session_id: h.reviewer.id });
-  expect(author.reviewStatus?.round).toBe(1);
+  expect(h.manager.reviewView(author).reviewStatus?.round).toBe(1);
   expect(h.reviewer.findMessage(queuedInspect.id)).toBeDefined();
 
   // User cancels the queued review input directly from the reviewer queue.
   expect(h.reviewer.cancelQueued(queuedInspect.id, true)).toBe(true);
   await h.manager.drainInbox(h.project.id);
-  expect(author.reviewStatus).toBeUndefined();
-  expect(author.pendingLeadReview).toBe(true);
+  expect(h.manager.reviewView(author).reviewStatus).toBeUndefined();
+  expect(h.manager.reviewView(author).pendingLeadReview).toBe(true);
   expect(h.session(h.lead).sent.at(-1)).toContain("was cancelled or unavailable");
 });
 
@@ -805,8 +805,8 @@ it("keeps a shared reviewer bound across unrelated acceptance, messages and a fa
   expect(h.session(h.reviewer).sent.at(-1)).toContain("First draft");
   failSessionTurn(h.session(h.reviewer), "Provider crash");
   await vi.advanceTimersByTimeAsync(SETTLE_MS);
-  expect(first.pendingLeadReview).toBe(true);
-  expect(second.reviewStatus?.round).toBe(0);
+  expect(h.manager.reviewView(first).pendingLeadReview).toBe(true);
+  expect(h.manager.reviewView(second).reviewStatus?.round).toBe(0);
   await h.call(second, "finish_task", { summary: "Second draft" });
   await vi.advanceTimersByTimeAsync(START_SPACING_MS);
   expect(h.session(h.reviewer).sent.at(-1)).toContain("Second draft");
@@ -827,7 +827,7 @@ it("edits a queued assignment, releases and rebinds with its original Git range"
     task_id: "t2",
     message: "Queued",
   });
-  const queued = author.reviewAssignments!.find((a) => a.queued)!;
+  const queued = h.manager.reviewView(author).reviewAssignments!.find((a) => a.queued)!;
   const edit = (action: string, options: Record<string, unknown> = {}) =>
     h.run("manage_session", {
       action,
@@ -836,7 +836,11 @@ it("edits a queued assignment, releases and rebinds with its original Git range"
       ...options,
     });
   await edit("review", { review_session_id: h.reviewer.id });
-  expect(author.reviewStatus).toMatchObject({ round: 0, maxRounds: 4, mode: "report_challenge" });
+  expect(h.manager.reviewView(author).reviewStatus).toMatchObject({
+    round: 0,
+    maxRounds: 4,
+    mode: "report_challenge",
+  });
   h.session(author).emit("event", {
     kind: "compact",
     phase: "completed",
@@ -847,11 +851,11 @@ it("edits a queued assignment, releases and rebinds with its original Git range"
   await vi.advanceTimersByTimeAsync(START_SPACING_MS);
   expect(h.session(author).sent.at(-1)).toContain("Host review: report_challenge");
   await edit("release_review");
-  expect(author.reviewStatus).toBeUndefined();
+  expect(h.manager.reviewView(author).reviewStatus).toBeUndefined();
   fs.writeFileSync(path.join(h.wtDir, "app.ts"), "export const earlier = true;");
   git(h.wtDir, "commit", "-am", "First change");
   await edit("review", { review_session_id: h.reviewer.id, review_mode: "code_blind" });
-  expect(author.reviewStatus?.maxRounds).toBe(2);
+  expect(h.manager.reviewView(author).reviewStatus?.maxRounds).toBe(2);
   await h.call(author, "finish_task", {
     summary: "hidden summary",
     assignment_id: queued.assignmentId,
@@ -872,7 +876,7 @@ it("replaces an active commission, rejects recursive review and isolates late ve
   await h.run("start_session", { title: "Author", cwd: "wt", task: "Draft" });
   await vi.advanceTimersByTimeAsync(START_SPACING_MS);
   const author = h.workers()[2];
-  const assignment_id = author.reviewAssignments![0].assignmentId;
+  const assignment_id = h.manager.reviewView(author).reviewAssignments![0].assignmentId;
   const target = { session_id: author.id, assignment_id };
   await h.run("manage_session", { action: "review", ...target, review_session_id: h.reviewer.id });
   await h.call(author, "finish_task", { summary: "Draft narrative" });
@@ -908,12 +912,12 @@ it("replaces an active commission, rejects recursive review and isolates late ve
       verdict: "pass",
     }),
   ).rejects.toThrow(/No active commission/);
-  expect(author.reviewStatus?.reviewerName).toBe("Standby");
+  expect(h.manager.reviewView(author).reviewStatus?.reviewerName).toBe("Standby");
   await h.run("manage_session", { action: "release_review", ...target, report_id });
   await expect(
     h.call(other, "finish_task", { summary: "Late rework", verdict: "rework" }),
   ).rejects.toThrow(/No active commission/);
-  expect(author.reviewStatus).toBeUndefined();
+  expect(h.manager.reviewView(author).reviewStatus).toBeUndefined();
   expect(author.messages.some((m) => m.assignment?.evidenceReportId)).toBe(false);
 });
 
@@ -1006,7 +1010,11 @@ it("rejects missing start ranges and direct bindings on independent inspections"
       review_session_id: author.id,
     }),
   ).rejects.toThrow(/implementation/);
-  expect(h.reviewer.reviewAssignments?.some((a) => a.assignmentId === assignment_id)).toBe(false);
+  expect(
+    h.manager
+      .reviewView(h.reviewer)
+      .reviewAssignments?.some((a) => a.assignmentId === assignment_id),
+  ).toBe(false);
 });
 
 it("releases an earlier silent commission when the next one settles first", async () => {
@@ -1042,7 +1050,7 @@ it("releases an earlier silent commission when the next one settles first", asyn
   h.endTurn(h.reviewer);
   await vi.advanceTimersByTimeAsync(SETTLE_MS);
   expect(h.tasks()[1].state).toBe("done");
-  expect(first.pendingLeadReview).toBe(true);
+  expect(h.manager.reviewView(first).pendingLeadReview).toBe(true);
 });
 
 it("keeps journal reports readable while a project is sealed", async () => {
@@ -1060,6 +1068,8 @@ it("keeps journal reports readable while a project is sealed", async () => {
   h.endTurn(author);
   h.endTurn(h.lead);
   const reportId = h.tasks()[0].reportId!;
+  expect(h.manager.reviewView(author).pendingLeadReview).toBe(true);
   await h.manager.sealProject(h.project.id, "Complete");
+  expect(h.manager.reviewView(author).pendingLeadReview).toBeUndefined();
   expect(h.manager.report(h.project.id, reportId).text).toBe("Submitted text");
 });
