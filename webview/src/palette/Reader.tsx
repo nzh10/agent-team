@@ -9,7 +9,6 @@ import {
 import Markdown from "react-markdown";
 import { remarkGfm } from "../chat/markdown";
 import { indexIssues } from "../../../shared/board";
-import { findTurnPrompt } from "../../../shared/peek-summary";
 import { messageProse } from "../../../shared/reply-workflow";
 import type { FileView } from "../../../shared/repo-files";
 import type { QuotedComposerMessage } from "../composer/draftStore";
@@ -21,7 +20,7 @@ import { formatFullDateTime, formatRelative } from "../ui/format";
 import { Icon, type IconName } from "../ui/Icon";
 import { workspaceStatus } from "../workspace/agents";
 import type { Row } from "./rows";
-import { SessionReader, type Exchange } from "./SessionReader";
+import { latestSessionExchange, SessionReader, type Exchange } from "./SessionReader";
 import { markTerms, HighlightedText } from "./Snippet";
 import { useStatusText } from "./status";
 import "./reader.css";
@@ -104,65 +103,23 @@ function fileUrl(hit: SearchHit) {
     );
 }
 
-function usePreview(
-  hit: SearchHit | undefined,
-  session: Workspace | undefined,
-  skipSessionFetch: boolean,
-  cache: Props["cache"],
-) {
+function usePreview(hit: SearchHit | undefined, cache: Props["cache"]) {
   const client = useServerClient();
   const url = hit && fileUrl(hit);
   const id =
-    hit && (!hit.kind || hit.kind === "said" || hit.kind === "aside")
-      ? hit.messageId
-      : skipSessionFetch
-        ? undefined
-        : session?.lastExchange?.id;
-  const ws = hit?.workspaceId ?? session?.id;
+    hit && (!hit.kind || hit.kind === "said" || hit.kind === "aside") ? hit.messageId : undefined;
+  const ws = hit?.workspaceId;
   const key = `${ws}\0${id}`;
   const requestKey = url ?? key;
-  let local: Exchange | undefined;
-  let localComplete = false;
-  if (id && session?.messagesLoaded && !session.hasNewer) {
-    const index = session.messages.findIndex((m) => m.id === id);
-    const message = session.messages[index];
-    if (message && message.detail !== "summary") {
-      const prompt = message.kind === "agent" ? findTurnPrompt(session.messages, index) : undefined;
-      local = { message, prompt };
-      const expectsPrompt =
-        session.lastExchange?.kind === "agent" &&
-        session.lastExchange.id === id &&
-        !!session.lastExchange.prompt;
-      localComplete = !expectsPrompt || !!prompt || !session.hasMore;
-    }
-  }
-  // A held session row can get a new latest message without remounting the Reader.
-  const [result, setResult] = useState<{
-    key: string;
-    data: Exchange | FileView | null;
-    retries: number;
-  }>();
-  const cached = id ? cache.get(key) : undefined;
-  const currentResult = result?.key === requestKey ? result : undefined;
-  const streamingRetry = !!(
-    session &&
-    !skipSessionFetch &&
-    !cached &&
-    currentResult?.data &&
-    "message" in currentResult.data &&
-    currentResult.data.message.status === "streaming" &&
-    currentResult.retries < 3
-  );
-  const fetched = cached ?? currentResult?.data;
-  const data = (localComplete ? local : fetched) ?? local;
-  const needsRequest = (localComplete ? local : fetched) === undefined || streamingRetry;
-  const delay = streamingRetry ? 1500 : session ? 140 : 100;
-  const retries = currentResult?.retries ?? 0;
+  const [result, setResult] = useState<{ key: string; data: Exchange | FileView | null }>();
+  const data =
+    (id ? cache.get(key) : undefined) ?? (result?.key === requestKey ? result.data : undefined);
+  const loading = !!(id || url) && data === undefined;
   useEffect(() => {
-    if (!needsRequest || !ws || (!url && !id)) return;
+    if (!loading || !ws) return;
     const controller = new AbortController();
-    const receive = (data: Exchange | FileView | null, nextRetries = 0) => {
-      if (!controller.signal.aborted) setResult({ key: requestKey, data, retries: nextRetries });
+    const receive = (data: Exchange | FileView | null) => {
+      if (!controller.signal.aborted) setResult({ key: requestKey, data });
     };
     let cancel: (() => void) | undefined;
     const timer = setTimeout(() => {
@@ -178,20 +135,20 @@ function usePreview(
           if (!message) return receive(null);
           const pair = { message, prompt };
           if (message.status !== "streaming") cache.set(key, pair);
-          receive(pair, message.status === "streaming" ? retries + 1 : 0);
+          receive(pair);
         });
       }
-    }, delay);
+    }, 100);
     return () => {
       clearTimeout(timer);
       controller.abort();
       cancel?.();
     };
-  }, [client, cache, needsRequest, delay, id, key, requestKey, retries, url, ws]);
-  return { data, loading: !session && !!(id || url) && data === undefined };
+  }, [client, cache, loading, id, key, requestKey, url, ws]);
+  return { data, loading };
 }
 
-// Remounted on selection, query or connection change. Never load a transcript page to read a hit.
+// Remounted on selection, query or connection change. Hit previews don't move the transcript.
 export default function Reader({
   row,
   status,
@@ -206,14 +163,18 @@ export default function Reader({
 }: Props) {
   const statusText = useStatusText(status);
   const hit = "hit" in row ? row.hit : undefined;
-  const session = "session" in row ? row.session : undefined;
+  const rowSession = "session" in row ? row.session : undefined;
+  const liveSession = useServerSelector(
+    (s) => rowSession && s.workspaces.find((w) => w.id === rowSession.id),
+  );
+  const session = liveSession ?? rowSession;
   const activity = session ? workspaceStatus(session) : "idle";
   const showActivity = !!(
     session &&
     (activity !== "idle" || session.reviewAssignments?.length || session.pendingReviewItems?.length)
   );
-  const { data, loading } = usePreview(hit, session, showActivity, cache);
-  const sessionExchange = session && !showActivity && data && "message" in data ? data : undefined;
+  const { data, loading } = usePreview(hit, cache);
+  const sessionExchange = session && !showActivity ? latestSessionExchange(session) : undefined;
   const sessionProse = sessionExchange ? messageProse(sessionExchange.message) : undefined;
   const sessionReply = showActivity ? undefined : sessionProse || session?.lastPreview;
   const room = useServerSelector((s) => s.workspaces.find((w) => w.id === activeWsId));

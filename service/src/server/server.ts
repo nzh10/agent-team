@@ -6,7 +6,7 @@ import { spawn } from "child_process";
 import * as fs from "fs";
 import * as http from "http";
 import type { AddressInfo } from "net";
-import { WebSocketServer, type WebSocket } from "ws";
+import { WebSocket, WebSocketServer } from "ws";
 import { startCcpaProxy, type CcpaProxy } from "../acp-proxy/proxy";
 import { DEFAULT_PREVIEW_PORT, loadConfig, type AppConfig } from "../config/config";
 import { applyRuntimeEnvironment, RuntimeConfigError } from "../config/runtime";
@@ -539,7 +539,12 @@ export class Server {
         return reject("401 Unauthorized");
       const route = req.url?.split("?", 1)[0];
       if (route === "/" || route === "/ws") {
-        return this.wss.handleUpgrade(req, socket, head, (ws) => this.onConnect(ws));
+        const params = new URL(req.url!, "http://localhost").searchParams;
+        const requestedWsId = params.get("ws") ?? undefined;
+        const preloadTail = requestedWsId !== undefined || params.get("tail") === "1";
+        return this.wss.handleUpgrade(req, socket, head, (ws) =>
+          this.onConnect(ws, requestedWsId, preloadTail),
+        );
       }
       if (route !== "/ws/terminal") return reject("404 Not Found");
       const id = new URL(req.url!, "http://localhost").searchParams.get("wsId");
@@ -677,15 +682,50 @@ export class Server {
     this.wsHub.broadcastUI({ ...this.getSystemStatus(), ...command });
   }
 
-  private onConnect(ws: WebSocket): void {
+  private onConnect(ws: WebSocket, requestedWsId: string | undefined, preloadTail: boolean): void {
     this.wsHub.attach(ws, (client, msg) => this.wsRouter.handleMessage(client, msg));
     ws.on("close", () => this.transcript.clearSearch(ws));
     this.projects.showAllAwaiting();
+    const init = this.workspaceHub.initPayload(
+      this.http.buildId(),
+      this.telemetry.enabled,
+      requestedWsId,
+    );
+    let tail: ServerWsMessage | undefined;
+    if (preloadTail) {
+      let target = requestedWsId === undefined ? undefined : this.registry.root(requestedWsId);
+      if (!target) {
+        // Match the workspace list's lastMessageAt (projected from lastActivityAt).
+        for (const w of this.registry.roots()) {
+          if (w.isArchived || this.isProjectSealed(w)) continue;
+          if (!target || w.lastActivityAt > target.lastActivityAt) target = w;
+        }
+      }
+      if (target) {
+        tail = this.transcript.reply(
+          { type: "load_messages", workspaceId: target.id, limit: 15, preload: true },
+          target,
+        );
+      }
+    }
     this.wsHub.sendJson(ws, {
-      ...this.workspaceHub.initPayload(this.http.buildId(), this.telemetry.enabled),
+      ...init,
+      ...(tail && { tailPiggybacked: true }),
       uiPrefs: this.uiPrefs.snapshot,
     });
+    if (tail) this.wsHub.sendJson(ws, tail);
     this.wsHub.sendJson(ws, this.getSystemStatus());
+    if (init.archiveDeferred) {
+      setImmediate(() => {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        const archive = this.workspaceHub.archivedDirectoryPayload(requestedWsId) ?? {
+          type: "workspaces_archive",
+          workspaces: [],
+          asides: [],
+        };
+        this.wsHub.sendJson(ws, archive);
+      });
+    }
     this.quotaService.refresh({ force: false });
   }
 

@@ -38,6 +38,14 @@ function restoreActivity(events: Message["events"]) {
   }
 }
 
+type MessageRow = { id: string; body: string | Uint8Array };
+
+export interface HistoryPage {
+  messages: Message[];
+  hasMore: boolean;
+  hasNewer: boolean;
+}
+
 const messageKinds = new Set(["user", "agent", "system"]);
 const messageStatuses = new Set([
   "done",
@@ -82,6 +90,7 @@ export class HistoryDb {
         primary key (session, id)
       );
       create index if not exists messages_order on messages (session, seq);
+      create index if not exists messages_ts on messages (session, ts, seq);
     `);
   }
 
@@ -139,6 +148,103 @@ export class HistoryDb {
     this.written.set(session, written);
     this.nextSeq.set(session, lastSeq >= 0 ? lastSeq + 1 : 0);
     return messages;
+  }
+
+  // Read-only projections must not seed the write baseline; only a full load can do that.
+  *readMessages(session: string): IterableIterator<Message> {
+    const rows = this.db
+      .prepare("select id, body from messages where session = ? order by seq")
+      .iterate(session) as Iterable<MessageRow>;
+    for (const { id, body } of rows) yield this.parseMessageRow(id, body);
+  }
+
+  loadTail(session: string, limit: number): HistoryPage {
+    const older = this.db
+      .prepare("select id, body from messages where session = ? order by seq desc limit ?")
+      .all(session, limit + 1) as MessageRow[];
+    return {
+      messages: this.parsePageRows(older.slice(0, limit).reverse()),
+      hasMore: older.length > limit,
+      hasNewer: false,
+    };
+  }
+
+  loadBefore(session: string, beforeTs: number, limit: number): HistoryPage {
+    if (beforeTs === Infinity) return this.loadTail(session, limit);
+    const older = this.timestampPageRows(session, beforeTs, limit + 1, "before");
+    const tied = limit === 0 ? [] : this.timestampTies(session, beforeTs);
+    return {
+      messages: this.parsePageRows([...older.slice(0, limit).reverse(), ...tied]),
+      hasMore: older.length > limit,
+      hasNewer: false,
+    };
+  }
+
+  loadAfter(session: string, afterTs: number, limit: number): HistoryPage {
+    const newer = this.timestampPageRows(session, afterTs, limit + 1, "after");
+    const tied = limit === 0 ? [] : this.timestampTies(session, afterTs);
+    return {
+      messages: this.parsePageRows([...tied, ...newer.slice(0, limit)]),
+      hasMore: false,
+      hasNewer: newer.length > limit,
+    };
+  }
+
+  loadAround(session: string, messageId: string, limit: number): HistoryPage {
+    const anchor =
+      limit > 0
+        ? (this.db
+            .prepare("select seq from messages where session = ? and id = ?")
+            .get(session, messageId) as { seq: number } | undefined)
+        : undefined;
+    if (!anchor) return { messages: [], hasMore: false, hasNewer: false };
+    const older = this.db
+      .prepare(
+        "select id, body from messages where session = ? and seq < ? order by seq desc limit ?",
+      )
+      .all(session, anchor.seq, limit) as MessageRow[];
+    const forwardLimit = limit - Math.min(Math.floor(limit / 2), older.length);
+    const forward = this.db
+      .prepare("select id, body from messages where session = ? and seq >= ? order by seq limit ?")
+      .all(session, anchor.seq, forwardLimit + 1) as MessageRow[];
+    const beforeCount = limit - Math.min(forwardLimit, forward.length);
+    return {
+      messages: this.parsePageRows([
+        ...older.slice(0, beforeCount).reverse(),
+        ...forward.slice(0, forwardLimit),
+      ]),
+      hasMore: older.length > beforeCount,
+      hasNewer: forward.length > forwardLimit,
+    };
+  }
+
+  private timestampPageRows(
+    session: string,
+    ts: number,
+    limit: number,
+    direction: "before" | "after",
+  ): MessageRow[] {
+    // Timestamps can be out of sequence. Select in transcript order and fetch
+    // bodies only after the indexed range has been sorted and capped.
+    const compare = direction === "before" ? "<" : ">";
+    const order = direction === "before" ? "desc" : "asc";
+    return this.db
+      .prepare(
+        `select id, body from messages where rowid in (
+          select rowid from messages where session = ? and ts ${compare} ? order by seq ${order} limit ?
+        ) order by seq ${order}`,
+      )
+      .all(session, ts, limit) as MessageRow[];
+  }
+
+  private timestampTies(session: string, ts: number): MessageRow[] {
+    return this.db
+      .prepare("select id, body from messages where session = ? and ts = ? order by seq")
+      .all(session, ts) as MessageRow[];
+  }
+
+  private parsePageRows(rows: MessageRow[]): Message[] {
+    return rows.map(({ id, body }) => this.parseMessageRow(id, body));
   }
 
   loadMessage(session: string, id: string): Message | undefined {

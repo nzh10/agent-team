@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { Message, Project, Workspace } from "../src/domain/client";
+import type { Project, Workspace } from "../src/domain/client";
 import Reader, { type Exchange } from "../src/palette/Reader";
 import { ServerClient } from "../src/state/serverClient";
 import { ServerProvider } from "../src/state/serverContext";
-import { FakeSocket, initFrame } from "./fakeSocket";
+import { FakeSocket, initFrame, messagePage } from "./fakeSocket";
 import { agent, message, objective, project, workspace } from "./helpers/fixtures";
 
 beforeEach(() => {
@@ -32,7 +32,7 @@ function createConnectedClient(workspaces: Workspace[], projects: Project[]) {
 }
 
 describe("Command Palette session Reader", () => {
-  it("upgrades an unloaded session from instant preview to full exchange, refreshes settled streaming replies, highlights metadata, and respects explicit selections on quote", () => {
+  it("reads the loaded exchange from ClientStore, highlights metadata, and quotes the selected text", () => {
     const laffey = agent("a1", {
       name: "Laffey",
       model: "antigravity-acp/gemini-4-neon",
@@ -77,12 +77,8 @@ describe("Command Palette session Reader", () => {
       });
 
     const initialWs = makeWs("Partial excerpt...");
-    const { client } = createConnectedClient([initialWs], [proj]);
-    const peekCalls: Array<(m: Message | undefined, p?: Message) => void> = [];
-    vi.spyOn(client, "peekMessage").mockImplementation((_wsId, _msgId, receive) => {
-      peekCalls.push(receive);
-      return () => {};
-    });
+    const { client, socket } = createConnectedClient([initialWs], [proj]);
+    const peek = vi.spyOn(client, "peekMessage");
 
     const cache = new Map<string, Exchange>();
     const quoted: unknown[] = [];
@@ -114,42 +110,23 @@ describe("Command Palette session Reader", () => {
     expect(screen.getByText("21%")).toBeTruthy();
     expect(screen.getByText("#91")).toBeTruthy();
     expect(view.container.querySelector("mark")?.textContent).toBe("Perseus");
-    expect(peekCalls).toHaveLength(0);
-
-    // Debounced peekMessage fires after 140ms; a streaming reply automatically re-peeks after 1500ms even if lastPreview is unchanged
     act(() => {
-      vi.advanceTimersByTime(140);
-    });
-    expect(peekCalls).toHaveLength(1);
-    act(() => {
-      peekCalls[0](
-        message("m-reply", {
-          agentId: "a1",
-          status: "streaming",
-          content: "Halfway streaming reply",
-        }),
-        message("m-prompt", { kind: "user", agentId: null, content: "Full user prompt text" }),
-      );
-    });
-    expect(screen.getByText("Halfway streaming reply")).toBeTruthy();
-    expect(screen.getByText("Full user prompt text")).toBeTruthy();
-    act(() => {
-      vi.advanceTimersByTime(1500);
-    });
-    expect(peekCalls).toHaveLength(2);
-    act(() => {
-      peekCalls[1](
-        message("m-reply", {
-          agentId: "a1",
-          status: "done",
-          content: "Final complete Markdown reply",
-        }),
-        message("m-prompt", { kind: "user", agentId: null, content: "Full user prompt text" }),
+      socket.receive(
+        messagePage("ws-lead", [
+          message("m-prompt", { kind: "user", agentId: null, content: "Full user prompt text" }),
+          message("m-reply", {
+            agentId: "a1",
+            status: "done",
+            content: "Final complete Markdown reply",
+            replyTo: "m-prompt",
+            timestamp: 2,
+          }),
+        ]),
       );
     });
     expect(screen.getByText("Final complete Markdown reply")).toBeTruthy();
 
-    // Revisiting the session reuses the cached exchange without triggering another peek request
+    // Revisiting the session uses its loaded tail, not a new peek.
     const otherWs = workspace("ws-other", {
       name: "yaat · other",
       agents: [agent("a2", { name: "Laffey" })],
@@ -164,7 +141,7 @@ describe("Command Palette session Reader", () => {
     act(() => {
       vi.advanceTimersByTime(140);
     });
-    expect(peekCalls).toHaveLength(2);
+    expect(peek).not.toHaveBeenCalled();
 
     // Quote without selection uses structured messageQuote; explicit selection overrides it
     fireEvent.click(screen.getByRole("button", { name: "Quote to current session" }));
@@ -183,9 +160,10 @@ describe("Command Palette session Reader", () => {
     fireEvent.click(screen.getByRole("button", { name: "Quote to current session" }));
     expect(typeof quoted[1]).toBe("string");
     expect(quoted[1]).toContain("Full user prompt text");
+    client.stop();
   });
 
-  it("defers peek while live activity is shown and fetches missing prompt when local window omits it", () => {
+  it("keeps live activity and falls back to the shell summary when the prompt is outside the tail", () => {
     const busyAgent = agent("a1", { name: "Laffey", busy: true, state: "working" });
     const busyWs = workspace("ws-busy", {
       name: "yaat · worker",
@@ -211,17 +189,7 @@ describe("Command Palette session Reader", () => {
     });
 
     const { client } = createConnectedClient([busyWs, localReplyOnlyWs], []);
-    const peekSpy = vi.spyOn(client, "peekMessage").mockImplementation((_wsId, _msgId, receive) => {
-      receive(
-        message("m-reply", { agentId: "a1", status: "done", content: "Loaded local reply" }),
-        message("m-older-prompt", {
-          kind: "user",
-          agentId: null,
-          content: "Full older prompt outside local window",
-        }),
-      );
-      return () => {};
-    });
+    const peekSpy = vi.spyOn(client, "peekMessage");
 
     const quoted: unknown[] = [];
     const view = render(
@@ -263,7 +231,7 @@ describe("Command Palette session Reader", () => {
     expect(quoted[1]).not.toContain("Hidden previous reply");
     sel?.removeAllRanges();
 
-    // Local full reply whose prompt fell off the window still peeks to hydrate the full prompt
+    // A prompt outside the cached tail uses the list summary.
     view.rerender(
       <ServerProvider client={client}>
         <Reader
@@ -284,7 +252,7 @@ describe("Command Palette session Reader", () => {
     act(() => {
       vi.advanceTimersByTime(140);
     });
-    expect(peekSpy).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("Full older prompt outside local window")).toBeTruthy();
+    expect(peekSpy).not.toHaveBeenCalled();
+    client.stop();
   });
 });

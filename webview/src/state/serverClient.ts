@@ -6,6 +6,7 @@ import type {
   ClientWsMessage,
   ServerWsMessage,
   TurnDescriptor,
+  WorkspaceMessagesFrame,
 } from "../../../shared/ws-protocol";
 import {
   type AsideAdvisorSpec,
@@ -19,9 +20,11 @@ import {
   type SendOutcome,
   type StreamEvent,
   type UiDialogRequest,
+  type Workspace,
 } from "../domain/client";
 import { configureTelemetry, recordTelemetry } from "../ui/telemetry";
 import { ClientStore, HIDDEN_FLUSH_MS, type ClientState } from "./clientStore";
+import { clearLocalTailSnapshot, writeLocalTailSnapshot } from "./localTailSnapshot";
 import type { LiveNotice } from "./extensionUi";
 import { clearQuestionDraft, loadQuestionDraft, reconcileQuestionDrafts } from "./questionDrafts";
 import {
@@ -68,6 +71,15 @@ export class ServerClient {
   // several owners (jump seek, opened aside card, workspace sync) can ask
   // for the same first page in one commit, and it must go out once.
   private readonly initialLoads = new Set<string>();
+  private readonly aroundLoads = new Map<string, Array<"preload" | "adopted" | "stale">>();
+  private preloadedAround?: WorkspaceMessagesFrame;
+  private handshakeTail?: {
+    workspaceId: string | null;
+    queued: Map<string, { limit: number; preload?: true }>;
+  };
+  private unsubscribeSnapshot?: () => void;
+  private snapshotTimer?: ReturnType<typeof setTimeout>;
+  private snapshotWorkspace?: Workspace;
   private readonly messagePeeks = new Map<string, MessagePeek[]>();
   private stopped = true;
   private tabCue?: { title: string; icon: HTMLLinkElement };
@@ -78,6 +90,7 @@ export class ServerClient {
     this.mode = options.mode ?? detectMode();
     this.store = new ClientStore({
       retainInactive: this.mode === "live",
+      hydrateTailSnapshot: this.mode === "live",
       onReconcileQuestionDrafts: reconcileQuestionDrafts,
       onClearQuestionDraft: clearQuestionDraft,
       onLoadQuestionDraft: loadQuestionDraft,
@@ -88,13 +101,15 @@ export class ServerClient {
         this.store.setSnapshotReady(false);
         this.failInFlightRequests(UNKNOWN_STEER_ERROR);
       },
-      onOpen: (epoch) => {
+      onOpen: (epoch, workspaceId) => {
+        this.handshakeTail = { workspaceId, queued: new Map() };
         this.initialLoads.clear();
         this.messagePeeks.clear();
         this.store.setConnected(true, epoch);
         this.refreshQuota(false);
       },
       onClose: () => {
+        this.clearHistoryRequests();
         this.messagePeeks.clear();
         this.store.clearLoadingHistory();
         this.failInFlightRequests(UNKNOWN_STEER_ERROR);
@@ -134,6 +149,10 @@ export class ServerClient {
       });
       return;
     }
+    if (this.mode === "live" && !new URLSearchParams(location.search).has("replay")) {
+      this.unsubscribeSnapshot = this.store.subscribe(this.scheduleTailSnapshot);
+      document.addEventListener("visibilitychange", this.onSnapshotVisibility);
+    }
     this.transport.start();
   };
 
@@ -148,6 +167,13 @@ export class ServerClient {
     this.stopped = true;
     this.clearTabCue();
     this.turnRequest = undefined;
+    this.unsubscribeSnapshot?.();
+    this.unsubscribeSnapshot = undefined;
+    document.removeEventListener("visibilitychange", this.onSnapshotVisibility);
+    clearTimeout(this.snapshotTimer);
+    this.snapshotTimer = undefined;
+    this.snapshotWorkspace = undefined;
+    this.clearHistoryRequests();
     this.transport.stop();
     this.store.dispose();
     this.traceTracker.dispose();
@@ -157,6 +183,68 @@ export class ServerClient {
     this.scheduleTracker.failAll();
     this.asideTracker.failAll();
   };
+
+  private activeSnapshot(): Workspace | undefined {
+    const { workspaces, activeTranscriptId, snapshotReady, connectionEpoch } = this.getState();
+    if (!snapshotReady) return;
+    return workspaces.find(
+      (w) =>
+        w.id === activeTranscriptId &&
+        w.messagesLoaded &&
+        !w.hasNewer &&
+        w.messagesEpoch === connectionEpoch,
+    );
+  }
+
+  private readonly scheduleTailSnapshot = () => {
+    const workspace = this.activeSnapshot();
+    if (workspace === this.snapshotWorkspace) return;
+    this.snapshotWorkspace = workspace;
+    clearTimeout(this.snapshotTimer);
+    this.snapshotTimer = workspace ? setTimeout(this.persistTailSnapshot, 500) : undefined;
+  };
+
+  private readonly persistTailSnapshot = () => {
+    if (this.snapshotTimer === undefined) return;
+    clearTimeout(this.snapshotTimer);
+    this.snapshotTimer = undefined;
+    if (this.snapshotWorkspace) writeLocalTailSnapshot(this.snapshotWorkspace);
+  };
+
+  private readonly onSnapshotVisibility = () => {
+    if (document.visibilityState !== "hidden") return;
+    this.store.flushStreamEvents();
+    this.persistTailSnapshot();
+  };
+
+  private clearHistoryRequests(): void {
+    this.handshakeTail = undefined;
+    this.initialLoads.clear();
+    this.aroundLoads.clear();
+    this.preloadedAround = undefined;
+  }
+
+  clearProvisionalSnapshot = (): void => {
+    clearTimeout(this.snapshotTimer);
+    this.snapshotTimer = undefined;
+    this.snapshotWorkspace = undefined;
+    clearLocalTailSnapshot();
+    this.store.clearProvisionalSnapshot();
+  };
+
+  private readonly finishHandshakeTail = () => {
+    const handshake = this.handshakeTail;
+    this.handshakeTail = undefined;
+    for (const [wsId, { limit, preload }] of handshake?.queued ?? []) {
+      if (!this.hasFreshTail(wsId)) this.requestTail(wsId, limit, preload);
+    }
+  };
+
+  private hasFreshTail(wsId: string): boolean {
+    const { workspaces, asides, connectionEpoch } = this.getState();
+    const ws = workspaces.find((w) => w.id === wsId) ?? asides.find((w) => w.id === wsId);
+    return !!ws?.messagesLoaded && !ws.hasNewer && ws.messagesEpoch === connectionEpoch;
+  }
 
   private failInFlightRequests(steerError?: string): void {
     this.sendTracker.markDisconnected();
@@ -175,12 +263,25 @@ export class ServerClient {
       case "init": {
         configureTelemetry(msg.config?.telemetryEnabled === true);
         this.store.applyFrame(msg, this.transport.getEpoch());
+        // When the server promises a piggybacked tail right behind init, hold
+        // queued reads until either that tail or system_status arrives (no
+        // fixed timer that slow 4G links could race). Otherwise release now.
+        if (this.handshakeTail && !msg.tailPiggybacked) this.finishHandshakeTail();
         this.sendTracker.reconcileInit(msg.admittedRequestIds);
         const { workspaces, asides } = this.store.getState();
         const ids = new Set([...workspaces, ...asides].map((w) => w.id));
         for (const id of this.wantedDetails.keys()) if (!ids.has(id)) this.wantedDetails.delete(id);
         break;
       }
+
+      case "system_status":
+        this.finishHandshakeTail();
+        this.store.applyFrame(msg);
+        break;
+
+      case "workspaces_archive":
+        this.store.applyFrame(msg);
+        break;
 
       case "telemetry_config":
         configureTelemetry(msg.telemetryEnabled === true);
@@ -210,13 +311,28 @@ export class ServerClient {
           }
           break;
         }
+        if (msg.around) {
+          const key = `${workspaceId}\0${msg.around}`;
+          const queue = this.aroundLoads.get(key);
+          const state = queue?.shift();
+          if (queue && queue.length === 0) this.aroundLoads.delete(key);
+          if (state === "stale") break;
+          if (state === "preload") {
+            this.preloadedAround = msg;
+            break;
+          }
+        }
         // Only a first-page reply retires an initial load; a paged (older/newer/around)
         // reply must not clear a still-pending first page.
-        if (!msg.before && !msg.after && !msg.around) this.initialLoads.delete(workspaceId);
+        if (msg.before == null && msg.after == null && msg.around == null) {
+          this.initialLoads.delete(workspaceId);
+          this.handshakeTail?.queued.delete(workspaceId);
+        }
         if (Array.isArray(msg.asides)) {
           for (const child of msg.asides) {
-            if (!child.before && !child.after && !child.around) {
+            if (child.before == null && child.after == null && child.around == null) {
               this.initialLoads.delete(child.workspaceId);
+              this.handshakeTail?.queued.delete(child.workspaceId);
             }
           }
         }
@@ -242,6 +358,7 @@ export class ServerClient {
       }
 
       case "workspace_updated":
+        this.invalidateAroundPreloads(msg.workspace.id);
         if (msg.attentionTitle && document.visibilityState === "hidden") {
           if (!this.tabCue) {
             const icon = document.createElement("link");
@@ -257,12 +374,16 @@ export class ServerClient {
         break;
 
       case "workspace_deleted":
+        this.clearAroundPreloads(msg.workspaceId);
         this.wantedDetails.delete(msg.workspaceId);
         this.initialLoads.delete(msg.workspaceId);
         this.store.applyFrame(msg);
         break;
 
       case "aside_created":
+        if (msg.aside.aside?.parentWorkspaceId) {
+          this.invalidateAroundPreloads(msg.aside.aside.parentWorkspaceId);
+        }
         this.store.applyFrame(msg);
         break;
 
@@ -286,11 +407,22 @@ export class ServerClient {
         break;
 
       case "new_message":
+        this.invalidateAroundPreloads(msg.workspaceId);
         this.store.applyFrame(msg);
         this.sendTracker.reconcileMessage(msg.workspaceId, msg.message);
         break;
 
+      case "stream_event":
+      case "message_done":
+      case "message_details":
+      case "workspace_archived":
+      case "workspace_unarchived":
+        this.invalidateAroundPreloads(msg.workspaceId);
+        this.store.applyFrame(msg);
+        break;
+
       case "message_removed":
+        this.invalidateAroundPreloads(msg.workspaceId);
         this.cancelTracker.noteMessageRemoved(msg.workspaceId, msg.messageId);
         this.store.applyFrame(msg);
         break;
@@ -338,10 +470,13 @@ export class ServerClient {
           // A failed root refresh also releases cached open asides waiting
           // on that root's epoch so they can load themselves standalone.
           if (typeof msg.workspaceId === "string" && msg.workspaceId) {
+            this.clearAroundPreloads(msg.workspaceId);
             this.store.markRefreshAttempted([msg.workspaceId]);
             this.store.clearLoadingHistory([msg.workspaceId]);
             this.initialLoads.delete(msg.workspaceId);
           } else {
+            this.aroundLoads.clear();
+            this.preloadedAround = undefined;
             this.store.markRefreshAttempted(this.initialLoads);
             this.store.clearLoadingHistory();
             this.initialLoads.clear();
@@ -521,7 +656,8 @@ export class ServerClient {
     if (target?.messages.find((m) => m.id === messageId)?.detail !== "summary") return true;
     return this.send({ type: "load_message_details", workspaceId, messageId }, true);
   };
-  refreshPending = (id: string) => this.initialLoads.has(id);
+  refreshPending = (id: string) =>
+    this.initialLoads.has(id) || !!this.handshakeTail?.queued.has(id);
 
   abort = (workspaceId: string, agentId?: string): boolean =>
     this.send({ type: "abort", workspaceId, agentId });
@@ -620,16 +756,10 @@ export class ServerClient {
   };
 
   loadMessages = (wsId: string, before?: number, pageSize?: number): boolean => {
-    // Small screens get smaller first pages; scrolling back fetches more.
     const limit =
       pageSize ??
-      (before != null ? 50 : typeof window !== "undefined" && window.innerWidth < 768 ? 25 : 50);
-    if (before == null) {
-      if (this.initialLoads.has(wsId)) return true;
-      const sentInitial = this.send({ type: "load_messages", workspaceId: wsId, before, limit });
-      if (sentInitial) this.initialLoads.add(wsId);
-      return sentInitial;
-    }
+      (before != null ? 50 : typeof window !== "undefined" && window.innerWidth < 768 ? 12 : 15);
+    if (before == null) return this.requestTail(wsId, limit);
     const requested = this.send({ type: "load_messages", workspaceId: wsId, before, limit });
     if (requested) {
       recordTelemetry("chat.history_page");
@@ -637,6 +767,21 @@ export class ServerClient {
     }
     return requested;
   };
+
+  private requestTail(wsId: string, limit: number, preload?: true): boolean {
+    const handshake = this.handshakeTail;
+    if (handshake && (handshake.workspaceId == null || handshake.workspaceId === wsId)) {
+      if (!preload || !handshake.queued.has(wsId)) handshake.queued.set(wsId, { limit, preload });
+      return true;
+    }
+    if (this.initialLoads.has(wsId)) return true;
+    const sent = this.send({ type: "load_messages", workspaceId: wsId, limit, preload });
+    if (sent) this.initialLoads.add(wsId);
+    return sent;
+  }
+
+  preloadTail = (wsId: string, limit = 15): boolean =>
+    this.hasFreshTail(wsId) || this.requestTail(wsId, limit, true);
 
   loadMessagesAfter = (wsId: string, after: number, pageSize = 50): boolean => {
     const requested = this.send({
@@ -652,19 +797,83 @@ export class ServerClient {
     return requested;
   };
 
-  loadMessagesAround = (wsId: string, around: string, pageSize = 60): boolean => {
-    const requested = this.send({
-      type: "load_messages",
-      workspaceId: wsId,
-      around,
-      limit: pageSize,
-    });
-    if (requested) {
-      recordTelemetry("chat.history_page");
-      this.store.markLoadingAround(wsId, around);
+  private clearAroundPreloads(wsId: string): void {
+    for (const key of this.aroundLoads.keys()) {
+      if (key.startsWith(`${wsId}\0`)) this.aroundLoads.delete(key);
     }
-    return requested;
+    if (this.preloadedAround?.workspaceId === wsId) this.preloadedAround = undefined;
+  }
+
+  private invalidateAroundPreloads(wsId: string): void {
+    const parentId = this.getState().asides.find((a) => a.id === wsId)?.aside?.parentWorkspaceId;
+    const targets = parentId ? [wsId, parentId] : [wsId];
+    for (const [key, queue] of this.aroundLoads.entries()) {
+      if (!targets.some((id) => key.startsWith(`${id}\0`))) continue;
+      for (let i = 0; i < queue.length; i++) {
+        if (queue[i] === "preload") queue[i] = "stale";
+      }
+    }
+    if (
+      this.preloadedAround &&
+      (targets.includes(this.preloadedAround.workspaceId) ||
+        this.preloadedAround.asides?.some((a) => a.workspaceId === wsId))
+    ) {
+      this.preloadedAround = undefined;
+    }
+  }
+
+  private requestAround(wsId: string, around: string, limit: number, preload?: true): boolean {
+    const key = `${wsId}\0${around}`;
+    const cached = this.preloadedAround;
+    if (cached?.workspaceId === wsId && cached.around === around) {
+      if (!preload) {
+        this.preloadedAround = undefined;
+        recordTelemetry("chat.history_page");
+        this.store.markLoadingAround(wsId, around);
+        const { workspaces, asides } = this.getState();
+        const workspace =
+          workspaces.find((w) => w.id === wsId) ?? asides.find((w) => w.id === wsId);
+        // A held search row can outlive its read. Adopt the transcript window,
+        // not old dialog/extension snapshots that may have since been closed.
+        const historyOnly = (page: WorkspaceMessagesFrame): WorkspaceMessagesFrame => ({
+          ...page,
+          extensionUi: undefined,
+          pendingDialogs: undefined,
+        });
+        this.handleServerMessage({
+          ...historyOnly(cached),
+          hasNewer:
+            cached.hasNewer ||
+            (workspace?.lastMessageAt ?? 0) > (cached.messages.at(-1)?.timestamp ?? Infinity),
+          asides: cached.asides?.map(historyOnly),
+        });
+      }
+      return true;
+    }
+    const queue = this.aroundLoads.get(key);
+    const tail = queue?.at(-1);
+    if (tail === undefined || tail === "stale") {
+      if (!this.send({ type: "load_messages", workspaceId: wsId, around, limit, preload }))
+        return false;
+      const next = preload ? "preload" : "adopted";
+      if (queue) queue.push(next);
+      else this.aroundLoads.set(key, [next]);
+      if (!preload) recordTelemetry("chat.history_page");
+    } else if (!preload && tail === "preload") {
+      queue![queue!.length - 1] = "adopted";
+      recordTelemetry("chat.history_page");
+    }
+    if (!preload) this.store.markLoadingAround(wsId, around);
+    return true;
+  }
+
+  preloadAround = (wsId: string, messageId: string, limit = 25): boolean => {
+    if (!this.getState().historyWindow) return false;
+    return this.requestAround(wsId, messageId, limit, true);
   };
+
+  loadMessagesAround = (wsId: string, around: string, pageSize = 60): boolean =>
+    this.requestAround(wsId, around, pageSize);
 
   cancelLoadingAround = (wsId: string): void => {
     this.store.cancelLoadingAround(wsId);

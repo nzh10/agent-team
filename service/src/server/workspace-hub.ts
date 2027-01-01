@@ -13,7 +13,7 @@ import {
   type AsideQuoteSource,
 } from "../../../shared/aside";
 import { asideMentions } from "../../../shared/mentions";
-import type { AgentChoice, InitFrame } from "../../../shared/ws-protocol";
+import type { AgentChoice, InitFrame, WorkspacesArchiveFrame } from "../../../shared/ws-protocol";
 import type { AppConfig } from "../config/config";
 import {
   MODEL_OPTIONS,
@@ -107,7 +107,16 @@ export class WorkspaceHub {
     return Object.assign(info, projects.reviewView(w));
   }
 
-  initPayload(buildId: string, telemetryEnabled: boolean): InitFrame {
+  private isDeferredRoot(w: Workspace, requestedWsId?: string): boolean {
+    return w.isArchived && w.id !== requestedWsId;
+  }
+
+  private isDeferredAside(w: Workspace, requestedWsId?: string): boolean {
+    const parent = this.deps.registry.parentOf(w);
+    return w.isArchived || !parent || this.isDeferredRoot(parent, requestedWsId);
+  }
+
+  initPayload(buildId: string, telemetryEnabled: boolean, requestedWsId?: string): InitFrame {
     const config = this.deps.config();
     const { registry } = this.deps;
     const commandsByAgent = Object.fromEntries(
@@ -117,10 +126,19 @@ export class WorkspaceHub {
     );
     const allWorkspaces = registry.all();
     const admissions: Array<[string, Record<string, boolean>]> = [];
+    const workspaces: WorkspaceInfo[] = [];
+    const asides: WorkspaceInfo[] = [];
+    let archiveDeferred = false;
     for (const w of registry.roots()) {
+      if (this.isDeferredRoot(w, requestedWsId)) archiveDeferred = true;
+      else workspaces.push(this.listInfo(w));
       if (w.isArchived || this.isProjectSealed(w) || registry.isRelocating(w.id)) continue;
       const receipts = w.getRecentAdmissions();
       if (receipts) admissions.push([w.id, receipts]);
+    }
+    for (const w of registry.asides()) {
+      if (this.isDeferredAside(w, requestedWsId)) archiveDeferred = true;
+      else asides.push(this.listInfo(w));
     }
     return {
       type: "init",
@@ -128,8 +146,9 @@ export class WorkspaceHub {
       // Identifies the served bundle; a client that reconnects and sees a
       // different id reloads itself (home-screen apps never reload on their own).
       buildId,
-      workspaces: [...registry.roots()].map((w) => this.listInfo(w)),
-      asides: [...registry.asides()].map((w) => this.listInfo(w)),
+      workspaces,
+      asides,
+      ...(archiveDeferred && { archiveDeferred }),
       models: this.deps.catalog.models,
       codexAuth: this.deps.catalog.auth,
       globalFast: this.deps.globalFast.current(),
@@ -150,6 +169,19 @@ export class WorkspaceHub {
       projects: this.deps.projects().list(),
       issues: this.deps.projects().issueSets(),
     };
+  }
+
+  archivedDirectoryPayload(requestedWsId?: string): WorkspacesArchiveFrame | null {
+    const { registry } = this.deps;
+    const workspaces = [...registry.roots()]
+      .filter((w) => this.isDeferredRoot(w, requestedWsId))
+      .map((w) => this.listInfo(w));
+    const asides = [...registry.asides()]
+      .filter((w) => this.isDeferredAside(w, requestedWsId))
+      .map((w) => this.listInfo(w));
+    return workspaces.length || asides.length
+      ? { type: "workspaces_archive", workspaces, asides }
+      : null;
   }
 
   wakeDueSchedules(w: Workspace): void {

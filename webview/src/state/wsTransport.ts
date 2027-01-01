@@ -7,6 +7,7 @@ import {
 } from "../../../shared/ws-protocol";
 import { productionRoot } from "../ui/builds";
 import { configureTelemetry, recordTelemetry } from "../ui/telemetry";
+import { initialWorkspaceId } from "./localTailSnapshot";
 
 // A parked mobile page can lose its socket without a close event.
 export const PROBE_TIMEOUT_MS = 5_000;
@@ -16,6 +17,9 @@ export const RECONNECT_DELAY_MS = 2_000;
 export function resolveWsUrl(): string {
   const url = new URL(import.meta.env.DEV ? "ws" : ".", productionRoot(location.href));
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  const workspaceId = initialWorkspaceId();
+  if (workspaceId) url.searchParams.set("ws", workspaceId);
+  else url.searchParams.set("tail", "1");
   return url.href;
 }
 
@@ -91,7 +95,7 @@ function wsTelemetryAction(
 
 export interface WsTransportHandlers {
   onConnecting?: () => void;
-  onOpen: (epoch: number) => void;
+  onOpen: (epoch: number, tailWorkspaceId: string | null) => void;
   onClose: () => void;
   onFrame: (msg: ServerWsMessage) => void;
   onVisible?: () => void;
@@ -219,11 +223,13 @@ export class WsTransport {
     configureTelemetry(false);
     this.handlers.onConnecting?.();
     if (this.stopped) return null;
-    const ws = new WebSocket(resolveWsUrl());
+    const url = resolveWsUrl();
+    const tailWorkspaceId = new URL(url).searchParams.get("ws");
+    const ws = new WebSocket(url);
     this.ws = ws;
     ws.onopen = () => {
       if (this.ws !== ws) return;
-      this.handlers.onOpen(++this.epoch);
+      this.handlers.onOpen(++this.epoch, tailWorkspaceId);
     };
     ws.onclose = () => {
       // A socket already replaced by a failed probe must not reconnect again.

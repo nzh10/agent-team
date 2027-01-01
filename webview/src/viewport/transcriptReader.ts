@@ -39,6 +39,7 @@ import { healViewport, isAtBottom, settleScroller } from "./viewportHeal";
 const JUMP_PAGE = 200;
 const JUMP_MAX_PAGES = 10;
 const AROUND_PAGE = 60;
+const BACKFILL_TARGET = 50;
 const NO_MESSAGES: Message[] = [];
 
 type ColdPage = { id: string; epoch: number; pending: boolean };
@@ -129,6 +130,8 @@ export class TranscriptReader {
   private pendingSearchJump: PendingJump | null = null;
   private cancelPeek: (() => void) | null = null;
   private highlightTimer: ReturnType<typeof setTimeout> | undefined;
+  private cancelIdleBackfill?: () => void;
+  private backfillAttempted = false;
   private loadSync = { id: null as string | null, epoch: -1, ready: false, loaded: true };
 
   constructor(private ctx: TranscriptReadingContext) {}
@@ -175,6 +178,8 @@ export class TranscriptReader {
     this.clearPendingPeek();
     this.hits?.dispose();
     clearTimeout(this.highlightTimer);
+    this.cancelIdleBackfill?.();
+    this.cancelIdleBackfill = undefined;
   }
 
   private setState(patch: Partial<typeof this.state>) {
@@ -275,8 +280,16 @@ export class TranscriptReader {
   private loadOlderAtTop() {
     const el = this.messagesContainerRef.current;
     const ws = this.ctx.activeWs;
-    if (!el || !ws || this.sessionId !== ws.id || ws.loadingOlder) return;
-    if (el.scrollTop < 80 && ws.hasMore && ws.messages[0]) {
+    if (
+      !el ||
+      !ws ||
+      this.sessionId !== ws.id ||
+      ws.loadingOlder ||
+      ws.loadingAround ||
+      ws.messagesEpoch === -1
+    )
+      return;
+    if (el.scrollTop < 640 && ws.hasMore && ws.messages[0]) {
       this.rememberPrepend(ws.id, ws.messages[0].id);
       this.ctx.loadMessages(ws.id, ws.messages[0].timestamp);
     }
@@ -288,7 +301,7 @@ export class TranscriptReader {
     if (!el || !ws || this.sessionId !== ws.id || !ws.hasNewer || ws.loadingNewer) return;
     const remaining = el.scrollHeight - el.clientHeight - el.scrollTop;
     const newest = ws.messages.at(-1);
-    if (remaining < 120 && newest) {
+    if (remaining < 480 && newest) {
       this.ctx.loadMessagesAfter?.(ws.id, newest.timestamp);
     }
   }
@@ -312,6 +325,11 @@ export class TranscriptReader {
     const ready = connected && snapshotReady;
     this.loadSync = { id: activeWsId, epoch: connectionEpoch, ready, loaded };
     const patch: Partial<typeof this.state> = {};
+    if (prev.id !== activeWsId || prev.epoch !== connectionEpoch || !ready) {
+      this.cancelIdleBackfill?.();
+      this.cancelIdleBackfill = undefined;
+      this.backfillAttempted = false;
+    }
     if (prev.id !== activeWsId) {
       this.clearPendingPeek();
       if (this.state.pendingJump?.aroundRequested) {
@@ -330,8 +348,10 @@ export class TranscriptReader {
     // The open workspace dropped its history (archived while in view): fetch again.
     const evicted = connected && prev.id === activeWsId && prev.loaded && !loaded;
     let cold = this.state.coldPage;
-    if (activeWsId && (needFresh || evicted)) {
-      const sent = this.ctx.loadMessages(activeWsId);
+    const freshTail = loaded && activeWs?.messagesEpoch === connectionEpoch && !activeWs.hasNewer;
+    if (activeWsId && activeWs?.id === activeWsId && ((needFresh && !freshTail) || evicted)) {
+      const limit = typeof window !== "undefined" && window.innerWidth < 768 ? 12 : 15;
+      const sent = this.ctx.loadMessages(activeWsId, undefined, limit);
       if (activeWs?.id === activeWsId && !activeWs.messagesLoaded && !activeWs.messages.length)
         cold = { id: activeWsId, epoch: connectionEpoch, pending: sent };
     }
@@ -341,6 +361,49 @@ export class TranscriptReader {
     }
     patch.coldPage = cold;
     this.setState(patch);
+  }
+
+  private idleBackfillEligible(ws: Workspace | undefined): ws is Workspace {
+    return (
+      this.rowsReady(ws) &&
+      ws.id === this.sessionId &&
+      this.ctx.connected &&
+      this.ctx.snapshotReady &&
+      ws.messagesEpoch === this.ctx.connectionEpoch &&
+      !!ws.hasMore &&
+      !ws.hasNewer &&
+      !ws.loadingOlder &&
+      !ws.loadingAround &&
+      !this.state.pendingJump &&
+      ws.messages.length > 0 &&
+      ws.messages.length < BACKFILL_TARGET
+    );
+  }
+
+  private scheduleIdleBackfill() {
+    if (
+      this.cancelIdleBackfill ||
+      this.backfillAttempted ||
+      !this.idleBackfillEligible(this.ctx.activeWs)
+    )
+      return;
+    const backfill = () => {
+      this.cancelIdleBackfill = undefined;
+      const ws = this.ctx.activeWs;
+      if (!this.idleBackfillEligible(ws)) return;
+      this.backfillAttempted = true;
+      const first = ws.messages[0];
+      this.rememberPrepend(ws.id, first.id);
+      if (!this.ctx.loadMessages(ws.id, first.timestamp, BACKFILL_TARGET - ws.messages.length))
+        this.prepend = null;
+    };
+    if (typeof requestIdleCallback === "function") {
+      const id = requestIdleCallback(backfill);
+      this.cancelIdleBackfill = () => cancelIdleCallback(id);
+    } else {
+      const id = setTimeout(backfill, 250);
+      this.cancelIdleBackfill = () => clearTimeout(id);
+    }
   }
 
   attachHost(): () => void {
@@ -459,6 +522,7 @@ export class TranscriptReader {
     }
     if (this.hits && !this.hits.target.isConnected) this.dismissSearch();
     this.resolvePendingJump();
+    this.scheduleIdleBackfill();
     const el = this.messagesContainerRef.current;
     if (
       el &&

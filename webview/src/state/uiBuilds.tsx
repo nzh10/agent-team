@@ -10,7 +10,7 @@ import {
 } from "react";
 import { AUTO_RELOAD, AUTO_RELOAD_TARGET } from "../domain/client";
 import { uiTarget, uiUrl } from "../ui/builds";
-import { useServerClient, useServerSelector } from "./serverContext";
+import { useServerClient } from "./serverContext";
 
 interface Preview {
   id: string;
@@ -140,9 +140,9 @@ export function UiBuildProvider({
   const client = useServerClient();
   const current = uiTarget(location.href);
   const [status, setStatus] = useState<{ previews?: Preview[]; error?: string }>({});
-  // init describes Production even in a preview. A fresh init invalidates any
-  // in-flight poll; only the response at this page's own mount can confirm it.
-  const init = useServerSelector((s) => (s.snapshotReady && s.connected ? s.buildId : undefined));
+  // Socket init describes Production even in a preview. Its first arrival
+  // must not restart the mount's already-running HTTP poll.
+  const init = useRef<string | undefined>(undefined);
   const idle = useRef<() => boolean>(() => false);
   const loaded = useRef(
     document.querySelector<HTMLMetaElement>('meta[name="yaat-build"]')?.content,
@@ -166,7 +166,6 @@ export function UiBuildProvider({
     const controller = new AbortController();
     const { signal } = controller;
     let request: AbortController | undefined;
-    if (current === "production") loaded.current ||= init;
     let scheduled: number | undefined;
     let latest: string | undefined;
     let since = 0;
@@ -213,9 +212,9 @@ export function UiBuildProvider({
         if (signal.aborted || pending.signal.aborted) return;
         // A rollback can restore a generation without this endpoint. Only a
         // Production page can use the socket identity in that case.
-        if (res.status === 404 && current === "production" && init) {
+        if (res.status === 404 && current === "production" && init.current) {
           setStatus({ error: "Previews unavailable." });
-          observe(init);
+          observe(init.current);
           return;
         }
         if (!res.ok) throw new Error(String(res.status));
@@ -248,16 +247,32 @@ export function UiBuildProvider({
       timer = window.setInterval(() => void poll(), 4000);
       void poll();
     };
+    let initEpoch: number | undefined;
+    const onInit = () => {
+      const state = client.getState();
+      if (!state.connected || !state.snapshotReady) return;
+      const reconnect = initEpoch !== undefined && initEpoch !== state.connectionEpoch;
+      initEpoch = state.connectionEpoch;
+      init.current = state.buildId;
+      if (current === "production") loaded.current ||= init.current;
+      if (reconnect) refresh();
+    };
+    const unsubscribe = client.subscribe(onInit);
+    onInit();
     window.addEventListener("online", refresh, { signal });
-    window.addEventListener("pageshow", refresh, { signal });
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) refresh();
+    };
+    window.addEventListener("pageshow", onPageShow, { signal });
     document.addEventListener("visibilitychange", refresh, { signal });
     refresh();
     return () => {
+      unsubscribe();
       controller.abort();
       clearInterval(timer);
       clearTimeout(scheduled);
     };
-  }, [client, current, init, work]);
+  }, [client, current, work]);
 
   const navigate = (id: string) => {
     const pending = work.current.pendingWork();

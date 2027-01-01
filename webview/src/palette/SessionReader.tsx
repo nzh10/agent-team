@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import Markdown from "react-markdown";
 import { remarkGfm } from "../chat/markdown";
+import { findTurnPrompt } from "../../../shared/peek-summary";
 import { messageProse } from "../../../shared/reply-workflow";
 import { originLabel, type Message, type Project, type Workspace } from "../domain/client";
 import { useServerSelector } from "../state/serverContext";
@@ -13,6 +14,20 @@ import { shortModel } from "../workspace/models";
 import { HighlightedText, markTerms } from "./Snippet";
 
 export type Exchange = { message: Message; prompt?: Message };
+
+export function latestSessionExchange(workspace: Workspace): Exchange | undefined {
+  if (!workspace.messagesLoaded || workspace.hasNewer) return;
+  const last = workspace.lastExchange;
+  const index = last
+    ? workspace.messages.findIndex((m) => m.id === last.id)
+    : workspace.messages.findLastIndex((m) => m.kind !== "system" && !!messageProse(m));
+  const message = workspace.messages[index];
+  if (message)
+    return {
+      message,
+      prompt: message.kind === "agent" ? findTurnPrompt(workspace.messages, index) : undefined,
+    };
+}
 
 function LatestExchange({
   workspace: w,

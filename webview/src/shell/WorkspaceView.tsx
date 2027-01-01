@@ -16,7 +16,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { ColdHistoryHint, HistoryHint, JumpLoadingHint } from "../chat/HistoryHint";
+import { ColdHistoryHint, JumpLoadingHint, SyncingIndicator } from "../chat/HistoryHint";
 import type { AsideJumpTarget } from "../chat/MessageActions";
 import type { TranscriptChoices } from "../chat/transcriptChoices";
 import { ChatComposer } from "../composer/ChatComposer";
@@ -982,19 +982,22 @@ export const WorkspaceView = memo(function WorkspaceView({
                       }
                     >
                       {(() => {
-                        const msgs = activeWs.messages;
-                        const total = msgs.length;
-                        if (!activeWs.messagesLoaded) {
-                          if (total === 0 && connected && snapshotReady && !hasError) {
-                            // Do not mount an eager hint before the request's layout effect.
-                            if (coldPage?.id !== activeWs.id || coldPage.epoch !== connectionEpoch)
-                              return null;
-                            if (coldPage.pending)
-                              return <ColdHistoryHint key={`${activeWs.id}:${connectionEpoch}`} />;
-                          }
-                          return (
-                            <HistoryHint hasMore={false} loading={false} loaded={false} count={0} />
-                          );
+                        const total = activeWs.messages.length;
+                        if (
+                          !activeWs.messagesLoaded ||
+                          (total > 0 && !TranscriptMessages && !transcriptLoadFailed)
+                        ) {
+                          // For cold history, start the reveal delay after the request's layout effect.
+                          if (
+                            !activeWs.messagesLoaded &&
+                            total === 0 &&
+                            connected &&
+                            snapshotReady &&
+                            !hasError &&
+                            (coldPage?.id !== activeWs.id || coldPage.epoch !== connectionEpoch)
+                          )
+                            return null;
+                          return <ColdHistoryHint key={`${activeWs.id}:${connectionEpoch}`} />;
                         }
                         if (total === 0) {
                           return (
@@ -1008,24 +1011,20 @@ export const WorkspaceView = memo(function WorkspaceView({
                           );
                         }
                         if (!TranscriptMessages) {
-                          if (transcriptLoadFailed) {
-                            return (
-                              <div className="empty-state">
-                                <p role="alert">
-                                  Could not load transcript view. Check your connection and try
-                                  again.
-                                </p>
-                                <button
-                                  type="button"
-                                  className="btn-secondary"
-                                  onClick={retryTranscriptLoad}
-                                >
-                                  Retry
-                                </button>
-                              </div>
-                            );
-                          }
-                          return null;
+                          return (
+                            <div className="empty-state">
+                              <p role="alert">
+                                Could not load transcript view. Check your connection and try again.
+                              </p>
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                onClick={retryTranscriptLoad}
+                              >
+                                Retry
+                              </button>
+                            </div>
+                          );
                         }
                         return (
                           <TranscriptMessages
@@ -1078,6 +1077,9 @@ export const WorkspaceView = memo(function WorkspaceView({
                       <div aria-hidden="true" style={{ overflowAnchor: "none" }} />
                     </div>
                   </div>
+                  {activeWs.messagesLoaded && activeWs.messages.length > 0 && transcriptReady && (
+                    <SyncingIndicator key={activeWs.id} snapshotReady={snapshotReady} />
+                  )}
                   {jumpProgress && (
                     <JumpLoadingHint
                       label={jumpProgress.label}

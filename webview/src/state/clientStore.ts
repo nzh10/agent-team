@@ -34,7 +34,9 @@ import type {
   MessageDoneFrame,
   ServerWsMessage,
   WorkspaceMessagesFrame,
+  WorkspacesArchiveFrame,
 } from "../../../shared/ws-protocol";
+import { readLocalTailSnapshot } from "./localTailSnapshot";
 import { emptyUi, receiveUi, withoutOwner, type LiveNotice, type LiveUi } from "./extensionUi";
 import { applyStreamBatch, mergeLatestPage, withoutLiveTiming, type PendingEvent } from "./stream";
 import { retainInactiveTranscripts } from "./transcriptRetention";
@@ -49,6 +51,7 @@ export const HIDDEN_FLUSH_MS = 1_000;
 export interface ClientState {
   connected: boolean;
   snapshotReady: boolean;
+  archiveDeferred?: boolean;
   buildId?: string;
   connectionEpoch: number;
   lastError: string | null;
@@ -123,6 +126,7 @@ export const defaultFlushScheduler: FlushScheduler = {
 
 export interface ClientStoreOptions {
   retainInactive?: boolean;
+  hydrateTailSnapshot?: boolean;
   scheduler?: FlushScheduler;
   now?: () => number;
   onReconcileQuestionDrafts?: (dialogs: WireDialog[], preserved: UiDialogIdentity[]) => void;
@@ -279,9 +283,9 @@ function applyMessagesPageToWorkspace(
       loadingOlder: false,
     };
   }
-  // Returning from a detached historical slice replaces it cleanly instead of
-  // splicing a disjoint old window onto the live tail.
-  if (w.hasNewer) {
+  // Replace a provisional disk snapshot or a detached historical slice, rather
+  // than splicing non-authoritative rows or disjoint windows onto the live tail.
+  if (w.hasNewer || w.messagesEpoch === -1) {
     return {
       ...w,
       messages: keepList(w.messages, incoming),
@@ -292,7 +296,6 @@ function applyMessagesPageToWorkspace(
       hasNewer: false,
       loadingOlder: false,
       loadingNewer: false,
-      loadingAround: undefined,
     };
   }
   // The newest page wins where it overlaps even a contiguous live tail.
@@ -313,7 +316,6 @@ function applyMessagesPageToWorkspace(
     // A newest-page reply cannot complete a request still targeting the same cursor.
     loadingOlder: !!w.loadingOlder && messages[0]?.timestamp === w.messages[0]?.timestamp,
     loadingNewer: false,
-    loadingAround: undefined,
   };
 }
 
@@ -358,10 +360,17 @@ export class ClientStore {
   private scheduledFlush: { hidden: boolean; cancel: () => void } | undefined;
   private noticeTimer: { expiresAt: number; cancel: () => void } | undefined;
 
+  private readonly deletedWhileArchiveDeferred = new Set<string>();
+
   constructor(options: ClientStoreOptions = {}) {
     this.options = options;
     this.scheduler = options.scheduler ?? defaultFlushScheduler;
     this.now = options.now ?? Date.now;
+    const seed = options.hydrateTailSnapshot === false ? undefined : readLocalTailSnapshot();
+    if (seed) {
+      this.state.workspaces = [seed];
+      this.state.workspaceIds = new Set([seed.id]);
+    }
   }
 
   getState = (): ClientState => this.state;
@@ -526,6 +535,17 @@ export class ClientStore {
     this.commit({ snapshotReady: ready });
   }
 
+  clearProvisionalSnapshot(): void {
+    if (this.state.snapshotReady || this.state.workspaces.length === 0) return;
+    this.commit({
+      workspaces: [],
+      asides: [],
+      workspaceIds: new Set(),
+      activeTranscriptId: null,
+      lastUsedTranscripts: [],
+    });
+  }
+
   setLastError(error: string | null): void {
     this.commit({ lastError: error });
   }
@@ -620,7 +640,7 @@ export class ClientStore {
     const nextWorkspaces = keepList(
       workspaces,
       workspaces.map((w) =>
-        ids.has(w.id) && w.messagesEpoch !== epoch
+        ids.has(w.id) && w.messagesEpoch !== epoch && w.messagesEpoch !== -1
           ? keepRecord(w, { ...w, messagesEpoch: epoch })
           : w,
       ),
@@ -731,6 +751,9 @@ export class ClientStore {
         this.applyInit(msg, epoch);
         break;
 
+      case "workspaces_archive":
+        return this.applyWorkspacesArchive(msg);
+
       case "ui_prefs":
         this.commit({ uiPrefs: msg.uiPrefs });
         break;
@@ -767,6 +790,11 @@ export class ClientStore {
                 ]
               : this.mapCollection(this.state.asides, info.id, merge);
           this.commit(this.retainBoth(this.state.workspaces, asides));
+        } else if (this.state.archiveDeferred && !this.state.workspaceIds.has(info.id)) {
+          this.commit({
+            ...this.retainBoth([...this.state.workspaces, info], this.state.asides),
+            workspaceIds: new Set([...this.state.workspaceIds, info.id]),
+          });
         } else {
           this.commit(
             this.retainBoth(
@@ -1226,6 +1254,7 @@ export class ClientStore {
   private applyInit(msg: InitFrame, epoch?: number): void {
     this.flushStreamEvents();
     const { workspaces: previous, asides: previousAsides, pendingDialogs, hosts } = this.state;
+    this.deletedWhileArchiveDeferred.clear();
     const incoming: Workspace[] = (msg.workspaces ?? []).filter((w) => !w.aside);
     const incomingAsides: Workspace[] = (msg.asides ?? []).filter((w) => !!w.aside);
     const freshEpoch = epoch ?? this.state.connectionEpoch;
@@ -1286,11 +1315,41 @@ export class ClientStore {
       issues: msg.issues ?? {},
       quota: msg.quota ?? null,
       snapshotReady: true,
+      archiveDeferred: msg.archiveDeferred === true,
       buildId: msg.buildId,
     });
   }
 
+  private applyWorkspacesArchive(msg: WorkspacesArchiveFrame): void {
+    const { workspaces, asides, workspaceIds } = this.state;
+    const present = new Set([...workspaceIds, ...asides.map((w) => w.id)]);
+    const addMissing = (current: Workspace[], incoming: Workspace[], isAside: boolean) => {
+      const added = incoming.filter((w) => {
+        if (
+          !!w.aside !== isAside ||
+          present.has(w.id) ||
+          this.deletedWhileArchiveDeferred.has(w.id) ||
+          (w.aside && this.deletedWhileArchiveDeferred.has(w.aside.parentWorkspaceId))
+        )
+          return false;
+        present.add(w.id);
+        return true;
+      });
+      return added.length ? [...current, ...added] : current;
+    };
+    const nextWorkspaces = addMissing(workspaces, msg.workspaces, false);
+    const nextAsides = addMissing(asides, msg.asides ?? [], true);
+    this.deletedWhileArchiveDeferred.clear();
+    this.commit({
+      ...this.retainBoth(nextWorkspaces, nextAsides),
+      workspaceIds:
+        nextWorkspaces === workspaces ? workspaceIds : new Set(nextWorkspaces.map((w) => w.id)),
+      archiveDeferred: false,
+    });
+  }
+
   private applyWorkspaceDeleted(workspaceId: string): void {
+    if (this.state.archiveDeferred) this.deletedWhileArchiveDeferred.add(workspaceId);
     const { workspaces, asides, workspaceIds, commandsByAgent, extensionUi, pendingDialogs } =
       this.state;
     const nextWorkspaces = keepList(

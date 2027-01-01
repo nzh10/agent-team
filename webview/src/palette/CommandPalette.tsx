@@ -524,6 +524,42 @@ export default function CommandPalette({
     ? rows.findIndex((row) => row.key === selected)
     : rows.findIndex((row) => !waiting || !("hit" in row));
   const currentRow = rows[index];
+  const preloadSessionId =
+    currentRow && "session" in currentRow ? currentRow.session.id : undefined;
+  const preloadHit = !stale && currentRow && "hit" in currentRow ? currentRow.hit : undefined;
+  const preloadMessageId =
+    preloadHit &&
+    !preloadHit.path &&
+    preloadHit.kind !== "memory" &&
+    preloadHit.kind !== "board" &&
+    preloadHit.kind !== "note"
+      ? preloadHit.messageId
+      : undefined;
+  const preloadHitWorkspace = preloadMessageId ? preloadHit?.workspaceId : undefined;
+  useEffect(() => {
+    if (!connected || !snapshotReady || showSyntax || picker) return;
+    if (preloadSessionId) {
+      const timer = setTimeout(() => client.preloadTail(preloadSessionId), 70);
+      return () => clearTimeout(timer);
+    }
+    if (preloadHitWorkspace && preloadMessageId) {
+      const timer = setTimeout(
+        () => client.preloadAround(preloadHitWorkspace, preloadMessageId),
+        80,
+      );
+      return () => clearTimeout(timer);
+    }
+  }, [
+    client,
+    connected,
+    snapshotReady,
+    connectionEpoch,
+    showSyntax,
+    picker,
+    preloadSessionId,
+    preloadHitWorkspace,
+    preloadMessageId,
+  ]);
   const usageAction = actions.find((a) => a.id === "usage/app");
   const status =
     currentRow && "action" in currentRow && currentRow.action === usageAction

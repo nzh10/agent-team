@@ -67,6 +67,7 @@ export type ClientWsMessage =
       after?: number | null;
       around?: string | null;
       peek?: true;
+      preload?: true;
       limit?: number;
     }
   | { type: "load_message_details"; workspaceId: string; messageId: string }
@@ -342,6 +343,10 @@ export interface InitFrame {
   sessionSearch?: boolean;
   deleteArchivedMatches?: boolean;
   historyWindow?: boolean;
+  /** True when archived workspaces/asides follow in a deferred `workspaces_archive` frame. */
+  archiveDeferred?: boolean;
+  /** True when the server immediately follows `init` with a piggybacked `workspace_messages` tail before `system_status`. */
+  tailPiggybacked?: boolean;
   quota?: QuotaState;
   buildId?: string;
   workspaces?: WireWorkspaceInfo[];
@@ -361,8 +366,15 @@ export interface InitFrame {
   issues?: Record<string, IssueModules>;
 }
 
+export interface WorkspacesArchiveFrame {
+  type: "workspaces_archive";
+  workspaces: WireWorkspaceInfo[];
+  asides?: WireWorkspaceInfo[];
+}
+
 export type ServerWsMessage =
   | InitFrame
+  | WorkspacesArchiveFrame
   | { type: "telemetry_config"; telemetryEnabled: boolean }
   | { type: "workspace_updated"; workspace: WireWorkspaceInfo; attentionTitle?: string }
   | {
@@ -486,6 +498,7 @@ export type ServerWsType = ServerWsMessage["type"];
 
 const SERVER_WS_TYPE_LIST: readonly ServerWsType[] = [
   "init",
+  "workspaces_archive",
   "telemetry_config",
   "workspace_updated",
   "workspace_attention",
@@ -569,6 +582,11 @@ export function isServerWsMessage(value: unknown): value is ServerWsMessage {
   switch (type) {
     case "init":
       return isRecord(value.config) && Array.isArray(value.models);
+    case "workspaces_archive":
+      return (
+        Array.isArray(value.workspaces) &&
+        (value.asides === undefined || Array.isArray(value.asides))
+      );
     case "telemetry_config":
       return typeof value.telemetryEnabled === "boolean";
     case "workspace_updated":
@@ -883,6 +901,7 @@ export function parseClientWsMessage(raw: Record<string, unknown>): ParseClientW
           ...(after !== undefined ? { after } : {}),
           ...(around !== undefined ? { around } : {}),
           ...(around && raw.peek === true && { peek: true as const }),
+          ...(raw.preload === true && { preload: true as const }),
           ...(optNumber(raw.limit) !== undefined ? { limit: optNumber(raw.limit) } : {}),
         },
       };

@@ -535,7 +535,10 @@ function AppShell() {
       if (!client.getState().connected) {
         void fetch("api/push/public-key")
           .then((r) => {
-            if (r.status === 401) location.assign(url);
+            if (r.status === 401) {
+              client.clearProvisionalSnapshot();
+              location.assign(url);
+            }
           })
           .catch(() => {});
       }
@@ -572,7 +575,7 @@ function AppShell() {
   }, [activeWsId, hasActiveWs, client, prefsAvailable]);
   const fallbackWsId = useServerSelector((s) => {
     if (s.workspaces.length === 0) return activeWsId;
-    if (activeWsId && s.workspaceIds.has(activeWsId)) return activeWsId;
+    if (activeWsId && (s.archiveDeferred || s.workspaceIds.has(activeWsId))) return activeWsId;
     let best = s.workspaces[0];
     let bestTime = best.lastMessageAt ?? best.createdAt;
     for (let i = 1; i < s.workspaces.length; i++) {

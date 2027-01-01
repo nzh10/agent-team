@@ -1026,10 +1026,86 @@
   animation: var(--motion-animation, spin) 0.9s linear infinite;
   flex-shrink: 0;
 }
-.history-cold-reveal .spinner {
-  transition: opacity var(--motion-fast) var(--ease-out);
-  @starting-style {
-    opacity: 0.65;
+.history-cold-skeleton {
+  flex-direction: column;
+  gap: 18px;
+  padding: 24px var(--chat-gutter-x);
+}
+.history-skeleton-bubbles {
+  width: min(100%, 560px);
+  display: grid;
+  gap: 20px;
+}
+.history-skeleton-user {
+  justify-self: end;
+  width: 36%;
+  height: 26px;
+  border-radius: var(--radius-sm);
+}
+.history-skeleton-agent {
+  width: 72%;
+  display: grid;
+  gap: 8px;
+  & > span {
+    height: 9px;
+    border-radius: var(--radius-sm);
+    &:last-child {
+      width: 62%;
+    }
+  }
+}
+.history-skeleton-user,
+.history-skeleton-agent > span {
+  background: color-mix(in srgb, var(--text-muted) 14%, transparent);
+}
+.history-syncing-pill {
+  position: absolute;
+  inset-block-start: 8px;
+  inset-inline: 0;
+  width: max-content;
+  margin-inline: auto;
+  z-index: var(--z-float);
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--overlay-fill);
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+  pointer-events: none;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .history-skeleton-user,
+  .history-skeleton-agent > span {
+    background-image: linear-gradient(
+      100deg,
+      transparent 35%,
+      color-mix(in srgb, var(--text-muted) 12%, transparent) 50%,
+      transparent 65%
+    );
+    background-size: 250% 100%;
+    animation: history-shimmer 2.8s ease-in-out infinite;
+  }
+  /* The reader's existing list stays mounted. Fade its rows in only if
+     it was showing a cold skeleton, without wrapping or moving them. */
+  .messages-content:has(> .history-cold-skeleton) {
+    opacity: 0.8;
+  }
+  .messages-content:has(> .message) {
+    transition: opacity var(--motion-fast) var(--ease-out);
+  }
+  .history-syncing-pill {
+    transition: opacity var(--motion-fast) var(--ease-out);
+    @starting-style {
+      opacity: 0;
+    }
+  }
+}
+@keyframes history-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0 0;
   }
 }
 .from-author {

@@ -75,7 +75,59 @@
     <title>YaAT</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <style>
+        html:has(.boot-shell) {
+          background: #f2f2f2;
+          --boot-bar: #e2e2e3;
+        }
+        html[data-theme="dark"]:has(.boot-shell) {
+          background: #141416;
+          --boot-bar: #252528;
+        }
+        .boot-shell {
+          position: fixed;
+          inset: 0;
+          display: grid;
+          place-items: center;
+          pointer-events: none;
+        }
+        .boot-chat {
+          display: grid;
+          gap: 10px;
+          width: min(70vw, 420px);
+          animation: boot-breathe 2.4s ease-in-out infinite alternate;
+        }
+        .boot-chat span {
+          height: 12px;
+          border-radius: 8px;
+          background: var(--boot-bar);
+        }
+        .boot-chat span:first-child {
+          width: 36%;
+          height: 22px;
+          justify-self: end;
+          margin-bottom: 8px;
+        }
+        .boot-chat span:last-child {
+          width: 65%;
+        }
+        @keyframes boot-breathe {
+          from {
+            opacity: 0.6;
+          }
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .boot-chat {
+            animation: none;
+          }
+        }
+      </style>
+      <div class="boot-shell" aria-hidden="true">
+        <div class="boot-chat"><span></span><span></span><span></span></div>
+      </div>
+    </div>
+    <link rel="stylesheet" crossorigin href="./src/fonts/noto-sans-sc-mono.css" />
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

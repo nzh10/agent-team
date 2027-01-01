@@ -2,14 +2,30 @@ import { useLayoutEffect, useState } from "react";
 import { Icon } from "../ui/Icon";
 import { RollingText } from "../ui/RollingText";
 
-export function ColdHistoryHint() {
+function useLoadingReveal(delay: number) {
   const [show, setShow] = useState(false);
   useLayoutEffect(() => {
-    const timer = setTimeout(() => setShow(true), 120);
+    const timer = setTimeout(() => setShow(true), delay);
     return () => clearTimeout(timer);
-  }, []);
-  return show ? (
-    <HistoryHint hasMore={false} loading={false} loaded={false} count={0} reveal />
+  }, [delay]);
+  return show;
+}
+
+export function ColdHistoryHint() {
+  return useLoadingReveal(150) ? (
+    <HistoryHint hasMore={false} loading={false} loaded={false} count={0} />
+  ) : null;
+}
+
+export function SyncingIndicator({ snapshotReady }: { snapshotReady: boolean }) {
+  return snapshotReady ? null : <SyncingPill />;
+}
+
+function SyncingPill() {
+  return useLoadingReveal(150) ? (
+    <div className="history-syncing-pill" role="status">
+      Syncing latest…
+    </div>
   ) : null;
 }
 
@@ -20,18 +36,24 @@ export function HistoryHint({
   loading,
   loaded,
   count,
-  reveal = false,
 }: {
   hasMore: boolean;
   loading: boolean;
   loaded: boolean;
   count: number;
-  reveal?: boolean;
 }) {
   if (!loaded) {
     return (
-      <div className={`history-hint history-loading${reveal ? " history-cold-reveal" : ""}`}>
-        <span className="spinner" /> Loading conversation…
+      <div className="history-hint history-cold-skeleton" role="status">
+        <div className="history-skeleton-bubbles" aria-hidden="true">
+          <span className="history-skeleton-user" />
+          <span className="history-skeleton-agent">
+            <span />
+            <span />
+            <span />
+          </span>
+        </div>
+        Loading conversation…
       </div>
     );
   }
@@ -73,12 +95,7 @@ export function JumpLoadingHint({
   around: boolean;
   onCancel: () => void;
 }) {
-  const [show, setShow] = useState(false);
-  useLayoutEffect(() => {
-    const timer = setTimeout(() => setShow(true), 120);
-    return () => clearTimeout(timer);
-  }, []);
-  if (!show) return null;
+  if (!useLoadingReveal(120)) return null;
   const counter = around ? label : String(loaded);
   return (
     <div className="jump-loading-pill" role="status" aria-live="polite">

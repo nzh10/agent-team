@@ -14,6 +14,8 @@ import {
   saveWorkspace,
 } from "./state";
 import { normalizeEvents } from "./stream-projection";
+import { summarizeMessages } from "./summary";
+import type { HistoryPage } from "./history-db";
 import type { AgentEntry, Message } from "./types";
 import type { Workspace } from "./workspace";
 
@@ -41,6 +43,13 @@ export interface WorkspaceLookup {
   all(): Workspace[];
   allIds(): string[];
   familyIdle?(workspace: Workspace): boolean;
+}
+
+export interface HistoryPageOptions {
+  before?: number | null;
+  after?: number | null;
+  around?: string | null;
+  limit: number;
 }
 
 /** Owns the pending save and the save-before-drop boundary for resident histories. */
@@ -122,13 +131,56 @@ export class HistoryResidency {
       );
     } catch (error) {
       // Leave it unloaded; saving an empty array would destroy the unreadable history.
-      console.error(`[state] ${ws.id}: history unreadable`, error);
-      const reason = error instanceof Error ? error.message : String(error);
-      this.reportError(`History of "${ws.name}" could not be read: ${reason}`);
+      this.reportUnreadableHistory(ws, error);
       return false;
     }
     this.onLoaded?.(ws);
     return true;
+  }
+
+  readPage(
+    ws: Workspace,
+    { before, after, around, limit }: HistoryPageOptions,
+  ): HistoryPage | undefined {
+    try {
+      const history = historyOf(this.baseDir);
+      const page = around
+        ? history.loadAround(ws.id, around, limit)
+        : after != null
+          ? history.loadAfter(ws.id, after, limit)
+          : before != null
+            ? history.loadBefore(ws.id, before, limit)
+            : history.loadTail(ws.id, limit);
+      const activeTasks = activeTasksForWorkspace(ws);
+      const pinnedIds = pinnedReplyIds(ws);
+      return {
+        ...page,
+        messages: summarizeMessages(
+          page.messages.map((msg) => prepareLoadedMessage(msg, activeTasks, pinnedIds)),
+          { agents: ws.agents, unreported: ws.projectLink?.unreported },
+        ),
+      };
+    } catch (error) {
+      this.reportUnreadableHistory(ws, error);
+      return undefined;
+    }
+  }
+
+  // The turn list consumes the full transcript but does not need it to be resident.
+  readTranscript<T>(ws: Workspace, project: (messages: Iterable<Message>) => T): T | undefined {
+    if (ws.messagesLoaded) return project(ws.getMessages());
+    try {
+      return project(historyOf(this.baseDir).readMessages(ws.id));
+    } catch (error) {
+      this.reportUnreadableHistory(ws, error);
+      return undefined;
+    }
+  }
+
+  private reportUnreadableHistory(ws: Workspace, error: unknown): void {
+    console.error(`[state] ${ws.id}: history unreadable`, error);
+    const reason = error instanceof Error ? error.message : String(error);
+    this.reportError(`History of "${ws.name}" could not be read: ${reason}`);
   }
 
   // Previewing a search hit must not make the entire archive resident.

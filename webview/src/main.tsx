@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { clearLocalTailSnapshot } from "./state/localTailSnapshot";
 import "./fonts/jetbrains-mono/regular/result.css";
 import "./fonts/jetbrains-mono/medium/result.css";
 import "./fonts/jetbrains-mono/semibold/result.css";
@@ -9,11 +10,6 @@ import "./fonts/jetbrains-mono/italic/result.css";
 import "./fonts/jetbrains-mono/medium-italic/result.css";
 import "./fonts/jetbrains-mono/semibold-italic/result.css";
 import "./fonts/jetbrains-mono/bold-italic/result.css";
-import "./fonts/noto-sans-sc-mono/regular/result.css";
-import "./fonts/noto-sans-sc-mono/medium/result.css";
-import "./fonts/noto-sans-sc-mono/semibold/result.css";
-import "./fonts/noto-sans-sc-mono/bold/result.css";
-import "./fonts/noto-sans-sc-mono/italic/result.css";
 import "./styles.css";
 
 // Vite serves the shell without the backend's login redirect. Browsers hide
@@ -22,7 +18,10 @@ if (import.meta.env.DEV && !new URLSearchParams(location.search).has("replay")) 
   const session = await fetch("./api/push/public-key", { signal: AbortSignal.timeout(3000) }).catch(
     () => null,
   );
-  if (session?.status === 401) location.replace("./login" + location.search);
+  if (session?.status === 401) {
+    clearLocalTailSnapshot();
+    location.replace("./login" + location.search);
+  }
 }
 
 navigator.serviceWorker?.addEventListener("message", (event: MessageEvent<{ type?: unknown }>) => {

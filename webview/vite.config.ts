@@ -17,6 +17,23 @@ export default defineConfig({
     previewProgram(),
     elkWorkerAlias(),
     bundleBudget(),
+    {
+      name: "styles-after-boot-shell",
+      apply: "build",
+      transformIndexHtml: {
+        order: "post",
+        handler(html) {
+          // Body stylesheets keep the module's first render styled without blocking
+          // the preceding inline boot shell from painting during the CSS downloads.
+          const stylesheets: string[] = [];
+          const shell = html.replace(/^([ \t]*<link rel="stylesheet"[^>]*>)\n/gm, (_, link) => {
+            stylesheets.push(link);
+            return "";
+          });
+          return shell.replace("  </body>", `${stylesheets.join("\n")}\n  </body>`);
+        },
+      },
+    },
     (() => {
       let resolvedOutDir = "";
       return {
@@ -66,6 +83,11 @@ export default defineConfig({
         codeSplitting: {
           includeDependenciesRecursively: false,
           groups: [
+            // Keep the CJK font rules cacheable across changes to the app stylesheet.
+            {
+              name: "noto-sans-sc-mono",
+              test: /[\\/]fonts[\\/]noto-sans-sc-mono\.css$/,
+            },
             // Keep shared routing and transcript rules cacheable across UI-only changes.
             {
               name: "conversation",

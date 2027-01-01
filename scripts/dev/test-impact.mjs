@@ -185,14 +185,15 @@ const owners = {
   sidebar: /^(sidebar-|palette-|quota|oauth-quota|gemini-|pwa|debugSnapshot)/,
   archive: /^(history|server-history|workspace-backup|summary)/,
   workspace:
-    /^(workspace-(?!backup)|server$|state|ws-router|client-store|recovery-|context-clear|lifecycle-|task|schedule-store$|components|dialog-|questions$|lazy-|ui$|agents-|add-agent|panel-actions|network-)/,
+    /^(workspace-(?!backup)|server$|state|ws-router|ws-two-phase-init|client-store|recovery-|context-clear|lifecycle-|task|schedule-store$|components|dialog-|questions$|lazy-|ui$|agents-|add-agent|panel-actions|network-)/,
   composer: /^(composer-|ime|attachment-)/,
   voice: /^voice/,
   selection: /^(multi-select|copy)/,
   board: /^(board-|issues|objectives|notes-|projects|project-|cross-project|server-projects)/,
   usage: /^(usage|telemetry)/,
   memory: /^memory-/,
-  reader: /^(chat-|markdown|diagram-|viewport|view-image|replayFixture|questions-card|turn-footer)/,
+  reader:
+    /^(chat-|markdown|diagram-|viewport|view-image|replayFixture|questions-card|turn-footer|transcript-retention-preload|graceful-loading)/,
   diff: /^(diff|git|dirs|files-panel|filesystem-)/,
   push: /^web-push$/,
   acp: /^(acp-|agy-|ccpa-)/,

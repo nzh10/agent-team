@@ -1,5 +1,5 @@
 import { agentPreview, userPreview } from "../../../shared/reply-preview";
-import { transcriptTurns } from "../../../shared/turns";
+import { isTurnInput } from "../../../shared/turns";
 import { parsePaletteQuery, parseSearchQuery } from "../../../shared/search-query";
 import {
   summarizeHistoryAfter,
@@ -21,7 +21,7 @@ import {
   type TurnDescriptor,
   type WorkspaceMessagesFrame,
 } from "../../../shared/ws-protocol";
-import type { HistoryResidency } from "../workspace/history-residency";
+import type { HistoryPageOptions, HistoryResidency } from "../workspace/history-residency";
 import { isEphemeralStreamEvent } from "../workspace/stream-projection";
 import type { ProjectManager } from "../project/manager";
 import {
@@ -89,40 +89,47 @@ export function workspaceMessagesFrame(
   asides?: WorkspaceMessagesFrame[],
   windowCursor?: { after?: number | null; around?: string | null },
 ): WorkspaceMessagesFrame {
-  const limit =
-    typeof requested === "number" && Number.isFinite(requested)
-      ? Math.min(200, Math.max(0, Math.trunc(requested)))
-      : 50;
-  const opts = {
-    agents: workspace.agents,
-    unreported: workspace.projectLink?.unreported,
-  };
-  const around = windowCursor?.around ?? null;
-  const after = windowCursor?.after ?? null;
+  const pageOpts = { ...windowCursor, before: cursor, limit: historyPageLimit(requested) };
+  const opts = { agents: workspace.agents, unreported: workspace.projectLink?.unreported };
+  const all = workspace.getMessages();
+  const page = pageOpts.around
+    ? summarizeHistoryAround(all, pageOpts.around, pageOpts.limit, opts)
+    : pageOpts.after != null
+      ? summarizeHistoryAfter(all, pageOpts.after, pageOpts.limit, opts)
+      : summarizeHistoryPage(all, cursor ?? Infinity, pageOpts.limit, opts);
+  return historyPageFrame(workspace, pageOpts, page, asides);
+}
+
+function historyPageLimit(requested?: number): number {
+  return typeof requested === "number" && Number.isFinite(requested)
+    ? Math.min(200, Math.max(0, Math.trunc(requested)))
+    : 50;
+}
+
+function historyPageFrame(
+  workspace: Workspace,
+  { around, after, before }: HistoryPageOptions,
+  {
+    messages,
+    hasMore,
+    hasNewer,
+  }: Pick<WorkspaceMessagesFrame, "messages" | "hasMore" | "hasNewer">,
+  asides?: WorkspaceMessagesFrame[],
+): WorkspaceMessagesFrame {
   const base = {
     type: "workspace_messages" as const,
     workspaceId: workspace.id,
     extensionUi: workspace.getExtensionUi(),
     pendingDialogs: workspace.getPendingDialogs(),
     ...(asides?.length ? { asides } : undefined),
+    messages,
   };
-  if (around) {
-    const page = summarizeHistoryAround(workspace.getMessages(), around, limit, opts);
-    return { ...base, ...page, around };
-  }
-  if (after != null) {
-    const page = summarizeHistoryAfter(workspace.getMessages(), after, limit, opts);
-    return { ...base, ...page, after };
-  }
-  const before = cursor ?? Infinity;
-  const page = summarizeHistoryPage(workspace.getMessages(), before, limit, opts);
-  return {
-    ...base,
-    ...page,
-    ...(before === Infinity ? { hasNewer: false } : undefined),
-    // Echoed so the client can distinguish a prepend from a newest-page resync.
-    before: before === Infinity ? null : before,
-  };
+  if (around) return { ...base, hasMore, hasNewer, around };
+  if (after != null) return { ...base, hasNewer, after };
+  // Echoed so the client can distinguish a prepend from a newest-page resync.
+  return before == null || before === Infinity
+    ? { ...base, hasMore, hasNewer: false, before: null }
+    : { ...base, hasMore, before };
 }
 
 export function messageDetailsFrame(
@@ -203,39 +210,63 @@ export class TranscriptWire {
   }
 
   listTurns(wsId: string, reqId: string): ServerWsMessage {
-    // load_messages has already established residency. Never wake an evicted archive.
     const workspace = this.registry.root(wsId);
-    const { inputs, replies } = transcriptTurns(
-      workspace?.messagesLoaded ? workspace.getMessages() : [],
-    );
     const anchors = new Set(
       this.registry.childrenOf(wsId).map((child) => child.aside?.anchorMessageId),
     );
-    const turns = inputs.map((input): TurnDescriptor => {
-      const reply = replies.get(input.id);
-      const from = input.from;
-      return {
-        inputId: input.id,
-        timestamp: input.timestamp,
-        senderName: from?.name,
-        senderRole: !from
-          ? "user"
-          : from.role === "peer"
-            ? from.chat
-              ? "chat"
-              : "lead"
-            : from.role === "panel"
-              ? undefined
-              : from.role,
-        userPreview: userPreview(input),
-        replyId: reply?.id,
-        replyTimestamp: reply?.timestamp,
-        agentId: reply?.agentId ?? undefined,
-        agentPreview: reply && agentPreview(reply),
-        hasAside: anchors.has(input.id) || (!!reply && anchors.has(reply.id)),
-      };
-    });
-    return { type: "turns_list", wsId, reqId, turns };
+    const turns =
+      workspace &&
+      this.residency.readTranscript(workspace, (messages) => {
+        const inputs: TurnDescriptor[] = [];
+        const replies = new Map<
+          string,
+          Pick<TurnDescriptor, "replyId" | "replyTimestamp" | "agentId" | "agentPreview">
+        >();
+        // Keep one row of lookahead for legacy local commands, not the full transcript.
+        let previous: Message | undefined;
+        const record = (message: Message, next?: Message) => {
+          if (isTurnInput(message, next)) {
+            const from = message.from;
+            inputs.push({
+              inputId: message.id,
+              timestamp: message.timestamp,
+              senderName: from?.name,
+              senderRole: !from
+                ? "user"
+                : from.role === "peer"
+                  ? from.chat
+                    ? "chat"
+                    : "lead"
+                  : from.role === "panel"
+                    ? undefined
+                    : from.role,
+              userPreview: userPreview(message),
+            });
+          } else if (message.kind === "agent" && !message.localCommand && message.replyTo) {
+            replies.set(message.replyTo, {
+              replyId: message.id,
+              replyTimestamp: message.timestamp,
+              agentId: message.agentId ?? undefined,
+              agentPreview: agentPreview(message),
+            });
+          }
+        };
+        for (const message of messages) {
+          if (previous) record(previous, message);
+          previous = message;
+        }
+        if (previous) record(previous);
+        return inputs.map((input) => {
+          const reply = replies.get(input.inputId);
+          return {
+            ...input,
+            ...reply,
+            hasAside:
+              anchors.has(input.inputId) || (!!reply?.replyId && anchors.has(reply.replyId)),
+          };
+        });
+      });
+    return { type: "turns_list", wsId, reqId, turns: turns ?? [] };
   }
 
   reply(msg: TranscriptRequest, workspace: Workspace | undefined): ServerWsMessage | undefined {
@@ -261,11 +292,8 @@ export class TranscriptWire {
       const message = this.residency.readFullMessage(workspace, msg.messageId);
       return message && messageDetailsFrame(workspace.id, message);
     }
-    if (!this.residency.load(workspace)) return;
-    const frame = workspaceMessagesFrame(workspace, msg.before, msg.limit, undefined, {
-      after: msg.after,
-      around: msg.around,
-    });
+    const frame = this.readFrame(workspace, msg);
+    if (!frame) return;
     if (!workspace.aside && this.registry.asideCount > 0) {
       const anchorIds = new Set(frame.messages.map((m) => m.id));
       const asideFrames: WorkspaceMessagesFrame[] = [];
@@ -279,14 +307,26 @@ export class TranscriptWire {
         if (child.isArchived && !isStreaming) {
           continue;
         }
-        if (!this.residency.load(child)) continue;
-        asideFrames.push(workspaceMessagesFrame(child, null, 200));
+        const childFrame = this.readFrame(child, { limit: 200 });
+        if (childFrame) asideFrames.push(childFrame);
       }
       if (asideFrames.length) {
         return { ...frame, asides: asideFrames };
       }
     }
     return frame;
+  }
+
+  private readFrame(
+    workspace: Workspace,
+    { before, after, around, limit }: Omit<HistoryPageOptions, "limit"> & { limit?: number },
+  ): WorkspaceMessagesFrame | undefined {
+    if (workspace.messagesLoaded) {
+      return workspaceMessagesFrame(workspace, before, limit, undefined, { after, around });
+    }
+    const opts = { before, after, around, limit: historyPageLimit(limit) };
+    const page = this.residency.readPage(workspace, opts);
+    return page && historyPageFrame(workspace, opts, page);
   }
 
   search(client: object, request: SearchRequest, reply: (frame: ServerWsMessage) => void): void {
