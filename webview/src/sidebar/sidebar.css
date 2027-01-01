@@ -1634,6 +1634,9 @@
 .row-menu-popover[popover] {
   width: min(225px, calc(100vw - 2 * var(--edge)));
 }
+.row-menu-popover[popover]:has(.reporting-action) {
+  width: min(268px, calc(100vw - 2 * var(--edge)));
+}
 @position-try --row-menu-above {
   inset-block: auto max(8px, calc(anchor(bottom) - 12px));
 }

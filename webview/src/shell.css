@@ -128,13 +128,13 @@ body[data-motion-off] {
 }
 .reporting-menu {
   transform-origin: top right;
-  width: min(264px, 100vw - 24px);
+  width: min(268px, 100vw - 24px);
   margin: 0;
   inset: calc(var(--app-offset, 0px) + env(safe-area-inset-top) + 48px) 12px auto auto;
   @supports (top: anchor(bottom)) {
     position-anchor: --report-trigger;
     top: calc(anchor(bottom) + 4px);
-    right: clamp(12px, anchor(right), 100vw - 276px);
+    right: clamp(12px, anchor(right), 100vw - 280px);
   }
   & .reporting-action {
     display: flex;
@@ -160,6 +160,7 @@ body[data-motion-off] {
     font-size: var(--fs-meta);
     color: var(--text-muted);
     line-height: 1.35;
+    text-wrap: pretty;
   }
 }
 /* Consume the spare left margin before moving the reading edge. Pinning

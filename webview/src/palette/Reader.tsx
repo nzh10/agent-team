@@ -9,21 +9,24 @@ import {
 import Markdown from "react-markdown";
 import { remarkGfm } from "../chat/markdown";
 import { indexIssues } from "../../../shared/board";
+import { findTurnPrompt } from "../../../shared/peek-summary";
 import { messageProse } from "../../../shared/reply-workflow";
 import type { FileView } from "../../../shared/repo-files";
 import type { QuotedComposerMessage } from "../composer/draftStore";
-import type { Message, SearchHit, Workspace } from "../domain/client";
+import type { SearchHit, Workspace } from "../domain/client";
 import { useServerClient, useServerSelector } from "../state/serverContext";
 import { copyText } from "../ui/copyText";
 import { CopyButton } from "../ui/CopyButton";
-import { Icon } from "../ui/Icon";
+import { formatFullDateTime, formatRelative } from "../ui/format";
+import { Icon, type IconName } from "../ui/Icon";
 import { workspaceStatus } from "../workspace/agents";
 import type { Row } from "./rows";
+import { SessionReader, type Exchange } from "./SessionReader";
 import { markTerms, HighlightedText } from "./Snippet";
 import { useStatusText } from "./status";
 import "./reader.css";
 
-export type Exchange = { message: Message; prompt?: Message };
+export type { Exchange } from "./SessionReader";
 interface Props {
   row: Row;
   status?: "quota" | "usage";
@@ -101,44 +104,91 @@ function fileUrl(hit: SearchHit) {
     );
 }
 
-function usePreview(hit: SearchHit | undefined, cache: Props["cache"]) {
+function usePreview(
+  hit: SearchHit | undefined,
+  session: Workspace | undefined,
+  skipSessionFetch: boolean,
+  cache: Props["cache"],
+) {
   const client = useServerClient();
   const url = hit && fileUrl(hit);
   const id =
-    hit && (!hit.kind || hit.kind === "said" || hit.kind === "aside") ? hit.messageId : undefined;
-  const ws = hit?.workspaceId;
-  const key = ws + "\0" + id;
-  const [data, setData] = useState<Exchange | FileView | null | undefined>(() =>
-    id ? cache.get(key) : undefined,
+    hit && (!hit.kind || hit.kind === "said" || hit.kind === "aside")
+      ? hit.messageId
+      : skipSessionFetch
+        ? undefined
+        : session?.lastExchange?.id;
+  const ws = hit?.workspaceId ?? session?.id;
+  const key = `${ws}\0${id}`;
+  const requestKey = url ?? key;
+  let local: Exchange | undefined;
+  let localComplete = false;
+  if (id && session?.messagesLoaded && !session.hasNewer) {
+    const index = session.messages.findIndex((m) => m.id === id);
+    const message = session.messages[index];
+    if (message && message.detail !== "summary") {
+      const prompt = message.kind === "agent" ? findTurnPrompt(session.messages, index) : undefined;
+      local = { message, prompt };
+      const expectsPrompt =
+        session.lastExchange?.kind === "agent" &&
+        session.lastExchange.id === id &&
+        !!session.lastExchange.prompt;
+      localComplete = !expectsPrompt || !!prompt || !session.hasMore;
+    }
+  }
+  // A held session row can get a new latest message without remounting the Reader.
+  const [result, setResult] = useState<{
+    key: string;
+    data: Exchange | FileView | null;
+    retries: number;
+  }>();
+  const cached = id ? cache.get(key) : undefined;
+  const currentResult = result?.key === requestKey ? result : undefined;
+  const streamingRetry = !!(
+    session &&
+    !skipSessionFetch &&
+    !cached &&
+    currentResult?.data &&
+    "message" in currentResult.data &&
+    currentResult.data.message.status === "streaming" &&
+    currentResult.retries < 3
   );
+  const fetched = cached ?? currentResult?.data;
+  const data = (localComplete ? local : fetched) ?? local;
+  const needsRequest = (localComplete ? local : fetched) === undefined || streamingRetry;
+  const delay = streamingRetry ? 1500 : session ? 140 : 100;
+  const retries = currentResult?.retries ?? 0;
   useEffect(() => {
-    if (data !== undefined || !ws || (!url && !id)) return;
+    if (!needsRequest || !ws || (!url && !id)) return;
     const controller = new AbortController();
+    const receive = (data: Exchange | FileView | null, nextRetries = 0) => {
+      if (!controller.signal.aborted) setResult({ key: requestKey, data, retries: nextRetries });
+    };
     let cancel: (() => void) | undefined;
     const timer = setTimeout(() => {
       if (url) {
         void fetch(url, { signal: controller.signal })
           .then(async (r) => (r.ok ? ((await r.json()) as FileView) : null))
-          .then(setData, () => {
-            if (!controller.signal.aborted) setData(null);
-          });
+          .then(receive, () => receive(null));
       } else if (id) {
-        if (!client.getState().connected) return setData(null);
+        const hitCache = cache.get(key);
+        if (hitCache) return receive(hitCache);
+        if (!client.getState().connected) return receive(null);
         cancel = client.peekMessage(ws, id, (message, prompt) => {
-          if (!message) return setData(null);
+          if (!message) return receive(null);
           const pair = { message, prompt };
           if (message.status !== "streaming") cache.set(key, pair);
-          setData(pair);
+          receive(pair, message.status === "streaming" ? retries + 1 : 0);
         });
       }
-    }, 100);
+    }, delay);
     return () => {
       clearTimeout(timer);
       controller.abort();
       cancel?.();
     };
-  }, [client, cache, data, id, key, url, ws]);
-  return { data, loading: !!(id || url) && data === undefined };
+  }, [client, cache, needsRequest, delay, id, key, requestKey, retries, url, ws]);
+  return { data, loading: !session && !!(id || url) && data === undefined };
 }
 
 // Remounted on selection, query or connection change. Never load a transcript page to read a hit.
@@ -156,48 +206,92 @@ export default function Reader({
 }: Props) {
   const statusText = useStatusText(status);
   const hit = "hit" in row ? row.hit : undefined;
-  const { data, loading } = usePreview(hit, cache);
+  const session = "session" in row ? row.session : undefined;
+  const activity = session ? workspaceStatus(session) : "idle";
+  const showActivity = !!(
+    session &&
+    (activity !== "idle" || session.reviewAssignments?.length || session.pendingReviewItems?.length)
+  );
+  const { data, loading } = usePreview(hit, session, showActivity, cache);
+  const sessionExchange = session && !showActivity && data && "message" in data ? data : undefined;
+  const sessionProse = sessionExchange ? messageProse(sessionExchange.message) : undefined;
+  const sessionReply = showActivity ? undefined : sessionProse || session?.lastPreview;
   const room = useServerSelector((s) => s.workspaces.find((w) => w.id === activeWsId));
   const source = useServerSelector((s) =>
     (hit?.kind === "aside" ? s.asides : s.workspaces).find((w) => w.id === hit?.workspaceId),
   );
-  const projectId =
-    "target" in row
-      ? row.projectId
-      : "session" in row
-        ? row.session.projectLink?.projectId
-        : undefined;
+  const projectId = "target" in row ? row.projectId : session?.projectLink?.projectId;
   const project = useServerSelector((s) => s.projects.find((p) => p.id === projectId));
   const issues = useServerSelector((s) => (projectId ? s.issues[projectId] : undefined));
   let title = row.group;
+  let icon: IconName = "search";
   let body = "";
   let prefix: ReactNode;
   let messageQuote: QuotedComposerMessage | undefined;
   let code = false;
-  if ("session" in row) {
-    const w = row.session;
-    title = w.name + " · " + workspaceStatus(w);
-    prefix = renderPreview(w, open, new Set());
-    const tasks = project?.objectives.flatMap((o) =>
-      "error" in o
-        ? []
-        : o.tasks
-            .filter((t) => t.session === w.id && (t.state === "doing" || t.state === "review"))
-            .map((t) => t.state + " · " + t.text),
-    );
-    body = [...(tasks ?? []), ...w.agents.map((a) => a.name + " · " + a.model), w.cwd].join("\n\n");
+  const archived = session && (session.archivedAt ?? project?.archivedAt) != null;
+  const sessionStatus = archived
+    ? "Archived"
+    : activity === "working"
+      ? "Working"
+      : activity === "waiting"
+        ? "Waiting"
+        : session?.hasTerminalFailure
+          ? "Failed"
+          : session?.awaitsUser
+            ? "Waiting"
+            : "Idle";
+  if (session) {
+    title = session.name;
+    icon = archived
+      ? "archive"
+      : session.aside || !session.projectLink
+        ? "aside"
+        : session.projectLink.role === "lead"
+          ? "lead"
+          : "agents";
+    body = session.cwd;
+    if (sessionExchange) {
+      const { message } = sessionExchange;
+      const agent = session.agents.find((a) => a.id === message.agentId);
+      messageQuote = {
+        sources: [
+          {
+            workspaceId: session.id,
+            messageId: message.id,
+            agentId: message.agentId,
+            from: message.from,
+            content: sessionReply ?? "",
+            agentName: agent?.name,
+            agentAvatar: agent?.avatar,
+            agentColor: agent?.color,
+          },
+        ],
+      };
+    }
   } else if ("target" in row) {
+    icon = "board";
     title = row.projectName + " · " + row.target.id;
     body = boardText(row, issues ?? [], project?.objectives ?? []);
   } else if ("action" in row) {
     const a = row.action;
+    icon = status === "quota" ? "stats" : status === "usage" ? "usage" : "bolt";
     title = status === "quota" ? "Quota" : a.label;
     body =
       statusText ?? [a.description, a.shortcut, room?.name, room?.cwd].filter(Boolean).join("\n\n");
   } else if ("scope" in row) {
+    icon = "folder";
     title = row.name;
     body = row.root ?? row.name;
   } else if (hit) {
+    icon =
+      hit.kind === "memory"
+        ? "memory"
+        : hit.kind === "aside"
+          ? "aside"
+          : hit.path || hit.kind === "file" || hit.kind === "note"
+            ? "files"
+            : "search";
     title = [hit.workspaceName, hit.path ?? hit.targetId, hit.line && "Line " + hit.line]
       .filter(Boolean)
       .join(" · ");
@@ -266,18 +360,33 @@ export default function Reader({
   const [count, setCount] = useState(0);
   const [failed, setFailed] = useState(false);
   const onReady = useEffectEvent(ready);
+  const sessionMetaKey = session
+    ? `${session.git?.branch ?? ""}\0${project?.name ?? ""}\0${session.agents.map((a) => `${a.name}:${a.model}`).join(",")}`
+    : "";
   useLayoutEffect(() => {
     if (loading || !content.current || statusText?.startsWith("Loading")) return;
     onReady();
     const marks = content.current.querySelectorAll("mark");
     setCount(marks.length);
-    const current = marks[cursor];
+    const index = Math.min(cursor, Math.max(0, marks.length - 1));
+    if (index !== cursor) setCursor(index);
+    const current = marks[index];
     if (!current) return;
     current.classList.add("current");
     current.scrollIntoView({ block: "center" });
     return () => current.classList.remove("current");
-  }, [loading, body, cursor, statusText]);
-  function passage() {
+  }, [
+    loading,
+    body,
+    cursor,
+    statusText,
+    sessionReply,
+    showActivity,
+    term,
+    sessionMetaKey,
+    project?.objectives,
+  ]);
+  function selectedPassage() {
     const selection = window.getSelection();
     if (
       selection &&
@@ -286,19 +395,48 @@ export default function Reader({
       content.current.contains(selection.focusNode)
     )
       return selection.toString();
+    return undefined;
+  }
+  function passage() {
+    const explicit = selectedPassage();
+    if (explicit) return explicit;
     const mark = content.current?.querySelector("mark.current");
     return (
       mark?.closest("pre,p,li,blockquote")?.textContent ||
-      ("session" in row ? content.current?.innerText : undefined) ||
+      (!showActivity ? sessionReply : undefined) ||
+      (session ? content.current?.innerText : undefined) ||
       body
     );
   }
+  const disabled =
+    loading ||
+    !(
+      body ||
+      sessionReply ||
+      sessionExchange?.prompt?.content ||
+      (session?.lastExchange?.kind === "agent" && session.lastExchange.prompt?.text)
+    );
   return (
     <>
       <header>
+        <Icon name={icon} className="reader-header-icon" />
         <strong className="clip" title={title}>
           {title}
         </strong>
+        {session && (
+          <>
+            <span className="reader-session-status" data-status={sessionStatus}>
+              <span className="reader-status-dot" aria-hidden="true" />
+              {sessionStatus}
+            </span>
+            {session.lastMessageAt != null && (
+              <span className="reader-recency" title={formatFullDateTime(session.lastMessageAt)}>
+                <Icon name="clock" />
+                {formatRelative(session.lastMessageAt)}
+              </span>
+            )}
+          </>
+        )}
         {count > 1 && (
           <>
             <span className="tnum">
@@ -318,8 +456,17 @@ export default function Reader({
           </>
         )}
       </header>
-      <div className="reader-body" ref={content}>
-        {loading ? (
+      <div className={session ? "reader-body reader-body-session" : "reader-body"} ref={content}>
+        {session ? (
+          <SessionReader
+            workspace={session}
+            project={project}
+            exchange={sessionExchange}
+            reply={sessionReply}
+            term={term}
+            activityPreview={showActivity ? renderPreview(session, open, new Set()) : undefined}
+          />
+        ) : loading ? (
           "Loading…"
         ) : (
           <>
@@ -348,7 +495,7 @@ export default function Reader({
       <div className="reader-actions">
         {failed && <span role="status">Composer unavailable</span>}
         <CopyButton
-          disabled={loading || !body}
+          disabled={disabled}
           copy={async (signal) => {
             if (!(await copyText(passage()))) throw new Error("Copy failed");
             if (!signal.aborted) copied();
@@ -357,16 +504,19 @@ export default function Reader({
         {activeWsId && !("action" in row) && (
           <button
             className="btn-inline"
-            disabled={loading || !body}
+            disabled={disabled}
             onClick={() => {
-              if (
-                !quote(
-                  messageQuote ??
-                    "> " +
-                      (title + "\n" + (hit?.memory ? body : passage())).replaceAll("\n", "\n> "),
-                )
-              )
-                setFailed(true);
+              const explicit = selectedPassage();
+              const payload =
+                !explicit && messageQuote
+                  ? messageQuote
+                  : "> " +
+                    (
+                      title +
+                      "\n" +
+                      (hit?.memory && !explicit ? body : (explicit ?? passage()))
+                    ).replaceAll("\n", "\n> ");
+              if (!quote(payload)) setFailed(true);
             }}
           >
             Quote to current session

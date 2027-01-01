@@ -301,11 +301,6 @@ export function UsageDashboard({ onClose, onSelectWorkspace, workspaces }: Dashb
   const canBoxCapture = useBoxCaptureAvailable();
   const activeSource = tab === "memory" ? memoryData : data;
   const partialTitle = `${activeSource?.incompleteSources ?? 0} source(s) unavailable or partially read`;
-  const scanChip = (
-    <span className="bp-chip warn" role="status">
-      Scan pending
-    </span>
-  );
   return createPortal(
     <div
       ref={exitPanel}
@@ -328,31 +323,31 @@ export function UsageDashboard({ onClose, onSelectWorkspace, workspaces }: Dashb
             options={TABS}
             onChange={selectTab}
           />
-          {activeSource && (activeSource.sourcesPending || activeSource.incompleteSources > 0) && (
-            <span className="bp-statuses">
-              {activeSource.sourcesPending && scanChip}
-              {activeSource.incompleteSources > 0 && (
-                <span className="bp-chip warn" title={partialTitle}>
-                  {activeSource.incompleteSources} partial{" "}
-                  {activeSource.incompleteSources === 1 ? "source" : "sources"}
-                </span>
-              )}
-            </span>
-          )}
-          <SegmentedControl
-            className="usage-range"
-            label="Range"
-            value={customOpen || typeof range !== "string" ? "Custom" : range}
-            options={RANGES}
-            onChange={(next) => {
-              setCustomOpen(next === "Custom");
-              if (next !== "Custom") {
-                setFromDate(NaN);
-                setThroughDate(NaN);
-                apply({ range: next });
-              }
-            }}
-          />
+          <div className="usage-filter-strip">
+            <SegmentedControl
+              className="usage-range"
+              label="Range"
+              value={customOpen || typeof range !== "string" ? "Custom" : range}
+              options={RANGES}
+              onChange={(next) => {
+                setCustomOpen(next === "Custom");
+                if (next !== "Custom") {
+                  setFromDate(NaN);
+                  setThroughDate(NaN);
+                  apply({ range: next });
+                }
+              }}
+            />
+            {tab === "chat" && (
+              <SegmentedControl
+                className="usage-channel"
+                label="Vendor"
+                value={st.vendor}
+                options={channelOptions}
+                onChange={selectVendor}
+              />
+            )}
+          </div>
           {customOpen && (
             <form
               className="usage-custom-range"
@@ -382,15 +377,6 @@ export function UsageDashboard({ onClose, onSelectWorkspace, workspaces }: Dashb
                 Apply
               </button>
             </form>
-          )}
-          {tab === "chat" && (
-            <SegmentedControl
-              className="usage-channel"
-              label="Vendor"
-              value={st.vendor}
-              options={channelOptions}
-              onChange={selectVendor}
-            />
           )}
           <div className="usage-head-actions">
             <span className="usage-load-state" role="status" aria-live="polite" aria-atomic="true">
@@ -431,6 +417,21 @@ export function UsageDashboard({ onClose, onSelectWorkspace, workspaces }: Dashb
           </div>
         </header>
         <div className="usage-scroll" aria-busy={fetching || (keys.ready !== url && !isFailed)}>
+          {activeSource && (activeSource.sourcesPending || activeSource.incompleteSources > 0) && (
+            <div className="usage-status-bar">
+              <Icon name="alert" />
+              {activeSource.sourcesPending && <span role="status">Scan pending</span>}
+              {activeSource.sourcesPending && activeSource.incompleteSources > 0 && (
+                <span aria-hidden="true">·</span>
+              )}
+              {activeSource.incompleteSources > 0 && (
+                <span title={partialTitle}>
+                  {activeSource.incompleteSources} partial{" "}
+                  {activeSource.incompleteSources === 1 ? "source" : "sources"}
+                </span>
+              )}
+            </div>
+          )}
           {!hasActiveData && (
             <div className="bp-empty">
               <p role="status">{emptyText}</p>

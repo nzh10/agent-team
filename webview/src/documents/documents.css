@@ -465,6 +465,23 @@
   border-bottom: 1px solid var(--border-strong);
   font-size: var(--fs-meta);
 }
+@media (max-width: 768px), (max-height: 500px) {
+  .html-preview-banner {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    white-space: nowrap;
+    gap: 6px;
+    padding: 4px 10px;
+    &::-webkit-scrollbar {
+      display: none;
+    }
+    & > * {
+      flex: none;
+    }
+  }
+}
 .html-preview-stage {
   flex: 1 1 auto;
   min-height: 0;

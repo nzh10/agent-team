@@ -620,6 +620,12 @@ button.usage-legend-btn[aria-pressed="true"],
   }
   .usage-chart-head {
     min-height: 0;
+    gap: 6px 8px;
+    margin-bottom: 6px;
+    & .segmented > button {
+      min-height: 28px;
+      padding: 2px 8px;
+    }
   }
   .usage-kpi:nth-child(3) {
     grid-column: 1 / -1;
@@ -635,17 +641,16 @@ button.usage-legend-btn[aria-pressed="true"],
   }
   .usage-spot-chip,
   button.usage-legend-btn {
-    min-height: 32px;
+    min-height: 30px;
   }
   .usage-legend {
-    flex-wrap: wrap;
-    overflow-x: visible;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
     min-height: 0;
-    gap: 4px 10px;
+    gap: 8px;
     & li {
-      flex: 0 1 auto;
-      max-width: 100%;
-      min-width: 0;
+      flex: none;
     }
   }
   .usage-rank-columns,

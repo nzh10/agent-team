@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Workspace } from "../domain/client";
 import { productionRoot } from "../ui/builds";
 import { Icon } from "../ui/Icon";
+import { SegmentedControl } from "../ui/SegmentedControl";
 import { readSetting, writeSetting } from "../workspace/viewSettings";
 import { SidePanel } from "./SidePanel";
 import type { useWorkspacePanels } from "./useWorkspacePanels";
@@ -93,21 +94,22 @@ export function VerificationPanel({
   selectTab: ReturnType<typeof useWorkspacePanels>["selectVerificationTab"];
 }) {
   return (
-    <SidePanel title="Verify" subtitle={workspace.name} {...chrome}>
-      <div className="verification-tabs">
-        <button
-          className="btn-inline"
-          aria-pressed={!shell}
-          onClick={() => selectTab("verification")}
-        >
-          <Icon name="globe" />
-          Preview
-        </button>
-        <button className="btn-inline" aria-pressed={shell} onClick={() => selectTab("terminal")}>
-          <Icon name="input" />
-          WebShell
-        </button>
-      </div>
+    <SidePanel
+      title="Verify"
+      subtitle={workspace.name}
+      {...chrome}
+      actions={
+        <SegmentedControl<"verification" | "terminal">
+          label="Verification mode"
+          value={shell ? "terminal" : "verification"}
+          options={[
+            { value: "verification", label: "Preview" },
+            { value: "terminal", label: "WebShell" },
+          ]}
+          onChange={selectTab}
+        />
+      }
+    >
       {shell ? (
         workspace.archivedAt ? (
           <p className="verification-hint">Restore this workspace to open a shell.</p>

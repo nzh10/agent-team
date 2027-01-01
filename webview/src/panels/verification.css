@@ -1,18 +1,9 @@
-.verification-tabs,
 .verification-address {
   display: flex;
   align-items: center;
   gap: var(--space-1);
   padding: var(--space-1) var(--space-2);
   border-bottom: 1px solid var(--border);
-}
-.verification-tabs .btn-inline {
-  min-height: var(--hit-control);
-  color: var(--text-muted);
-  &[aria-pressed="true"] {
-    color: var(--accent-text);
-    background: var(--accent-soft);
-  }
 }
 .verification-address input {
   flex: 1;

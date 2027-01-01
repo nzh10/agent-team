@@ -80,9 +80,9 @@ it.each([
     await expect.element(chip).toHaveTextContent("10% / 500k3");
     const popover = page.getByRole("dialog", { name: "Reply context and memory" });
     await chip.click();
-    await expect.element(popover.getByText(/50.000 \/ 500.000 tokens/)).toBeVisible();
+    await expect.element(popover.getByText(/50[,.]000/)).toBeVisible();
     await expect.element(popover.getByText("est.", { exact: true })).toBeVisible();
-    await expect.element(popover.getByText("10%", { exact: true })).toBeVisible();
+    expect(popover.element().textContent).not.toMatch(/500[,.]000/);
     for (const label of [
       "Memory",
       "3 active",

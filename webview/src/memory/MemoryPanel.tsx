@@ -362,18 +362,26 @@ export function MemoryPanel({
     return () => controller.abort();
   }, [ready, refreshToken, refreshVersion]);
 
+  const validSummary =
+    summary?.workspaceId === workspaceId &&
+    (!selectedAgentId || summary.agents.some((agent) => agent.agentId === selectedAgentId))
+      ? summary
+      : null;
+  const selectedAgentInfo = agents.find((a) => a.id === selectedAgentId) ?? agents[0] ?? null;
+  const serverAgent =
+    validSummary?.agents.find((a) => a.agentId === (selectedAgentInfo?.id ?? selectedAgentId)) ??
+    validSummary?.agents[0] ??
+    null;
+  const liveContextTokens =
+    (selectedAgentInfo ? selectedAgentInfo.context : serverAgent?.liveContext)?.tokens ?? null;
+
   return (
     <div className="mem-root">
       <SessionTokenSection
         agents={agents}
         selectedAgentId={selectedAgentId}
         onSelectAgent={setAgentId}
-        summary={
-          summary?.workspaceId === workspaceId &&
-          (!selectedAgentId || summary.agents.some((agent) => agent.agentId === selectedAgentId))
-            ? summary
-            : null
-        }
+        summary={validSummary}
         loading={summaryLoading}
         error={summaryError}
         onRetry={() => setRetry((value) => value + 1)}
@@ -398,6 +406,7 @@ export function MemoryPanel({
             key={JSON.stringify([workspaceId, selectedAgentId])}
             workspaceId={workspaceId}
             agentId={selectedAgentId}
+            liveContextTokens={liveContextTokens}
             refreshVersion={ready ? refreshVersion + refreshToken : null}
             summaryRevision={summaryRevision}
             onCardsChanged={refreshCards}

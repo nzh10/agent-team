@@ -1,28 +1,13 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import type { QuotaRow, QuotaState } from "../../../shared/quota";
+import type { QuotaState } from "../../../shared/quota";
 import { Icon } from "../ui/Icon";
 import { SidebarPopover } from "./SidebarPopover";
-import { GOOGLE_AI_ULTRA, quotaRowLabels, remaining } from "../ui/quota";
+import { GOOGLE_AI_ULTRA, quotaIcon, quotaRowLabels, remaining } from "../ui/quota";
 import "./QuotaPanel.css";
 
 const LazyQuotaDetails = lazy(() =>
   import("./QuotaDetails").then((m) => ({ default: m.QuotaDetails })),
 );
-
-function quotaIcon(row: QuotaRow) {
-  switch (row.provider) {
-    case "native-codex":
-    case "openai-codex":
-      return "codex";
-    case "kimi-coding":
-      return "kimi";
-    case GOOGLE_AI_ULTRA:
-      return "google";
-    case "antigravity-acp":
-      if (/gemini/i.test(row.name)) return "gemini";
-      if (/claude/i.test(row.name)) return "claude";
-  }
-}
 
 const ARC = "M6.44 31.9A19 19 0 1 1 37.56 31.9";
 

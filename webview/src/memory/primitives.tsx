@@ -67,7 +67,7 @@ export function Disclosure({
   onExpand,
 }: {
   label: ReactNode;
-  icon: IconName;
+  icon?: IconName;
   children: ReactNode;
   className?: string;
   defaultOpen?: boolean;
@@ -85,7 +85,7 @@ export function Disclosure({
           setOpen(!open);
         }}
       >
-        <Icon name={icon} />
+        {icon && <Icon name={icon} />}
         <span>{label}</span>
         <Icon className="mem-caret" name="chevron" />
       </button>

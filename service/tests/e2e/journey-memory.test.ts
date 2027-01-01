@@ -95,9 +95,16 @@ it("recalls the authored note without learning the highlighted reply", async () 
       await page.getByRole("button", { name: "Memory", exact: true }).last().click();
       const section = page.getByRole("region", { name: "Session memory" });
       await section.getByRole("button", { name: "Session Memory" }).click();
-      await section.getByRole("button", { name: /Injected/ }).waitFor({ state: "hidden" });
+      await section
+        .getByRole("button", { name: /Injected in session/ })
+        .waitFor({ state: "hidden" });
       await section.getByRole("button", { name: "Session Memory" }).click();
-      await section.getByText("Injected").click();
+      await section.getByRole("button", { name: /Turn history/ }).click();
+      await section
+        .locator(".mem-trace-turn")
+        .first()
+        .getByText("Injected", { exact: true })
+        .click();
       await section.getByRole("button", { name: "Session Block" }).click();
       await section.getByRole("button", { name: "Blocked in session 1" }).waitFor();
       expect(memory.listCards().cards[0]).toMatchObject({ status: "active", version: 1 });
@@ -336,6 +343,7 @@ it("shows acknowledged version changes and session blocks on an owned Codex thre
       await deliver();
       await page.getByRole("button", { name: "Memory", exact: true }).last().click();
       const section = page.getByRole("region", { name: "Session memory" });
+      await section.getByRole("button", { name: /Turn history/ }).click();
       await section.getByRole("button", { name: /Updated.*Review policy.*Replaces v1/ }).click();
       await section
         .locator(".mem-trace-turn")

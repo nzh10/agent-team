@@ -5,10 +5,21 @@
 .usage-page .bp-head {
   flex-wrap: wrap;
 }
-.usage-page .bp-chip.warn {
+.usage-filter-strip {
+  display: contents;
+}
+.usage-status-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 18px;
+  font-size: var(--fs-meta);
   color: var(--warning);
-  background: var(--warning-soft);
-  border-color: transparent;
+  & .icon {
+    width: 13px;
+    height: 13px;
+    flex: none;
+  }
 }
 .usage-custom-range {
   display: flex;
@@ -54,35 +65,129 @@
     height: var(--app-height, 100dvh);
     max-height: none;
   }
-  .usage-head {
-    padding-inline: var(--space-3);
+  .board-page.usage-page .bp-head.usage-head {
+    gap: var(--space-1) var(--space-2);
+    padding: var(--space-1) var(--space-3) 0;
+    &::after {
+      content: none;
+    }
+    & > .bp-name {
+      margin-left: 0;
+    }
+    & .usage-tab {
+      order: 1;
+      & > button {
+        min-height: 28px;
+        padding: 2px 9px;
+      }
+    }
+    & .usage-head-actions {
+      order: 2;
+    }
+    & .usage-filter-strip {
+      order: 4;
+      flex: 1 0 100%;
+      display: flex;
+      flex-wrap: nowrap;
+      align-items: center;
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      scrollbar-width: none;
+      gap: 6px;
+      padding: 4px var(--space-3);
+      margin-inline: calc(-1 * var(--space-3));
+      border-top: 1px solid var(--glass-divider);
+      background: color-mix(in srgb, var(--glass-well) 45%, transparent);
+      &::-webkit-scrollbar {
+        display: none;
+      }
+      & .segmented {
+        flex: none;
+        max-width: none;
+        overflow: visible;
+        padding: 0;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+        gap: 2px;
+        & > button {
+          min-height: 28px;
+          padding: 2px 7px;
+          border-radius: var(--radius-sm);
+          &::after {
+            inset: -4px 0;
+          }
+        }
+        & .segmented-thumb {
+          inset-block: 0;
+          border: 0;
+          border-radius: var(--radius-sm);
+          background: var(--accent-soft);
+          box-shadow: none;
+        }
+        &:not(.has-thumb) > button[aria-pressed="true"] {
+          background: var(--accent-soft);
+        }
+      }
+      & .usage-range:has(+ .usage-channel) {
+        padding-inline-end: 8px;
+        margin-inline-end: 2px;
+        border-inline-end: 1px solid var(--glass-divider);
+      }
+    }
+    & .usage-custom-range {
+      order: 5;
+      flex-basis: 100%;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+      align-items: end;
+      gap: 6px;
+      padding: 6px 0 var(--space-2);
+      & label {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 2px;
+        min-width: 0;
+        font-size: var(--fs-tag);
+      }
+      & input {
+        width: 100%;
+        min-width: 0;
+        font-size: var(--fs-meta);
+      }
+      & button {
+        min-height: 30px;
+      }
+    }
   }
-  .usage-page .bp-head .usage-tab {
-    order: 2;
-  }
-  .usage-page .bp-head :is(.bp-statuses, .usage-head-actions) {
-    order: 3;
-  }
-  .usage-page .bp-head .usage-range {
-    order: 4;
-  }
-  .usage-page .bp-head .usage-custom-range {
-    order: 5;
-    flex-basis: 100%;
-  }
-  .usage-page .bp-head .usage-channel {
-    order: 6;
+  .usage-status-bar {
+    padding: 5px var(--space-3);
   }
 }
 
 @media (width < 600px) {
-  .usage-page .bp-head .usage-head-actions {
-    order: 2;
-    margin-right: calc(-1 * var(--space-3));
+  .board-page.usage-page .bp-head.usage-head .usage-head-actions {
+    margin-right: calc(-1 * var(--space-2));
     flex: 1 1 min-content;
     justify-content: flex-end;
     & .usage-load-state {
       white-space: normal;
+    }
+  }
+}
+
+@media (width < 400px) {
+  .board-page.usage-page .bp-head.usage-head {
+    gap: var(--space-1) 6px;
+    & .usage-tab > button {
+      padding: 2px 7px;
+    }
+    & .usage-head-actions {
+      gap: 2px;
+      & .side-panel-btn {
+        width: 34px;
+        height: 34px;
+      }
     }
   }
 }

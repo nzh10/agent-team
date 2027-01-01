@@ -12,22 +12,124 @@
       }
     }
   }
-  & .mem-trace-metrics,
+  & .mem-session-impact {
+    display: grid;
+    gap: 6px;
+    padding: 8px 10px;
+    margin-bottom: var(--space-1);
+    border-radius: var(--radius);
+    background: var(--glass-well);
+    font-size: var(--fs-meta);
+  }
+  & .mem-session-impact-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 4px 10px;
+  }
+  & .mem-session-impact-count strong {
+    color: var(--text-strong);
+    font-weight: 600;
+  }
+  & .mem-session-impact-share {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    & strong {
+      color: var(--text-strong);
+      font-weight: 600;
+      &[data-level="warn"] {
+        color: var(--warning);
+      }
+      &[data-level="high"] {
+        color: var(--error);
+      }
+    }
+  }
+  & .mem-session-impact-meter {
+    height: 3px;
+    & > span {
+      background: var(--accent);
+      &[data-level="warn"] {
+        background: var(--warning);
+      }
+      &[data-level="high"] {
+        background: var(--error);
+      }
+    }
+  }
+  & .mem-trace-history > .mem-fold-body > div,
+  & .mem-injected-group > .mem-fold-body > div {
+    padding-inline-start: var(--space-2);
+  }
+  & .mem-fold:has(.mem-row-label) > span {
+    flex: 1;
+    min-width: 0;
+  }
+  & .mem-row-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    width: 100%;
+  }
+  & .mem-row-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-inline-start: auto;
+    padding-inline-start: 6px;
+    font-size: var(--fs-meta);
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  & .mem-subgroup {
+    display: grid;
+    gap: 2px;
+    padding-block: 4px;
+    & + .mem-subgroup {
+      margin-top: 4px;
+      padding-top: 8px;
+      border-top: 1px solid var(--glass-divider);
+    }
+  }
+  & .mem-subgroup-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: 2px 2px 4px;
+    font-size: var(--fs-meta);
+    color: var(--text-muted);
+  }
+  & .mem-subgroup-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  & .mem-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex: none;
+    &[data-kind="added"] {
+      background: var(--success);
+    }
+    &[data-kind="carried"] {
+      background: var(--text-muted);
+    }
+  }
+  & .mem-inline-pager {
+    padding-top: 6px;
+    gap: var(--space-2);
+  }
   & .mem-entry-title {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-1) var(--space-2);
   }
-  & .mem-trace-metrics {
-    padding-block: var(--space-1);
-    & > span {
-      display: inline-flex;
-      align-items: center;
-      gap: var(--space-1);
-    }
-  }
-  & .mem-trace-metrics .icon,
   & .mem-entry-title .icon {
     width: 1em;
     height: 1em;

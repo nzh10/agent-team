@@ -224,10 +224,18 @@
   display: flex;
   align-items: center;
   gap: 4px 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  min-width: 0;
   padding-left: 4px;
   font-size: var(--fs-meta);
+  & .role-tag {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   & .panel-btn {
+    flex: none;
     margin-left: auto;
     min-height: var(--hit-row);
     padding-inline: 8px;
@@ -236,6 +244,7 @@
     background: transparent;
     border-color: transparent;
     font-weight: 500;
+    white-space: nowrap;
   }
 }
 .side-panel-titles {

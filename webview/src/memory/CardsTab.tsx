@@ -156,7 +156,7 @@ export function CardsTab({ refreshVersion, onDataChanged }: CardsTabProps) {
   const [newProject, setNewProject] = useState("");
   const [newCore, setNewCore] = useState(false);
 
-  const pageSize = 40;
+  const pageSize = 10;
 
   const loadList = useCallback(
     async (signal?: AbortSignal) => {
@@ -913,15 +913,16 @@ export function CardsTab({ refreshVersion, onDataChanged }: CardsTabProps) {
                     aria-expanded={isSelected}
                     onClick={() => void selectCard(isSelected ? null : card.id)}
                   >
-                    <span className="mem-card-track">
-                      <Icon name={card.track === "fact" ? "diamond" : "sliders"} />
-                      {card.track === "fact" ? "Fact" : "Behavior"}
+                    <span className="mem-card-head">
+                      <span className="mem-card-title">{headline}</span>
                       <Icon name="chevron" className="mem-caret" />
                     </span>
-                    {card.title.trim() && <span className="mem-card-title">{headline}</span>}
-                    <span className="mem-card-snippet">{card.content}</span>
+                    {card.title.trim() && <span className="mem-card-snippet">{card.content}</span>}
                     <span className="mem-card-row-meta">
-                      <ProjectScope card={card} />
+                      <span className="mem-card-track-label">
+                        {card.track === "fact" ? "Fact" : "Behavior"}
+                      </span>
+                      {card.projectScope && <ProjectScope card={card} />}
                       {card.alwaysOnCore && (
                         <span className="mem-meta-tag">
                           <StatusGlyph icon="pin" label="Core" />
@@ -932,20 +933,13 @@ export function CardsTab({ refreshVersion, onDataChanged }: CardsTabProps) {
                           <StatusGlyph icon="lock" label="Protected" />
                         </span>
                       )}
-                      {card.status === "archived" && (
-                        <span className="mem-meta-tag">
-                          <Icon name="archive" />
-                          Archived
-                        </span>
-                      )}
+                      {card.status === "archived" && <span className="mem-meta-tag">Archived</span>}
                       {card.lineageCount > 0 && (
-                        <span className="mem-meta-tag tnum">
-                          <Icon name="branch" />
+                        <span className="mem-card-meta-text tnum">
                           {card.lineageCount} {card.lineageCount === 1 ? "source" : "sources"}
                         </span>
                       )}
                       <span className="mem-card-date tnum" title={date.label}>
-                        <Icon name="clock" />
                         {date.text}
                       </span>
                     </span>

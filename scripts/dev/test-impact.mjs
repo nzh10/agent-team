@@ -182,7 +182,7 @@ function consumers(graph, file, stopAtShell) {
 
 // Units have one primary tag. Explicit domain mappings can add secondary tags.
 const owners = {
-  sidebar: /^(sidebar-|quota|oauth-quota|gemini-|pwa|debugSnapshot)/,
+  sidebar: /^(sidebar-|palette-|quota|oauth-quota|gemini-|pwa|debugSnapshot)/,
   archive: /^(history|server-history|workspace-backup|summary)/,
   workspace:
     /^(workspace-(?!backup)|server$|state|ws-router|client-store|recovery-|context-clear|lifecycle-|task|schedule-store$|components|dialog-|questions$|lazy-|ui$|agents-|add-agent|panel-actions|network-)/,

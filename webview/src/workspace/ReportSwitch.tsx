@@ -20,7 +20,7 @@ export function ReportingAction({ link, onSet }: ReportingProps) {
             ? link.isolated
               ? "Reporting limits access to the assigned task"
               : "Enables board and issue edits"
-            : "Cancels pending lead assignments, retries and reviews"}
+            : "Cancels pending assignments, retries and reviews"}
         </small>
       </span>
     </button>

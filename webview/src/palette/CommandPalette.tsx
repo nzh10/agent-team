@@ -960,9 +960,11 @@ export default function CommandPalette({
                 title={room?.name ?? "Search in a session"}
                 onClick={() => pick("session")}
               >
-                <span className="clip">
-                  {within ? (room?.name ?? "Session unavailable") : "In session"}
-                </span>
+                {within ? (
+                  <span className="clip">{room?.name ?? "Session unavailable"}</span>
+                ) : (
+                  "In session"
+                )}
                 <Icon name="chevronDown" />
               </button>
             )}
@@ -1254,7 +1256,6 @@ export default function CommandPalette({
         )}
         {home && !focusSearch && usageAction && (
           <MobileStatus
-            pending={needs.length}
             open={() => {
               trackChoice("usage");
               onClose();
@@ -1380,7 +1381,16 @@ function QuickRow({
       )}
       {(() => {
         const label = reviewTagLabel(ws);
-        return label ? <span className="review-tag">{label}</span> : null;
+        if (!label) return null;
+        const short =
+          ws.reviewStatus?.state === "active"
+            ? `Review ${ws.reviewStatus.round}/${ws.reviewStatus.maxRounds}`
+            : label;
+        return (
+          <span className="review-tag" title={label}>
+            {short}
+          </span>
+        );
       })()}
       {!!ws.unread && (
         <span role="img" className="attention-badge" aria-label={`${ws.unread} unread`}>

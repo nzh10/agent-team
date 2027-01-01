@@ -2,8 +2,10 @@ import { useState, useEffect } from "react";
 import type { UsageOverviewResponse } from "../../../shared/usage";
 import { indexIssues } from "../../../shared/board";
 import { useServerSelector } from "../state/serverContext";
+import { Icon } from "../ui/Icon";
 import { workspaceStatus } from "../workspace/agents";
 import {
+  quotaIcon,
   quotaRowLabels,
   remaining,
   windowLabel,
@@ -12,30 +14,49 @@ import {
   GOOGLE_AI_ULTRA,
 } from "../ui/quota";
 
-export function MobileStatus({ open, pending }: { open: () => void; pending: number }) {
+export function MobileStatus({ open }: { open: () => void }) {
   const rows = useServerSelector((s) => s.quota?.rows);
   const available = rows?.filter(
     (r) => r.availability === "available" && r.windows.length && !isQuotaStale(r, Date.now()),
   );
   const row = available?.find((r) => r.active) ?? available?.[0];
   const window = row?.windows.reduce((a, b) => (a.usedPct > b.usedPct ? a : b));
+  const icon = row ? quotaIcon(row) : undefined;
+  const left = window ? remaining(window.usedPct) : null;
+  const win = window ? windowLabel(window.label) : null;
+  const summary =
+    row && left && win ? `${quotaRowLabels([row])[0]} · ${win} ${left.text}% left` : "Usage";
+
   return (
     <button
       type="button"
-      className="btn-inline btn-quiet clip palette-status"
+      className="btn-inline btn-quiet palette-status"
       aria-label="Open Usage"
+      title={summary}
       onClick={open}
     >
-      <span className="clip">
-        {row && window
-          ? quotaRowLabels([row])[0] +
-            " · " +
-            windowLabel(window.label) +
-            " " +
-            remaining(window.usedPct).text +
-            "% left"
-          : "Usage · " + pending + " pending"}
-      </span>
+      {icon ? (
+        <img
+          className="quota-logo palette-status-logo"
+          alt=""
+          src={`icons/quota/${icon}.svg`}
+          draggable={false}
+        />
+      ) : (
+        <Icon name="usage" />
+      )}
+      {left && win ? (
+        <span className="palette-status-meta tnum">
+          <span>{win}</span>
+          <span aria-hidden="true">·</span>
+          <strong className="palette-status-pct" data-tone={left.tone}>
+            {left.text}%
+          </strong>
+          <span>left</span>
+        </span>
+      ) : (
+        <span>Usage</span>
+      )}
     </button>
   );
 }

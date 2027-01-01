@@ -267,46 +267,51 @@ export function ReplyContextPopoverBody({
 
   return (
     <>
-      <section className="rc-context" aria-label="Context usage">
-        <div className="rc-context-head">
-          <div className="rc-context-summary tnum">
-            {pct != null && <ContextRing percent={pct} />}
-            {context && pct != null ? (
-              <>
-                <span className="rc-context-tokens">
-                  {context.tokens.toLocaleString()} / {context.window.toLocaleString()} tokens
-                </span>
-                {context.estimated && <span className="rc-context-kind">est.</span>}
-              </>
-            ) : (
-              <span className="rc-context-tokens">Context: {usage}</span>
+      <section
+        className={`rc-context${memory ? " rc-context-split" : ""}`}
+        aria-label="Context usage"
+      >
+        <div className="rc-context-col">
+          <div className="rc-context-head">
+            <div
+              className="rc-context-summary tnum"
+              title={context && pct != null ? `${usage} (${pct}%)` : undefined}
+            >
+              {pct != null && <ContextRing percent={pct} />}
+              {context && pct != null ? (
+                <>
+                  <span className="rc-context-tokens">{context.tokens.toLocaleString()}</span>
+                  {context.estimated && <span className="rc-context-kind">est.</span>}
+                </>
+              ) : (
+                <span className="rc-context-tokens">Context: {usage}</span>
+              )}
+            </div>
+            {!memory && pct != null && (
+              <strong className="rc-context-pct tnum" data-level={level}>
+                {pct}%
+              </strong>
             )}
           </div>
           {pct != null && (
-            <strong className="rc-context-pct tnum" data-level={level}>
-              {pct}%
-            </strong>
+            <div className="meter rc-context-meter" aria-hidden="true">
+              <span style={{ width: `${pct}%` }} data-level={level} />
+            </div>
           )}
         </div>
-        {pct != null && (
-          <div className="meter rc-context-meter" aria-hidden="true">
-            <span style={{ width: `${pct}%` }} data-level={level} />
+        {memory && (
+          <div className="rc-memory-inline">
+            <Icon name="memory" />
+            <span className="rc-memory-name">Memory</span>
+            <span className="rc-memory-total tnum" data-empty={memory.active === 0 || undefined}>
+              {memory.active} active
+            </span>
           </div>
         )}
       </section>
 
       {memory && (
-        <section className="rc-memory">
-          <div className="rc-memory-head">
-            <h3 className="rc-memory-title">
-              <Icon name="memory" />
-              <span>Memory</span>
-            </h3>
-            <span className="rc-memory-total tnum" data-empty={memory.active === 0 || undefined}>
-              {memory.active} active
-            </span>
-          </div>
-
+        <section className="rc-memory" aria-label="Memory">
           <div className="rc-memory-body">
             {memory.fallback && (
               <p className="rc-fallback" role="status">

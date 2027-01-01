@@ -28,6 +28,23 @@ export function resetCountdown(at: number, now: number) {
 }
 export const GOOGLE_AI_ULTRA = "google-ai-ultra";
 
+export type QuotaIconName = "codex" | "kimi" | "google" | "gemini" | "claude";
+
+export function quotaIcon(row: Pick<QuotaRow, "provider" | "name">): QuotaIconName | undefined {
+  switch (row.provider) {
+    case "native-codex":
+    case "openai-codex":
+      return "codex";
+    case "kimi-coding":
+      return "kimi";
+    case GOOGLE_AI_ULTRA:
+      return "google";
+    case "antigravity-acp":
+      if (/gemini/i.test(row.name)) return "gemini";
+      if (/claude/i.test(row.name)) return "claude";
+  }
+}
+
 const PROVIDER_SHORT_LABEL: Record<string, string> = {
   [GOOGLE_AI_ULTRA]: "Google AI Ultra",
   "antigravity-acp": "Agy",

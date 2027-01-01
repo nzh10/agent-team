@@ -462,6 +462,16 @@
   display: grid;
   gap: 5px;
 }
+.rc-context-split {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+.rc-context-col {
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+}
 .rc-context-head {
   display: flex;
   align-items: center;
@@ -521,38 +531,30 @@
   flex-direction: column;
   border-top: 1px solid var(--glass-divider);
 }
-.rc-memory-head {
+.rc-memory-inline {
   flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: 9px 14px 5px;
-}
-.rc-memory-title {
-  margin: 0;
+  align-self: stretch;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: var(--fs-text);
-  font-weight: 600;
-  color: var(--text-strong);
+  gap: 5px;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--glass-divider);
+  font-size: var(--fs-meta);
+  line-height: 1.3;
+  white-space: nowrap;
   & .icon {
     width: 14px;
     height: 14px;
     color: var(--text-secondary);
   }
 }
+.rc-memory-name {
+  font-weight: 600;
+  color: var(--text-strong);
+}
 .rc-memory-total {
-  flex: none;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--glass-well);
-  border: 1px solid var(--glass-divider);
   color: var(--text-secondary);
-  font-size: var(--fs-meta);
   font-weight: 500;
-  line-height: 1.45;
   &[data-empty] {
     color: var(--text-muted);
   }
@@ -562,7 +564,7 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 2px 14px 12px;
+  padding: 10px 14px 12px;
   display: grid;
   align-content: start;
   gap: 10px;

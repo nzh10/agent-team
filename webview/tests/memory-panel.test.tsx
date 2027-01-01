@@ -1153,7 +1153,7 @@ it("does not send a permanent delete when card detail changed without a live upd
 
 it("returns to the previous page when quick archive empties the last page", async () => {
   const { routes, cards } = mountPanel();
-  const firstPage = Array.from({ length: 40 }, (_, index) => ({
+  const firstPage = Array.from({ length: 10 }, (_, index) => ({
     ...fact,
     id: `note-${index}`,
     title: `Note ${index}`,
@@ -1166,7 +1166,7 @@ it("returns to the previous page when quick archive empties the last page", asyn
   fireEvent.click(await screen.findByRole("button", { name: "Next" }));
   fireEvent.click(await screen.findByTitle(`Archive ${rule.title}`));
   await screen.findByText("Note 0");
-  expect(screen.getByText("Note 39")).toBeTruthy();
+  expect(screen.getByText("Note 9")).toBeTruthy();
   expect(screen.queryByText(rule.title)).toBeNull();
 });
 
@@ -1804,4 +1804,227 @@ it("keeps the in-flight local preview cancellable after switching tabs", async (
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Local preview" }).disabled).toBe(
     false,
   );
+});
+
+it("resets active injected cards per stateless Pi turn while carrying earlier cards on stateful turns", async () => {
+  const mkEntry = (id: string, title: string, content: string) => ({
+    cardId: id,
+    version: 1,
+    title,
+    content,
+    track: "behavior" as const,
+    action: "injected" as const,
+    reason: "Relevant",
+  });
+  let tracePayload = {
+    workspaceId: "ws-1",
+    agentId: lead.id,
+    blockedIds: [] as string[],
+    blockedTitles: {} as Record<string, string>,
+    core: [],
+    coreUsage: { usedChars: 0, budgetChars: 500, overflowIds: [] as string[] },
+    turns: [
+      {
+        id: "t2",
+        createdAt: 2000,
+        stateful: false,
+        input: 1000,
+        cacheRead: 0,
+        entries: [mkEntry("m-b", "Card B", "Second stateless card")],
+      },
+      {
+        id: "t1",
+        createdAt: 1000,
+        stateful: false,
+        input: 900,
+        cacheRead: 0,
+        entries: [mkEntry("m-a", "Card A", "First stateless card")],
+      },
+    ],
+  };
+  const { routes, socket } = mountPanel();
+  routes["GET sessions/ws-1/trace"] = () => tracePayload;
+  const session = within(await screen.findByRole("region", { name: "Session memory" }));
+
+  // Stateless Pi: Turn 2 rebuilds projection, so only Card B is active (not Card A)
+  const injectedToggle = await session.findByRole("button", {
+    name: /Injected in session 1 \+1 this turn/,
+  });
+  const injectedGroup = within(injectedToggle.closest<HTMLElement>(".mem-injected-group")!);
+  expect(session.getByText("1", { selector: ".mem-session-impact-count strong" })).toBeTruthy();
+  fireEvent.click(injectedToggle);
+  expect(injectedGroup.getByText("Card B")).toBeTruthy();
+  expect(injectedGroup.queryByText("Card A")).toBeNull();
+  expect(injectedGroup.queryByText("Earlier in session")).toBeNull();
+
+  // Stateful backend: Turn 1's Card A carries forward alongside Turn 2's Card B
+  tracePayload = {
+    ...tracePayload,
+    turns: tracePayload.turns.map((turn) => ({ ...turn, stateful: true })),
+  };
+  act(() =>
+    socket.receive({
+      type: "memory_event",
+      event: { kind: "trace_changed", workspaceId: "ws-1", agentId: lead.id },
+    } satisfies ServerWsMessage),
+  );
+  await session.findByRole("button", {
+    name: /Injected in session 2 \+1 this turn · 1 earlier/,
+  });
+  expect(session.getByText("2", { selector: ".mem-session-impact-count strong" })).toBeTruthy();
+  expect(injectedGroup.getByText("Earlier in session")).toBeTruthy();
+  expect(injectedGroup.getByText("Card A")).toBeTruthy();
+});
+
+it("preserves unsaved card edits across live trace refreshes and subgroup moves", async () => {
+  const mkEntry = (id: string, title: string, content: string) => ({
+    cardId: id,
+    version: 1,
+    title,
+    content,
+    track: "behavior" as const,
+    action: "injected" as const,
+    reason: "Relevant",
+  });
+  let tracePayload = {
+    workspaceId: "ws-1",
+    agentId: lead.id,
+    blockedIds: [] as string[],
+    blockedTitles: {} as Record<string, string>,
+    core: [],
+    coreUsage: { usedChars: 0, budgetChars: 500, overflowIds: [] as string[] },
+    turns: [
+      {
+        id: "t1",
+        createdAt: 1000,
+        stateful: true,
+        entries: [mkEntry(rule.id, rule.title, rule.content)],
+      },
+    ],
+  };
+  const { routes, socket } = mountPanel();
+  routes["GET sessions/ws-1/trace"] = () => tracePayload;
+  const session = within(await screen.findByRole("region", { name: "Session memory" }));
+
+  fireEvent.click(await session.findByRole("button", { name: /Injected in session 1/ }));
+  fireEvent.click(session.getByRole("button", { name: new RegExp(rule.title) }));
+  fireEvent.click(session.getByRole("button", { name: "Edit" }));
+  const editor = await session.findByLabelText<HTMLTextAreaElement>("Edit library memory");
+  fireEvent.change(editor, { target: { value: "Unsaved draft that must survive" } });
+  expect(editor.value).toBe("Unsaved draft that must survive");
+
+  // New turn arrives: another card is added this turn, moving rule into Earlier in session
+  tracePayload = {
+    ...tracePayload,
+    turns: [
+      {
+        id: "t2",
+        createdAt: 2000,
+        stateful: true,
+        entries: [mkEntry(fact.id, fact.title, fact.content)],
+      },
+      ...tracePayload.turns,
+    ],
+  };
+  act(() =>
+    socket.receive({
+      type: "memory_event",
+      event: { kind: "trace_changed", workspaceId: "ws-1", agentId: lead.id },
+    } satisfies ServerWsMessage),
+  );
+  await session.findByRole("button", {
+    name: /Injected in session 2 \+1 this turn · 1 earlier/,
+  });
+  expect(session.getByLabelText<HTMLTextAreaElement>("Edit library memory").value).toBe(
+    "Unsaved draft that must survive",
+  );
+});
+
+it("clamps earlier-memory and turn-history pagers cleanly across shrink and regrowth", async () => {
+  const mkEntries = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      cardId: `earlier-${i}`,
+      version: 1,
+      title: `Earlier ${i}`,
+      content: `Content ${i}`,
+      track: "behavior" as const,
+      action: "injected" as const,
+      reason: "Relevant",
+    }));
+  const mkTurns = (turnCount: number, earlierCount: number) => [
+    {
+      id: "t-latest",
+      createdAt: 100_000,
+      stateful: true,
+      entries: [
+        {
+          cardId: "latest-card",
+          version: 1,
+          title: "Latest Card",
+          content: "Latest content",
+          track: "behavior" as const,
+          action: "injected" as const,
+          reason: "Relevant",
+        },
+      ],
+    },
+    ...Array.from({ length: turnCount - 1 }, (_, i) => ({
+      id: `t-old-${i}`,
+      createdAt: 90_000 - i * 1000,
+      stateful: true,
+      entries: i === turnCount - 2 ? mkEntries(earlierCount) : [],
+    })),
+  ];
+
+  let tracePayload = {
+    workspaceId: "ws-1",
+    agentId: lead.id,
+    blockedIds: [] as string[],
+    blockedTitles: {} as Record<string, string>,
+    core: [],
+    coreUsage: { usedChars: 0, budgetChars: 500, overflowIds: [] as string[] },
+    turns: mkTurns(13, 11),
+  };
+  const { routes, socket } = mountPanel();
+  routes["GET sessions/ws-1/trace"] = () => tracePayload;
+  const session = within(await screen.findByRole("region", { name: "Session memory" }));
+
+  // Navigate both pagers to page 3 (earlier: 11-11 of 11; turns: 13-13 of 13)
+  fireEvent.click(await session.findByRole("button", { name: /Injected in session 12/ }));
+  fireEvent.click(session.getByRole("button", { name: "Next earlier memories" }));
+  fireEvent.click(session.getByRole("button", { name: "Next earlier memories" }));
+  expect(session.getByText("11–11 of 11")).toBeTruthy();
+
+  fireEvent.click(session.getByRole("button", { name: /Turn history 13/ }));
+  fireEvent.click(session.getByRole("button", { name: "Next turns" }));
+  fireEvent.click(session.getByRole("button", { name: "Next turns" }));
+  expect(session.getByText("13–13 of 13")).toBeTruthy();
+
+  // Shrink both lists to 2 pages (10 earlier cards, 12 turns)
+  tracePayload = { ...tracePayload, turns: mkTurns(12, 10) };
+  act(() =>
+    socket.receive({
+      type: "memory_event",
+      event: { kind: "trace_changed", workspaceId: "ws-1", agentId: lead.id },
+    } satisfies ServerWsMessage),
+  );
+  await session.findByText("6–10 of 10");
+  await session.findByText("7–12 of 12");
+
+  // Single click on Previous moves immediately to page 1 (not stuck on page 2)
+  fireEvent.click(session.getByRole("button", { name: "Previous earlier memories" }));
+  expect(session.getByText("1–5 of 10")).toBeTruthy();
+  fireEvent.click(session.getByRole("button", { name: "Previous turns" }));
+  expect(session.getByText("1–6 of 12")).toBeTruthy();
+
+  // Regrowing back to 3 pages stays on page 1 instead of snapping to page 3
+  tracePayload = { ...tracePayload, turns: mkTurns(13, 11) };
+  act(() =>
+    socket.receive({
+      type: "memory_event",
+      event: { kind: "trace_changed", workspaceId: "ws-1", agentId: lead.id },
+    } satisfies ServerWsMessage),
+  );
+  await session.findByText("1–5 of 11");
+  await session.findByText("1–6 of 13");
 });
