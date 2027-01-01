@@ -345,7 +345,21 @@ export async function replay(
     // Toolset changes depend on precise schemas and developer context, not
     // just RPC order. Compare both declarations and replies with the live run.
     if (fixture.steps.some((step) => step.op === "panelTools")) {
-      expect(player.sent.map(tapeTrim)).toEqual(
+      // Workspace resolves cwd with path.resolve(); map the resolved Windows path
+      // back to the POSIX fixture cwd before comparing against recorded tapes.
+      const resolvedCwd = path.resolve(cwd);
+      const normalizeCwd = (v: unknown): unknown => {
+        if (Array.isArray(v)) return v.map(normalizeCwd);
+        if (v && typeof v === "object") {
+          const out: Record<string, unknown> = {};
+          for (const [k, val] of Object.entries(v)) {
+            out[k] = k === "cwd" && val === resolvedCwd ? cwd : normalizeCwd(val);
+          }
+          return out;
+        }
+        return v;
+      };
+      expect(player.sent.map((m) => normalizeCwd(tapeTrim(m)))).toEqual(
         rec.entries.flatMap((e) => ("sent" in e ? [e.sent] : [])),
       );
     }

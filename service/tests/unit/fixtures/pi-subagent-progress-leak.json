@@ -1,0 +1,360 @@
+{
+  "lifecycleArtifactVersion": 3,
+  "runId": "run",
+  "toolCallId": "tool-1",
+  "sessionId": "parent/child.jsonl",
+  "completionOwnerId": "owner-1",
+  "completionOwnerProcess": {
+    "pid": 10001,
+    "bootId": "boot-1"
+  },
+  "mode": "single",
+  "state": "running",
+  "steering": {
+    "requested": 1,
+    "scheduled": 0,
+    "pending": 0,
+    "delivered": 1,
+    "failed": 0,
+    "recovered": 0,
+    "recent": [
+      {
+        "id": "steer-1",
+        "requestedAt": 1700000043758,
+        "source": "steer-action",
+        "messagePreview": "[steer preview redacted]",
+        "targets": [
+          {
+            "index": 0,
+            "state": "delivered",
+            "routedAt": 1700000043967,
+            "deliveredAt": 1700000061152
+          }
+        ]
+      }
+    ],
+    "lastRequestedAt": 1700000043758,
+    "lastDeliveredAt": 1700000061152
+  },
+  "lastActivityAt": 1700000284851,
+  "startedAt": 1700000000000,
+  "lastUpdate": 1700000284851,
+  "pid": 10002,
+  "bootId": "boot-1",
+  "cwd": "/tmp/repo",
+  "currentStep": 0,
+  "chainStepCount": 1,
+  "parallelGroups": [],
+  "launchContractDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+  "launchResolvedExtensions": {
+    "version": 1,
+    "source": "launch-resolved",
+    "disableAmbientExtensions": false,
+    "runtime": ["sha256:0000000000000001"],
+    "configured": [],
+    "required": [
+      "yaat-bash-timeout",
+      "yaat-transient-retry",
+      "yaat-compact-low",
+      "antigravity-acp"
+    ],
+    "effective": [
+      "sha256:0000000000000001",
+      "sha256:0000000000000002",
+      "sha256:0000000000000003",
+      "sha256:0000000000000004",
+      "sha256:0000000000000005"
+    ],
+    "omitted": {
+      "runtime": 0,
+      "configured": 0,
+      "required": 0,
+      "effective": 0
+    }
+  },
+  "runFanoutBudget": {
+    "used": 1,
+    "limit": 64,
+    "remaining": 63
+  },
+  "processTerminal": {
+    "version": 1,
+    "state": "pending",
+    "runId": "run",
+    "runnerProcessInstanceId": "runner-1"
+  },
+  "steps": [
+    {
+      "agent": "worker",
+      "sessionName": "worker: sample task",
+      "description": "[prompt redacted]",
+      "context": "fresh",
+      "label": "sample task",
+      "launchContractDigest": "0000000000000000000000000000000000000000000000000000000000000000",
+      "launchResolvedExtensions": {
+        "version": 1,
+        "source": "launch-resolved",
+        "disableAmbientExtensions": false,
+        "runtime": ["sha256:0000000000000001"],
+        "configured": [],
+        "required": [
+          "yaat-bash-timeout",
+          "yaat-transient-retry",
+          "yaat-compact-low",
+          "antigravity-acp"
+        ],
+        "effective": [
+          "sha256:0000000000000001",
+          "sha256:0000000000000002",
+          "sha256:0000000000000003",
+          "sha256:0000000000000004",
+          "sha256:0000000000000005"
+        ],
+        "omitted": {
+          "runtime": 0,
+          "configured": 0,
+          "required": 0,
+          "effective": 0
+        }
+      },
+      "status": "running",
+      "sessionFile": "parent/child/run/run-0/child.jsonl",
+      "transcriptPath": "subagent-artifacts/run-worker/child.jsonl",
+      "skills": [],
+      "model": "openai-codex/gpt-6.2-sol",
+      "contextLimit": 500000,
+      "thinking": "medium",
+      "requestedModel": "openai-codex/gpt-6.2-sol",
+      "recentTools": [
+        {
+          "tool": "bash",
+          "args": "[tool arguments redacted]",
+          "endMs": 1700000004086
+        },
+        {
+          "tool": "bash",
+          "args": "[tool arguments redacted]",
+          "endMs": 1700000007919
+        },
+        {
+          "tool": "bash",
+          "args": "[tool arguments redacted]",
+          "endMs": 1700000010297
+        },
+        {
+          "tool": "bash",
+          "args": "[tool arguments redacted]",
+          "endMs": 1700000013871
+        },
+        {
+          "tool": "bash",
+          "args": "[tool arguments redacted]",
+          "endMs": 1700000019359
+        },
+        {
+          "tool": "bash",
+          "args": "[tool arguments redacted]",
+          "endMs": 1700000030813
+        },
+        {
+          "tool": "contact_supervisor",
+          "args": "reason=progress_update",
+          "endMs": 1700000033780
+        },
+        {
+          "tool": "bash",
+          "args": "[tool arguments redacted]",
+          "endMs": 1700000041105
+        },
+        {
+          "tool": "write",
+          "args": "[tool arguments redacted]",
+          "endMs": 1700000061147
+        },
+        {
+          "tool": "contact_supervisor",
+          "args": "reason=need_decision",
+          "endMs": 1700000079483
+        },
+        {
+          "tool": "bash",
+          "args": "[tool arguments redacted]",
+          "endMs": 1700000089088
+        },
+        {
+          "tool": "bash",
+          "args": "[tool arguments redacted]",
+          "endMs": 1700000117947
+        },
+        {
+          "tool": "bash",
+          "args": "[tool arguments redacted]",
+          "endMs": 1700000176151
+        },
+        {
+          "tool": "bash",
+          "args": "[tool arguments redacted]",
+          "endMs": 1700000201734
+        },
+        {
+          "tool": "bash",
+          "args": "[tool arguments redacted]",
+          "endMs": 1700000227975
+        },
+        {
+          "tool": "bash",
+          "args": "[tool arguments redacted]",
+          "endMs": 1700000239424
+        },
+        {
+          "tool": "bash",
+          "args": "[tool arguments redacted]",
+          "endMs": 1700000251953
+        },
+        {
+          "tool": "bash",
+          "args": "[tool arguments redacted]",
+          "endMs": 1700000263650
+        },
+        {
+          "tool": "contact_supervisor",
+          "args": "reason=progress_update",
+          "endMs": 1700000269428
+        }
+      ],
+      "recentOutput": [
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "[tool output redacted]",
+        "Supervisor progress update queued."
+      ],
+      "processTerminal": {
+        "version": 1,
+        "state": "pending",
+        "runId": "run",
+        "runnerProcessInstanceId": "runner-1"
+      },
+      "worktreePath": "/tmp/worktrees/repo/run-0",
+      "branch": "pi-subagents/sample-work-run-1-s0-t0",
+      "provider": "native",
+      "naming": {
+        "requestedBranch": "pi-subagents/sample-work-run-1-s0-t0",
+        "branchPrefix": "pi-subagents/",
+        "label": "sample task",
+        "sanitizedPathComponent": "sample-work-run-1-s0-t0"
+      },
+      "startedAt": 1700000000448,
+      "lastActivityAt": 1700000284851,
+      "turnCount": 19,
+      "launchModel": "openai-codex/gpt-6.2-sol:medium",
+      "resolvedModel": {
+        "provider": "openai-codex",
+        "model": "gpt-6.2-sol"
+      },
+      "tokens": {
+        "input": 73668,
+        "output": 10232,
+        "total": 83900,
+        "window": 73614,
+        "windowPeak": 73614
+      },
+      "toolCount": 19,
+      "progressText": "Implementing next-frame dedup with status fallback. The handler will keep the latest snapshot in a ref and preserve reconnect refresh without polling on the first snapshot. If the web worker added a metadata fetch preload (rather than a preconnect), please flag it for shared-consumer coordination.",
+      "progressUpdatedAt": 1700000269428,
+      "steering": {
+        "requested": 1,
+        "scheduled": 0,
+        "pending": 0,
+        "delivered": 1,
+        "failed": 0,
+        "recovered": 0,
+        "recent": [
+          {
+            "id": "steer-1",
+            "requestedAt": 1700000043758,
+            "source": "steer-action",
+            "messagePreview": "[steer preview redacted]",
+            "targets": [
+              {
+                "index": 0,
+                "state": "delivered",
+                "routedAt": 1700000043967,
+                "deliveredAt": 1700000061152
+              }
+            ]
+          }
+        ],
+        "lastRequestedAt": 1700000043758,
+        "lastDeliveredAt": 1700000061152
+      },
+      "activityState": "active_long_running"
+    }
+  ],
+  "artifactsDir": "subagent-artifacts",
+  "sessionDir": "parent/child/run/async-run",
+  "outputFile": "run/output-0",
+  "parallelHandoff": {
+    "version": 1,
+    "path": "run/handoff",
+    "groupCount": 1,
+    "childCount": 0,
+    "changedPatches": 0,
+    "cleanupState": "partial"
+  },
+  "totalTokens": {
+    "input": 73668,
+    "output": 10232,
+    "total": 83900,
+    "window": 73614,
+    "windowPeak": 73614
+  },
+  "turnCount": 19,
+  "toolCount": 19,
+  "activityState": "active_long_running"
+}

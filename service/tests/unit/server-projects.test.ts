@@ -141,7 +141,18 @@ const newMessage = (frames: Frame[], content: string, status?: Message["status"]
 async function reconnectSnapshot(port: number, workspaceId: string) {
   const socket = new WebSocket(`ws://127.0.0.1:${port}/`);
   try {
-    return initialWorkspace((await watchClient(socket, until)).frames, workspaceId);
+    const { frames } = await watchClient(socket, until);
+    const active = initialWorkspace(frames, workspaceId);
+    if (active) return active;
+    const init = initialFrame(frames);
+    if (init.archiveDeferred) {
+      await until(() => frames.some(frameOfType("workspaces_archive")), "workspaces_archive");
+      const archive = frames.find(frameOfType("workspaces_archive")) as {
+        workspaces: WorkspaceInfo[];
+      };
+      return archive.workspaces.find((w) => w.id === workspaceId)!;
+    }
+    return active;
   } finally {
     socket.close();
   }

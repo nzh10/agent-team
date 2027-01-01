@@ -198,6 +198,12 @@ it("answers status queries in place and quotes an active memory with its scope",
     "yaat-search-info-",
     { viewport: { width: 1280, height: 800 }, timeout: 8000, reducedMotion: "reduce" },
     async (page, { origin, seed, server }) => {
+      server["quota"].accept({
+        provider: "demo-quota",
+        observedAt: Date.now(),
+        availability: "available",
+        groups: [{ name: "Demo", windows: [{ label: "5H", usedPct: 25 }] }],
+      });
       server["memory"]!.store.createCard({
         track: "fact",
         content: "Aster notes",

@@ -196,7 +196,7 @@ const owners = {
     /^(chat-|markdown|diagram-|viewport|view-image|replayFixture|questions-card|turn-footer|transcript-retention-preload|graceful-loading)/,
   diff: /^(diff|git|dirs|files-panel|filesystem-)/,
   push: /^web-push$/,
-  acp: /^(acp-|agy-|ccpa-)/,
+  acp: /^(acp-|agy-|ccpa-|strip-restart-notice$)/,
   pi: /^(pi-(?!delivery)|local-pi|subagent-|sentinel)/,
   codex: /^(codex-|presets|model-discovery)/,
   deploy: /^(deploy|web-build|previews|system|runtime-|apfs-|compatibility)/,

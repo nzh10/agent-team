@@ -73,7 +73,11 @@ export function mergeSubagentInfo(
     effort: next.effort ?? prev.effort,
     taskType: next.taskType ?? prev.taskType,
     lastTool: next.lastTool ?? prev.lastTool,
-    summary: next.summary ?? prev.summary,
+    summary:
+      next.summary ??
+      (isOutstandingSubagentStatus(prev.status) && !isOutstandingSubagentStatus(next.status)
+        ? undefined
+        : prev.summary),
     eventCount: next.eventCount ?? prev.eventCount,
     transcriptRevision: next.transcriptRevision ?? prev.transcriptRevision,
   };

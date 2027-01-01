@@ -156,12 +156,23 @@ it("adopts an in-flight preloadTail as the initial transcript load", () => {
 
 it("removes malformed snapshots and clears provisional state on auth failure", () => {
   history.replaceState(null, "", "/?ws=room");
-  localStorage.setItem(
-    "yaat-tail-snapshot-v1",
-    JSON.stringify({ id: "room", name: "Room", createdAt: 1, agents: [null], messages: [] }),
-  );
-  expect(new ClientStore().getState().workspaces).toEqual([]);
-  expect(localStorage.getItem("yaat-tail-snapshot-v1")).toBeNull();
+  for (const malformed of [
+    { id: "room", name: "Room", createdAt: 1, agents: [], messages: [] }, // missing cwd/project/hostId
+    {
+      id: "room",
+      name: "Room",
+      project: "p",
+      hostId: "local",
+      cwd: "/tmp",
+      createdAt: 1,
+      agents: [null],
+      messages: [],
+    },
+  ]) {
+    localStorage.setItem("yaat-tail-snapshot-v1", JSON.stringify(malformed));
+    expect(new ClientStore().getState().workspaces).toEqual([]);
+    expect(localStorage.getItem("yaat-tail-snapshot-v1")).toBeNull();
+  }
 
   writeLocalTailSnapshot(workspace("room", { messages: tail(2) }));
   const client = new ServerClient({ mode: "live" });

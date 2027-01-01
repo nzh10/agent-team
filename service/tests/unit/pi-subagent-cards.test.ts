@@ -274,14 +274,16 @@ describe("Pi child cards", () => {
     });
     await next.cards.recover("owner");
     expect(next.cards.targets).toEqual([target]);
+    expect(next.events.at(-1)?.subagent?.summary).toBeUndefined();
     writeStatus(asyncDir, status);
     await next.cards.recover("owner");
     expect(next.cards.targets).toEqual([]);
     expect(next.events.at(-1)?.subagent).toMatchObject({
       status: "completed",
-      summary: "Checking",
+      summary: undefined,
     });
     expect(JSON.stringify(next.events)).not.toContain("unrelated output");
+    expect(JSON.stringify(next.events)).not.toContain("Checking");
   });
 
   it("keeps the detached receipt live and reads final counters from the owned run", () => {
@@ -298,6 +300,10 @@ describe("Pi child cards", () => {
     cards.tool("tool", receipt, true);
     cards.endForeground();
     expect(cards.tasks).toMatchObject([{ status: "running", cancellable: true }]);
+    expect(events.filter((e) => e.kind === "subagent_progress").at(-1)?.subagent).toMatchObject({
+      status: "running",
+      summary: "Detached · running in background",
+    });
     const restored = structuredClone(events.filter((e) => e.kind === "subagent_start"));
     normalizeEvents(restored, new Set());
     expect(restored[0].subagent?.status).toBe("stopped");
@@ -328,6 +334,20 @@ describe("Pi child cards", () => {
     expect(
       events.some((e) => e.subagent?.events?.filter((t) => t.kind === "tool_use").length === 58),
     ).toBe(true);
+
+    // Outputless settlement of a detached child clears the live handoff cue across projection.
+    const quiet = harness([], owner);
+    quiet.cards.tool("tool", receipt, true);
+    quiet.cards.endForeground();
+    quiet.cards.onForegroundComplete({ runId: receipt.runId, state: "stopped" });
+    const done = quiet.events.filter((e) => e.kind === "subagent_done").at(-1);
+    expect(done?.subagent).toMatchObject({ status: "stopped", summary: undefined });
+    const projected = new StreamProjection<StreamEvent>({ content: "" });
+    for (const ev of quiet.events) projected.fold(ev);
+    expect(projected.events.find((e) => e.kind === "subagent_start")?.subagent).toMatchObject({
+      status: "stopped",
+      summary: undefined,
+    });
   });
   it("shows the supervisor blocker on the affected rejected child", () => {
     const { owner, sessionFile } = ownedTranscript();

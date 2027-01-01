@@ -15,6 +15,7 @@ type Request = (method: string, params?: object) => Promise<unknown>;
 import { childKey } from "./panel-dispatch";
 import { row, rows, string, type Row } from "./lf-json";
 const text = (v: unknown) => string(v) || undefined;
+const DETACHED_SUMMARY = "Detached · running in background";
 
 const human = (v: unknown) => {
   const value = text(v)?.trim();
@@ -252,6 +253,7 @@ export class PiSubagents {
       status: "stopped",
       cancellable: false,
     };
+    if (info.summary === DETACHED_SUMMARY) delete info.summary;
     this.cards.set(taskId, { ...card, info, since: card?.since ?? Date.now(), trace: undefined });
     this.show("subagent_done", info);
   }
@@ -308,9 +310,8 @@ export class PiSubagents {
       childContext(seed?.context, data.context, data.resolvedContext),
     );
 
-    // Structured snapshot nodes carry an activity object; fleet/workflow rows may carry a display string.
+    // Structured snapshot nodes carry an activity object with tool/usage counters.
     const activity = row(data.activity),
-      activityText = text(data.activity),
       usage = row(data.usage);
     // Status and JSONL can be published in either order. Both counters are cumulative.
     const complete = (progress: Row) =>
@@ -366,6 +367,7 @@ export class PiSubagents {
       text(data.thinking) ?? parsedModel.effort,
     );
 
+    const priorSummary = previous?.summary === DETACHED_SUMMARY ? undefined : previous?.summary;
     const info: SubAgentInfo = {
       ...previous,
       taskId,
@@ -377,14 +379,17 @@ export class PiSubagents {
       effort: normalizedModel.effort ?? previous?.effort,
       lastTool:
         trace?.lastTool ?? text(activity.currentTool ?? data.currentTool) ?? previous?.lastTool,
+      // Running cards stay quiet unless detached into background; supervisor progress
+      // updates and transient activity strings must not populate summary (which renders
+      // on collapsed running cards and suppresses expanded liveText).
       summary: detached
-        ? "Detached · running in background"
+        ? DETACHED_SUMMARY
         : live
-          ? (text(data.progressText) ?? text(data.summary) ?? activityText ?? previous?.summary)
+          ? undefined
           : ((provisional ? trace?.finalText : output) ??
             output ??
             text(data.summary) ??
-            previous?.summary),
+            priorSummary),
       usage:
         tokens == null && toolUses == null && !previous?.usage
           ? undefined
@@ -944,7 +949,6 @@ function liveStep(dir: string, disk: Row, step: Row, owner: string | null): Row 
     "currentTool",
     "currentToolArgs",
     "currentToolStartedAt",
-    "progressText",
     "model",
     "thinking",
     "durationMs",

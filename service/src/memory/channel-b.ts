@@ -193,6 +193,10 @@ function isManagedBackendLogDir(relPath: string): boolean {
   );
 }
 
+function relPosix(from: string, to: string): string {
+  return path.relative(from, to).replaceAll("\\", "/");
+}
+
 function* files(req: ChannelBScanRequest): Generator<ArchiveEntry> {
   if (req.content !== undefined) {
     yield { name: req.fileName || "inline", kind: "text", text: req.content };
@@ -211,7 +215,7 @@ function* files(req: ChannelBScanRequest): Generator<ArchiveEntry> {
     ]) {
       if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
         yield {
-          name: path.relative(root, candidate) || path.basename(candidate),
+          name: relPosix(root, candidate) || path.basename(candidate),
           kind: "yaat_db",
           filePath: candidate,
         };
@@ -222,7 +226,7 @@ function* files(req: ChannelBScanRequest): Generator<ArchiveEntry> {
   function* visit(file: string): Generator<ArchiveEntry> {
     const stat = fs.statSync(file);
     if (stat.isDirectory()) {
-      const relDir = path.relative(root, file);
+      const relDir = relPosix(root, file);
       if (req.sourceType === "yaat" && relDir && isManagedBackendLogDir(relDir)) return;
       for (const entry of fs
         .readdirSync(file, { withFileTypes: true })
@@ -231,7 +235,7 @@ function* files(req: ChannelBScanRequest): Generator<ArchiveEntry> {
         yield* visit(path.join(file, entry.name));
       }
     } else if (stat.isFile()) {
-      const name = path.relative(root, file) || path.basename(file);
+      const name = relPosix(root, file) || path.basename(file);
       if (
         req.sourceType === "yaat" &&
         ((root === file && isSqliteFile(file)) || path.basename(file) === "history.db")

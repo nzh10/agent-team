@@ -25,7 +25,11 @@ function isValidAgent(value: unknown): boolean {
     isRecord(value) &&
     typeof value.id === "string" &&
     value.id.length > 0 &&
-    typeof value.name === "string"
+    typeof value.name === "string" &&
+    typeof value.model === "string" &&
+    typeof value.avatar === "string" &&
+    typeof value.color === "string" &&
+    typeof value.isDefault === "boolean"
   );
 }
 
@@ -34,6 +38,8 @@ function isValidMessage(value: unknown): boolean {
     isRecord(value) &&
     typeof value.id === "string" &&
     value.id.length > 0 &&
+    (value.kind === "user" || value.kind === "agent" || value.kind === "system") &&
+    (typeof value.agentId === "string" || value.agentId === null) &&
     typeof value.content === "string" &&
     typeof value.timestamp === "number" &&
     Number.isFinite(value.timestamp) &&
@@ -47,6 +53,9 @@ function isValidSnapshot(value: unknown): value is Workspace {
     typeof value.id === "string" &&
     value.id.length > 0 &&
     typeof value.name === "string" &&
+    typeof value.project === "string" &&
+    typeof value.hostId === "string" &&
+    typeof value.cwd === "string" &&
     typeof value.createdAt === "number" &&
     Number.isFinite(value.createdAt) &&
     Array.isArray(value.agents) &&
