@@ -19,6 +19,7 @@ import {
   observeResponse,
   type MonitorObserver,
 } from "./monitor-usage";
+import { stripRestartNotice } from "./strip-restart-notice";
 
 export interface CcpaProxyOptions {
   baseDir: string;
@@ -382,10 +383,18 @@ export async function startCcpaProxy(opts: CcpaProxyOptions): Promise<CcpaProxy>
       }
 
       let body: Buffer | Readable;
+      let headers = req.headers;
       let key: string | undefined;
       if (complete) {
         body = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, row.bytesIn);
         chunks = [];
+        if (generation && !req.headers["content-encoding"]) {
+          const rewritten = stripRestartNotice(body);
+          if (rewritten !== body) {
+            body = rewritten;
+            headers = { ...req.headers, "content-length": String(body.length) };
+          }
+        }
         key = createHash("sha256")
           .update(method)
           .update("\0")
@@ -435,7 +444,7 @@ export async function startCcpaProxy(opts: CcpaProxyOptions): Promise<CcpaProxy>
         const attempt = performance.now();
         let reply;
         try {
-          reply = await pool.request(method, path, req.headers, body, control.signal, lane);
+          reply = await pool.request(method, path, headers, body, control.signal, lane);
         } catch (e) {
           control.signal.throwIfAborted();
           row.errorCode = transportCode(e);
