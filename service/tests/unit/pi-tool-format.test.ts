@@ -84,6 +84,41 @@ it("formats schedule_message calls cleanly with structured toolInput and no raw 
     toolInput: { tool: "schedule_message", scheduleAction: "create", runAt },
   });
 
+  const createdForAgent = formatPiToolUse(
+    "schedule_message",
+    { action: "create", text: "Check CI\nFix red tests", runAt, agent: "  Laffey  " },
+    owned,
+  );
+  expect(createdForAgent).toEqual({
+    toolName: "mcp__panel__schedule_message",
+    toolSource: "panel",
+    content: "**schedule_message** Schedule message for Laffey\n\n> Check CI\n> Fix red tests",
+    toolInput: { tool: "schedule_message", scheduleAction: "create", runAt },
+  });
+
+  const createdBlankAgent = formatPiToolUse(
+    "schedule_message",
+    { action: "create", text: "Check CI", runAt, agent: "   " },
+    owned,
+  );
+  expect(createdBlankAgent.content).toBe("**schedule_message** Schedule message\n\n> Check CI");
+
+  const createdMultilineAgent = formatPiToolUse(
+    "schedule_message",
+    { action: "create", text: "Check CI", runAt, agent: "Code\nReviewer" },
+    owned,
+  );
+  expect(createdMultilineAgent.content).toBe(
+    "**schedule_message** Schedule message for Code Reviewer\n\n> Check CI",
+  );
+
+  const listWithStrayAgent = formatPiToolUse(
+    "schedule_message",
+    { action: "list", agent: "Laffey" },
+    owned,
+  );
+  expect(listWithStrayAgent.content).toBe("**schedule_message** List scheduled messages");
+
   const cases = [
     [{ action: "list" }, "**schedule_message** List scheduled messages", "list"],
     [

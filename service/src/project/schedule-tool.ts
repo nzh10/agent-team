@@ -13,14 +13,18 @@ const scheduleInput = z.strictObject({
     .max(8_640_000_000_000_000)
     .optional()
     .describe("Future Unix time in milliseconds, required for create"),
+  agent: nonblank
+    .optional()
+    .describe("Target agent name or ID in this session (defaults to you); only for create"),
 });
 
 type ScheduleInput = z.infer<typeof scheduleInput>;
 export type ScheduleAction = ScheduleInput["action"];
-export type ScheduleActionArgs = Omit<ScheduleInput, "action">;
+export type ScheduleToolArgs = Omit<ScheduleInput, "action">;
+export type ScheduleActionArgs = Omit<ScheduleToolArgs, "agent"> & { agentId?: string };
 
 export function scheduleMessageTool(
-  invoke: (action: ScheduleAction, args: ScheduleActionArgs) => string | Promise<string>,
+  invoke: (action: ScheduleAction, args: ScheduleToolArgs) => string | Promise<string>,
 ): PanelTool {
   return {
     tier: "deferred",
@@ -31,19 +35,23 @@ export function scheduleMessageTool(
     shape: scheduleInput.shape,
     strictArgs: true,
     handler: async (input, signal) => {
-      const { action, id, text, runAt } = scheduleInput.parse(input);
+      const { action, id, text, runAt, agent } = scheduleInput.parse(input);
       if (signal?.aborted) throw new Error("Turn ended");
       switch (action) {
         case "list":
-          if (id !== undefined || text !== undefined || runAt !== undefined)
+          if (id !== undefined || text !== undefined || runAt !== undefined || agent !== undefined)
             throw new Error("list takes no other arguments");
           return invoke(action, {});
         case "create":
           if (id !== undefined || text === undefined || runAt === undefined || runAt <= Date.now())
             throw new Error("create requires text and a future runAt, without id");
-          return invoke(action, { text, runAt });
+          return invoke(action, {
+            text,
+            runAt,
+            ...(agent !== undefined && { agent: agent.trim() }),
+          });
         default:
-          if (id === undefined || text !== undefined || runAt !== undefined)
+          if (id === undefined || text !== undefined || runAt !== undefined || agent !== undefined)
             throw new Error(`${action} requires only id`);
           return invoke(action, { id });
       }

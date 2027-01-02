@@ -384,11 +384,16 @@ export function formatPanelTool(
       field("id");
       const text = field("text");
       field("runAt");
+      const agent = field("agent");
+      const target =
+        typeof agent === "string" && agent.trim()
+          ? ` for ${agent.trim().replace(/[\r\n]+/g, " ")}`
+          : "";
       switch (action) {
         case "create":
           return typeof text === "string" && text.trim()
-            ? `${head} Schedule message${quote(text.trim())}`
-            : `${head} Schedule message`;
+            ? `${head} Schedule message${target}${quote(text.trim())}`
+            : `${head} Schedule message${target}`;
         case "list":
           return `${head} List scheduled messages`;
         case "cancel":

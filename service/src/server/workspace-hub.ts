@@ -13,6 +13,7 @@ import {
   type AsideQuoteSource,
 } from "../../../shared/aside";
 import { asideMentions } from "../../../shared/mentions";
+import type { ScheduledMessage } from "../../../shared/schedule";
 import type { AgentChoice, InitFrame, WorkspacesArchiveFrame } from "../../../shared/ws-protocol";
 import type { AppConfig } from "../config/config";
 import {
@@ -963,8 +964,16 @@ export class WorkspaceHub {
     return {
       dispatchAllowed: () => this.deps.dispatchAllowed(),
       agentScheduleEnabled: () => this.deps.config().workspace.agent_schedule,
-      scheduleAction: (w, action, args) =>
-        JSON.stringify(this.manageSchedule(w, action, args, "agent")),
+      scheduleAction: (w, action, args) => {
+        const result = this.manageSchedule(w, action, args, "agent");
+        if (action === "list" && Array.isArray(result)) {
+          return JSON.stringify(result.map((entry) => withScheduleAgentName(w, entry)));
+        }
+        if (action === "create" && result !== true && !Array.isArray(result)) {
+          return JSON.stringify(withScheduleAgentName(w, result));
+        }
+        return JSON.stringify(result);
+      },
       recoveryReady: () => this.deps.isRecoveryReady(),
       quotaState: () => this.deps.quotaService.state(),
       indexedWorkspaces: () => readIndexedStates(this.deps.baseDir),
@@ -1233,6 +1242,16 @@ export class WorkspaceHub {
 }
 
 const ACCEPTED_AFTER_ANCHOR = new Set<MessageStatus>(["done", "streaming"]);
+
+function withScheduleAgentName(
+  w: Workspace,
+  entry: ScheduledMessage,
+): ScheduledMessage & { agentName?: string } {
+  const agentName = entry.agentId
+    ? w.agents.get(entry.agentId)?.info.name
+    : w.resolveAgent()?.info.name;
+  return agentName !== undefined ? { ...entry, agentName } : { ...entry };
+}
 function stripLeadingAsideMentions(raw: string, aside: Workspace): string | undefined {
   const participants = [...aside.agents.values()].map(({ info }) => ({
     ...info,

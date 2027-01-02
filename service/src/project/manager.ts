@@ -769,7 +769,17 @@ export class ProjectManager {
             throw new Error("Scheduling is unavailable during service handoff");
           if (this.host.workspace(workspace.id) !== workspace || workspace.isArchived)
             throw new Error("This workspace no longer accepts schedule actions");
-          return this.host.scheduleAction(workspace, action, args);
+          if (action !== "create") {
+            return this.host.scheduleAction(workspace, action, {
+              ...(args.id !== undefined && { id: args.id }),
+            });
+          }
+          const resolvedAgentId = resolveScheduleAgentId(workspace, args.agent, agentId);
+          return this.host.scheduleAction(workspace, action, {
+            text: args.text,
+            runAt: args.runAt,
+            ...(resolvedAgentId !== undefined && { agentId: resolvedAgentId }),
+          });
         }),
       );
     }
@@ -1131,4 +1141,27 @@ export class ProjectManager {
       checkReporting: (wsId) => this.reporting.checkReporting(this.host.workspace(wsId)),
     };
   }
+}
+
+function resolveScheduleAgentId(
+  workspace: Workspace,
+  requested: string | undefined,
+  callerAgentId: string | undefined,
+): string | undefined {
+  if (requested === undefined) {
+    return callerAgentId !== undefined && workspace.agents.has(callerAgentId)
+      ? callerAgentId
+      : undefined;
+  }
+  const target = requested.trim();
+  if (workspace.agents.has(target)) return target;
+  const matches = [...workspace.agents.values()].filter((entry) => entry.info.name === target);
+  if (matches.length === 0) throw new Error(`Schedule target agent not found: ${target}`);
+  if (matches.length > 1) {
+    const ids = matches.map((entry) => entry.info.id).join(", ");
+    throw new Error(
+      `Multiple agents named "${target}" in this session; specify an agent ID instead (${ids})`,
+    );
+  }
+  return matches[0].info.id;
 }
