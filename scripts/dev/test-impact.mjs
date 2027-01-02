@@ -185,7 +185,7 @@ const owners = {
   sidebar: /^(sidebar-|palette-|quota|oauth-quota|gemini-|pwa|debugSnapshot)/,
   archive: /^(history|server-history|workspace-backup|summary)/,
   workspace:
-    /^(workspace-(?!backup)|server$|state|ws-router|ws-two-phase-init|client-store|recovery-|context-clear|lifecycle-|task|schedule-store$|components|dialog-|questions$|lazy-|ui$|agents-|add-agent|panel-actions|network-)/,
+    /^(workspace-(?!backup)|server$|state|ws-router|ws-two-phase-init|client-store|recovery-|context-clear|lifecycle-|task|schedule-(?:store|tool)$|select$|components|dialog-|questions$|lazy-|ui$|agents-|add-agent|panel-actions|network-)/,
   composer: /^(composer-|ime|attachment-)/,
   voice: /^voice/,
   selection: /^(multi-select|copy)/,
