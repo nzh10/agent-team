@@ -5,6 +5,7 @@ import type { QuotaState } from "../../../shared/quota";
 import {
   memo,
   useCallback,
+  useId,
   useState,
   useEffect,
   useLayoutEffect,
@@ -16,6 +17,7 @@ import type { Workspace, Project, SystemStatus } from "../domain/client";
 import { archivedFolderLabel, groupWorkspaces, type WorkspaceGroup } from "./groups";
 import { CopyButton } from "../ui/CopyButton";
 import { Icon, type IconName } from "../ui/Icon";
+import { Select } from "../ui/Select";
 import { ReportingAction } from "../workspace/ReportSwitch";
 import {
   AgentStack,
@@ -72,6 +74,7 @@ function RowMenu({
   children: ReactNode;
 }) {
   const host = useRef<HTMLSpanElement>(null);
+  const primaryId = useId();
   const [promoting, setPromoting] = useState(false);
   const [choice, setChoice] = useState<string>();
   const agents = chat?.agents ?? [];
@@ -118,21 +121,17 @@ function RowMenu({
                 This chat becomes the lead session. This can’t be undone.
               </p>
               {primary !== undefined && (
-                <label className="promote-primary">
-                  Primary Lead
+                <div className="promote-primary">
+                  <label htmlFor={primaryId}>Primary Lead</label>
                   <Icon name="lead" />
-                  <select
+                  <Select
+                    id={primaryId}
                     autoFocus
                     value={primary}
-                    onChange={(event) => setChoice(event.target.value)}
-                  >
-                    {agents.map((agent) => (
-                      <option key={agent.id} value={agent.id}>
-                        {agent.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    options={agents.map((agent) => ({ value: agent.id, label: agent.name }))}
+                    onChange={setChoice}
+                  />
+                </div>
               )}
               <div className="promote-actions">
                 <button

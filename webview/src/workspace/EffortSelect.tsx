@@ -1,4 +1,5 @@
 import type { ModelOption } from "../domain/client";
+import { Select, type SelectOption } from "../ui/Select";
 import { sameLogicalModel } from "./models";
 
 export function selectableLevels(levels?: string[]): levels is string[] {
@@ -26,41 +27,48 @@ export function defaultEffortLabel(fallback?: string) {
 // for a new agent, for a running one only while none is set (set_effort moves
 // between levels, not back to none). Nothing when there are no levels.
 export function EffortSelect({
+  id,
   levels,
   fallback,
   value,
   onChange,
+  variant = "field",
   className,
   label,
   fresh = false,
   disabled = false,
 }: {
+  id?: string;
   levels: string[];
   fallback?: string;
   value: string;
   onChange: (effort: string) => void;
+  variant?: "field" | "inline" | "ghost";
   className?: string;
   label: string;
   fresh?: boolean;
   disabled?: boolean;
 }) {
   if (levels.length === 0) return null;
+  const options: SelectOption[] = [
+    ...(fresh || !value ? [{ value: "", label: defaultEffortLabel(fallback) }] : []),
+    // A level saved before the model's list lost it still shows as it is.
+    ...[...(value && !levels.includes(value) ? [value] : []), ...levels].map((l) => ({
+      value: l,
+      label: l,
+    })),
+  ];
   return (
-    <select
+    <Select
+      id={id}
+      variant={variant}
       className={className}
       disabled={disabled}
-      aria-label={label}
+      ariaLabel={label}
       title={label}
       value={value}
-      onChange={(e) => onChange(e.target.value)}
-    >
-      {(fresh || !value) && <option value="">{defaultEffortLabel(fallback)}</option>}
-      {/* A level saved before the model's list lost it still shows as it is. */}
-      {[...(value && !levels.includes(value) ? [value] : []), ...levels].map((l) => (
-        <option key={l} value={l}>
-          {l}
-        </option>
-      ))}
-    </select>
+      options={options}
+      onChange={onChange}
+    />
   );
 }

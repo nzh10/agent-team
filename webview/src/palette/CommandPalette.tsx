@@ -47,6 +47,7 @@ import { AgentAvatar } from "../workspace/avatar";
 import { useMedia } from "../ui/useMedia";
 import { SessionSummary } from "../workspace/SessionSummary";
 import Hit from "./Snippet";
+import { MobilePeek } from "./MobilePeek";
 import { MobileStatus, ProjectSummary, InlineStatus } from "./status";
 import { rankAll, type Row } from "./rows";
 
@@ -179,6 +180,17 @@ export default function CommandPalette({
   const compositionEnd = useRef(initial.compositionEnd);
   const started = useRef(false);
   const input = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const scrollSelected = useRef(false);
+  const touchDriven = useRef(false);
+  const scrollRaf = useRef(0);
+  const scrub = useRef<{
+    startX: number;
+    startY: number;
+    mode: "idle" | "scrub" | "scroll";
+    holdTimer?: ReturnType<typeof setTimeout>;
+  } | null>(null);
+  const suppressClickUntil = useRef(0);
   const list = useId();
   const query = value.trim();
   // Session-scoped text is literal, even when it starts with @project.
@@ -524,9 +536,29 @@ export default function CommandPalette({
     ? rows.findIndex((row) => row.key === selected)
     : rows.findIndex((row) => !waiting || !("hit" in row));
   const currentRow = rows[index];
+  const compact = useMedia("(max-height: 500px)");
+  const wide = useMedia("(min-width: 960px) and (min-height: 501px)");
+  const [settledPreviewKey, setSettledPreviewKey] = useState<string | undefined>();
+  const activeKey = currentRow?.key;
+  useEffect(() => {
+    if (wide || !touchDriven.current) {
+      setSettledPreviewKey(activeKey);
+      return;
+    }
+    const timer = setTimeout(() => {
+      touchDriven.current = false;
+      setSettledPreviewKey(activeKey);
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [activeKey, wide]);
+  const previewRow =
+    !wide && settledPreviewKey
+      ? (rows.find((row) => row.key === settledPreviewKey) ?? currentRow)
+      : currentRow;
+  const preloadRow = wide ? currentRow : previewRow;
   const preloadSessionId =
-    currentRow && "session" in currentRow ? currentRow.session.id : undefined;
-  const preloadHit = !stale && currentRow && "hit" in currentRow ? currentRow.hit : undefined;
+    preloadRow && "session" in preloadRow ? preloadRow.session.id : undefined;
+  const preloadHit = !stale && preloadRow && "hit" in preloadRow ? preloadRow.hit : undefined;
   const preloadMessageId =
     preloadHit &&
     !preloadHit.path &&
@@ -561,27 +593,42 @@ export default function CommandPalette({
     preloadMessageId,
   ]);
   const usageAction = actions.find((a) => a.id === "usage/app");
-  const status =
-    currentRow && "action" in currentRow && currentRow.action === usageAction
+  const statusFor = (row: Row | undefined) =>
+    row && "action" in row && row.action === usageAction
       ? /^(quota|额度)$/i.test(term)
-        ? "quota"
-        : "usage"
+        ? ("quota" as const)
+        : ("usage" as const)
       : undefined;
-  const compact = useMedia("(max-height: 500px)");
-  const wide = useMedia("(min-width: 960px) and (min-height: 501px)");
+  const status = statusFor(currentRow);
+  const previewStatus = statusFor(previewRow);
   const reader =
     wide &&
     !showSyntax &&
     !picker &&
     currentRow &&
     !("loadMore" in currentRow || "fromAuthor" in currentRow || ("hit" in currentRow && stale));
-  const preview =
+  const previewSession =
     !wide &&
     !compact &&
     !showSyntax &&
-    currentRow &&
-    "session" in currentRow &&
-    currentRow.session.agents.length > 0;
+    previewRow &&
+    "session" in previewRow &&
+    previewRow.session.agents.length > 0;
+  const previewCompact =
+    !wide &&
+    !compact &&
+    !showSyntax &&
+    !picker &&
+    !previewSession &&
+    previewRow &&
+    !(
+      "loadMore" in previewRow ||
+      "fromAuthor" in previewRow ||
+      "agent" in previewRow ||
+      ("hit" in previewRow && stale)
+    );
+  const preview = Boolean(previewSession || previewCompact);
+  const mobileTouchPreview = !wide && !compact && !picker && !showSyntax;
   const [readyKey, setReadyKey] = useState<string>();
   // Reader initializes synchronously from this cache. A post-commit clear
   // would already have supplied the previous socket's data to a held row.
@@ -616,9 +663,165 @@ export default function CommandPalette({
     if (!waiting && !selected && selectedKey) setSelected(selectedKey);
   }, [selected, selectedKey, waiting]);
   useEffect(() => {
+    if (scrollSelected.current) {
+      scrollSelected.current = false;
+      return;
+    }
     if (!index) document.getElementById(list)?.scrollTo?.(0, 0);
     else if (active) document.getElementById(active)?.scrollIntoView?.({ block: "nearest" });
   }, [active, query, filter, picker, list, index, category]);
+
+  function selectFromTouch(key: string, immediate = false) {
+    if (immediate) {
+      if (key !== activeKey) {
+        scrollSelected.current = true;
+        touchDriven.current = false;
+        setSelected(key);
+      }
+      setSettledPreviewKey(key);
+      return;
+    }
+    if (key === activeKey) return;
+    scrollSelected.current = true;
+    touchDriven.current = true;
+    setSelected(key);
+  }
+  const onTouchSelect = useEffectEvent(selectFromTouch);
+  const flushTouchPreview = useEffectEvent(() => {
+    touchDriven.current = false;
+    setSettledPreviewKey(activeKey);
+  });
+
+  function pickRowAtY(el: HTMLDivElement, y: number): string | undefined {
+    const options = el.querySelectorAll<HTMLElement>('[role="option"][data-row-key]');
+    let bestKey: string | undefined;
+    let bestDist = Infinity;
+    for (const opt of options) {
+      const r = opt.getBoundingClientRect();
+      if (r.height <= 0) continue;
+      if (y >= r.top && y <= r.bottom) return opt.dataset.rowKey;
+      const dist = Math.abs(y - (r.top + r.bottom) / 2);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestKey = opt.dataset.rowKey;
+      }
+    }
+    return bestKey;
+  }
+
+  function handleListScroll() {
+    if (!mobileTouchPreview || scrollRaf.current || scrub.current?.mode === "scrub") return;
+    scrollRaf.current = requestAnimationFrame(() => {
+      scrollRaf.current = 0;
+      const el = listRef.current;
+      if (!el) return;
+      const maxScroll = el.scrollHeight - el.clientHeight;
+      if (maxScroll <= 4) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const ratio = Math.min(1, Math.max(0, el.scrollTop / maxScroll));
+      const inset = Math.min(28, rect.height / 4);
+      const anchorY = rect.top + inset + ratio * Math.max(0, rect.height - inset * 2);
+      const key = pickRowAtY(el, anchorY);
+      if (key) selectFromTouch(key);
+    });
+  }
+
+  useEffect(() => () => cancelAnimationFrame(scrollRaf.current), []);
+
+  // Mobile gesture split:
+  // - Quick tap (< 180ms): opens directly via onClick.
+  // - Rest finger (>= 180ms on any row): immediately previews that row and enters
+  //   scrub mode so sliding without lifting inspects neighbors; lifting won't open.
+  // - Fast flick on a scrollable list: native momentum scroll + scroll-to-preview.
+  // - Slide on a short non-scrollable list: enters scrub mode immediately.
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el || !mobileTouchPreview) return;
+    const HOLD_PREVIEW_MS = 180;
+    const MOVE_THRESHOLD_PX = 8;
+
+    const clearScrub = () => {
+      if (scrub.current?.holdTimer) clearTimeout(scrub.current.holdTimer);
+      delete el.dataset.scrubbing;
+      scrub.current = null;
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      clearScrub();
+      suppressClickUntil.current = 0;
+      if (e.touches.length !== 1) return;
+      const touch = e.touches[0];
+      const state: NonNullable<typeof scrub.current> = {
+        startX: touch.clientX,
+        startY: touch.clientY,
+        mode: "idle",
+      };
+      state.holdTimer = setTimeout(() => {
+        if (scrub.current !== state || state.mode !== "idle") return;
+        state.mode = "scrub";
+        state.holdTimer = undefined;
+        el.dataset.scrubbing = "true";
+        suppressClickUntil.current = Date.now() + 450;
+        const key = pickRowAtY(el, state.startY);
+        if (key) onTouchSelect(key, true);
+        try {
+          navigator.vibrate?.(10);
+        } catch {}
+      }, HOLD_PREVIEW_MS);
+      scrub.current = state;
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      const state = scrub.current;
+      if (!state || e.touches.length !== 1) {
+        clearScrub();
+        return;
+      }
+      if (state.mode === "scroll") return;
+      const touch = e.touches[0];
+      const dx = Math.abs(touch.clientX - state.startX);
+      const dy = Math.abs(touch.clientY - state.startY);
+      if (state.mode === "idle") {
+        if (dx <= MOVE_THRESHOLD_PX && dy <= MOVE_THRESHOLD_PX) return;
+        if (state.holdTimer) {
+          clearTimeout(state.holdTimer);
+          state.holdTimer = undefined;
+        }
+        if (el.scrollHeight > el.clientHeight + 4) {
+          state.mode = "scroll";
+          return;
+        }
+        state.mode = "scrub";
+        el.dataset.scrubbing = "true";
+      }
+      suppressClickUntil.current = Date.now() + 450;
+      e.preventDefault();
+      const key = pickRowAtY(el, touch.clientY);
+      if (key) onTouchSelect(key, false);
+    };
+
+    const onTouchEnd = () => {
+      const wasScrub = scrub.current?.mode === "scrub";
+      clearScrub();
+      if (wasScrub) {
+        suppressClickUntil.current = Date.now() + 450;
+        flushTouchPreview();
+      }
+    };
+
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    el.addEventListener("touchend", onTouchEnd, { passive: true });
+    el.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    return () => {
+      clearScrub();
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("touchcancel", onTouchEnd);
+    };
+  }, [mobileTouchPreview]);
 
   const resumeKeys = useEffectEvent(() => {
     if (!rows.length) return;
@@ -842,6 +1045,7 @@ export default function CommandPalette({
         )}
         <input
           ref={input}
+          className="ui-input-bare"
           data-dialog-focus
           role="combobox"
           aria-label="Sessions, files, code…"
@@ -1045,7 +1249,14 @@ export default function CommandPalette({
       )}
       {!wide && status && <InlineStatus kind={status} />}
       <div className={wide ? "palette-split" : "palette-stack"}>
-        <div id={list} role="listbox" aria-label="Results" className="palette-list">
+        <div
+          ref={listRef}
+          id={list}
+          role="listbox"
+          aria-label="Results"
+          className="palette-list"
+          onScroll={handleListScroll}
+        >
           {rows.map((row, i) => (
             <Fragment key={row.key}>
               {!("loadMore" in row) && rows[i - 1]?.group !== row.group && (
@@ -1055,6 +1266,7 @@ export default function CommandPalette({
               )}
               <div
                 id={`${list}-${i}`}
+                data-row-key={"loadMore" in row ? undefined : row.key}
                 className={
                   "loadMore" in row
                     ? "palette-row palette-load-more"
@@ -1082,6 +1294,10 @@ export default function CommandPalette({
                 onPointerLeave={() => clearTimeout(hoverTimer.current)}
                 onClick={() => {
                   clearTimeout(hoverTimer.current);
+                  if (Date.now() < suppressClickUntil.current) {
+                    suppressClickUntil.current = 0;
+                    return;
+                  }
                   if (readerEligible(row)) setSelected(row.key);
                   else choose(row, "row");
                 }}
@@ -1090,7 +1306,7 @@ export default function CommandPalette({
                   <span className="palette-more-label">
                     {loadingMore ? (
                       <>
-                        <span className="palette-spinner" aria-hidden="true" />
+                        <span className="spinner" aria-hidden="true" />
                         Loading more…
                       </>
                     ) : (
@@ -1221,20 +1437,37 @@ export default function CommandPalette({
           </div>
         )}
       </div>
-      {preview && (
+      {previewSession && previewRow && "session" in previewRow && (
         // Each selection gets its own Peek request budget, including after reconnect.
         <div
-          key={`${connectionEpoch}:${currentRow.session.id}`}
+          key={`${connectionEpoch}:${previewRow.session.id}`}
           ref={previewElement}
           className="palette-peek"
           role="region"
           aria-label="Session preview"
         >
           {renderPreview(
-            currentRow.session,
-            () => choose(currentRow, "peek"),
-            messageHits.get(currentRow.session.id) ?? new Set(),
+            previewRow.session,
+            () => choose(previewRow, "peek"),
+            messageHits.get(previewRow.session.id) ?? new Set(),
           )}
+        </div>
+      )}
+      {previewCompact && previewRow && (
+        <div
+          key={`${connectionEpoch}:${previewRow.key}`}
+          ref={previewElement}
+          className="palette-peek palette-peek-compact"
+          role="region"
+          aria-label="Result preview"
+        >
+          <MobilePeek
+            row={previewRow}
+            status={previewStatus}
+            term={term}
+            cache={cache.messages}
+            open={() => choose(previewRow, "peek")}
+          />
         </div>
       )}
       {showSyntax && (

@@ -1,5 +1,5 @@
 import { SleepSection } from "./SleepSection";
-import { useState } from "react";
+import { useId, useState } from "react";
 import type {
   EmbedderRuntimeStatus,
   MemoryJobSummary,
@@ -9,6 +9,7 @@ import type {
   RetrievalSandboxResponse,
 } from "../../../shared/memory";
 import { Icon } from "../ui/Icon";
+import { Select } from "../ui/Select";
 import "./LibraryTools.css";
 import { runSandboxSearch } from "./api";
 import {
@@ -44,6 +45,7 @@ export function SandboxTab({
 }) {
   const [lastTurn, setLastTurn] = useState("");
   const [recentText, setRecentText] = useState("");
+  const modeId = useId();
   const [mode, setMode] = useState<RetrievalMode>("auto");
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -119,18 +121,21 @@ export function SandboxTab({
             />
           </label>
 
-          <label className="mem-field">
-            <span className="mem-field-label">Mode</span>
-            <select
-              className="mem-select"
+          <div className="mem-field">
+            <label className="mem-field-label" htmlFor={modeId}>
+              Mode
+            </label>
+            <Select
+              id={modeId}
               value={mode}
-              onChange={(e) => setMode(e.target.value as RetrievalMode)}
-            >
-              <option value="auto">Auto (Hybrid)</option>
-              <option value="fts">Offline text only</option>
-              <option value="vector">Vector only</option>
-            </select>
-          </label>
+              options={[
+                { value: "auto" as const, label: "Auto (Hybrid)" },
+                { value: "fts" as const, label: "Offline text only" },
+                { value: "vector" as const, label: "Vector only" },
+              ]}
+              onChange={setMode}
+            />
+          </div>
         </Disclosure>
       </section>
 

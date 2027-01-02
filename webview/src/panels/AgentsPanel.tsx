@@ -23,12 +23,7 @@ import {
   usableModels,
 } from "../workspace/models";
 import { ModelSelect } from "../workspace/ModelSelect";
-import {
-  defaultEffortLabel,
-  EffortSelect,
-  effortOf,
-  selectableLevels,
-} from "../workspace/EffortSelect";
+import { EffortSelect, effortOf, selectableLevels } from "../workspace/EffortSelect";
 import {
   agentNameColor,
   agentState,
@@ -818,20 +813,15 @@ function AgentRow({
                 </span>
               )}
               {effortLevels ? (
-                <span className="ap-choice">
-                  <span className="ap-choice-label clip" aria-hidden="true">
-                    {a.effort || defaultEffortLabel(fallback)}
-                  </span>
-                  <EffortSelect
-                    className="ap-model ap-effort"
-                    levels={effortLevels}
-                    fallback={fallback}
-                    value={a.effort ?? ""}
-                    onChange={(level) => level && onEffort(level)}
-                    label={`${a.name}'s reasoning effort`}
-                  />
-                  <Icon name="chevron" />
-                </span>
+                <EffortSelect
+                  variant="ghost"
+                  className="ap-effort"
+                  levels={effortLevels}
+                  fallback={fallback}
+                  value={a.effort ?? ""}
+                  onChange={(level) => level && onEffort(level)}
+                  label={`${a.name}'s reasoning effort`}
+                />
               ) : (
                 a.effort && <span className="ap-meta-effort">{a.effort}</span>
               )}

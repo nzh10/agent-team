@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   EmbedderRuntimeStatus,
   MemoryJobSummary,
@@ -6,7 +6,7 @@ import type {
   SessionTokenSummaryResponse,
 } from "../../../shared/memory";
 import type { AgentInfo } from "../domain/client";
-import { useServerClient } from "../state/serverContext";
+import { useProjects, useServerClient } from "../state/serverContext";
 import { Icon } from "../ui/Icon";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { ConfirmDialog } from "../workspace/ConfirmDialog";
@@ -20,7 +20,7 @@ import {
 import { CardsTab } from "./CardsTab";
 import { ImportTab } from "./ImportTab";
 import { isJobActive } from "./jobs";
-import { BrowserNote, ErrorBanner } from "./primitives";
+import { BrowserNote, ErrorBanner, ProjectNamesContext } from "./primitives";
 import { SandboxTab } from "./SandboxTab";
 import { SessionMemorySection } from "./SessionMemorySection";
 import { SessionTokenSection } from "./SessionTokenSection";
@@ -98,6 +98,11 @@ export function MemoryPanel({
   onLoadingChange,
 }: MemoryPanelProps) {
   const client = useServerClient();
+  const projects = useProjects();
+  const projectNames = useMemo(
+    () => new Map(projects.map((project) => [project.id, project.name] as const)),
+    [projects],
+  );
   const [activeTab, setActiveTab] = useState<(typeof tabs)[number]["value"]>("cards");
   const [agentId, setAgentId] = useState(initialAgentId);
   useLayoutEffect(() => setAgentId(initialAgentId), [initialAgentId, workspaceId]);
@@ -376,144 +381,146 @@ export function MemoryPanel({
     (selectedAgentInfo ? selectedAgentInfo.context : serverAgent?.liveContext)?.tokens ?? null;
 
   return (
-    <div className="mem-root">
-      <SessionTokenSection
-        agents={agents}
-        selectedAgentId={selectedAgentId}
-        onSelectAgent={setAgentId}
-        summary={validSummary}
-        loading={summaryLoading}
-        error={summaryError}
-        onRetry={() => setRetry((value) => value + 1)}
-      />
-      {library === "disabled" && (
-        <section className="mem-section">
-          <div className="mem-off">
-            <Icon name="sparkles" />
-            <div>
-              <h4>Memory is off by default</h4>
-              <p>
-                To keep memories across sessions, set <code>enabled = true</code> under{" "}
-                <code>[memory]</code> in <code>config.toml</code> and restart YAAT.
-              </p>
+    <ProjectNamesContext.Provider value={projectNames}>
+      <div className="mem-root">
+        <SessionTokenSection
+          agents={agents}
+          selectedAgentId={selectedAgentId}
+          onSelectAgent={setAgentId}
+          summary={validSummary}
+          loading={summaryLoading}
+          error={summaryError}
+          onRetry={() => setRetry((value) => value + 1)}
+        />
+        {library === "disabled" && (
+          <section className="mem-section">
+            <div className="mem-off">
+              <Icon name="sparkles" />
+              <div>
+                <h4>Memory is off by default</h4>
+                <p>
+                  To keep memories across sessions, set <code>enabled = true</code> under{" "}
+                  <code>[memory]</code> in <code>config.toml</code> and restart YAAT.
+                </p>
+              </div>
             </div>
-          </div>
-        </section>
-      )}
-      {(library === "enabled" || library === "paused") && (
-        <>
-          <SessionMemorySection
-            key={JSON.stringify([workspaceId, selectedAgentId])}
-            workspaceId={workspaceId}
-            agentId={selectedAgentId}
-            liveContextTokens={liveContextTokens}
-            refreshVersion={ready ? refreshVersion + refreshToken : null}
-            summaryRevision={summaryRevision}
-            onCardsChanged={refreshCards}
-            onOpenSandbox={() => setActiveTab("sandbox")}
-          />
-          <section className="mem-section mem-library" aria-label="Global Memory Library">
-            <SegmentedControl
-              label="Memory library"
-              options={tabs}
-              value={activeTab}
-              onChange={setActiveTab}
+          </section>
+        )}
+        {(library === "enabled" || library === "paused") && (
+          <>
+            <SessionMemorySection
+              key={JSON.stringify([workspaceId, selectedAgentId])}
+              workspaceId={workspaceId}
+              agentId={selectedAgentId}
+              liveContextTokens={liveContextTokens}
+              refreshVersion={ready ? refreshVersion + refreshToken : null}
+              summaryRevision={summaryRevision}
+              onCardsChanged={refreshCards}
+              onOpenSandbox={() => setActiveTab("sandbox")}
             />
-            {statsError && <ErrorBanner message={statsError} />}
-            {libraryError && <ErrorBanner message={libraryError} />}
-            {indexError && (activeTab === "sandbox" || activeTab === "settings") && (
-              <ErrorBanner message={indexError} />
-            )}
-            {indexConfirmation && (
-              <ConfirmDialog
-                title="Send cards for indexing?"
-                danger
-                disabledReason={
-                  !canIndex ||
-                  embedder?.mode !== "openai-compatible" ||
-                  embedder.activeModelId !== indexConfirmation.modelId ||
-                  indexCount(indexConfirmation.operation) !== indexConfirmation.count
-                    ? "Index or target changed. Cancel and check the saved target again."
-                    : undefined
-                }
-                body={`${indexTarget}. Send ${indexConfirmation.operation === "backfill" ? `${indexConfirmation.count} missing or outdated` : `all ${indexConfirmation.count}`} active cards. Provider charges may apply.`}
-                confirmLabel="Send cards"
-                onClose={() => setIndexConfirmation(undefined)}
-                onConfirm={() => void startIndex(indexConfirmation.operation)}
+            <section className="mem-section mem-library" aria-label="Global Memory Library">
+              <SegmentedControl
+                label="Memory library"
+                options={tabs}
+                value={activeTab}
+                onChange={setActiveTab}
               />
-            )}
-            {activeTab === "cards" && (
-              <CardsTab
-                refreshVersion={ready ? refreshVersion + refreshToken : null}
-                onDataChanged={refreshCards}
-              />
-            )}
-            <ToolTab active={activeTab === "import"}>
-              <ImportTab
-                settings={settings}
-                embedder={embedder}
-                embeddingJob={embedding}
-                stats={currentStats}
-                onCommitted={refreshCards}
-                onEmbeddingJob={receiveEmbeddingJob}
-                ready={ready}
-              />
-            </ToolTab>
-            {activeTab === "settings" && !settings && libraryLoading && (
-              <BrowserNote role="status">Loading memory settings…</BrowserNote>
-            )}
-            <ToolTab active={activeTab === "sandbox"}>
-              <SandboxTab
-                settings={settings}
-                ready={ready}
-                stats={stats}
-                embedder={embedder}
-                embeddingJob={embedding}
-                checkingCoverage={checkingCoverage}
-                cardRevision={cardRevision}
-                canIndex={canIndex}
-                onIndex={() => requestIndex("backfill")}
-              />
-            </ToolTab>
-            <ToolTab active={activeTab === "settings"}>
-              {snapshot && (
-                <SettingsTab
-                  settings={snapshot.settings}
-                  stats={stats}
-                  settingsModelId={snapshot.embedder.activeModelId}
-                  embedder={embedder}
-                  embeddingJob={embedding}
-                  captureStatusEpoch={() => wsStatusEpoch.current}
-                  onUpdated={(next, startedEpoch) => {
-                    const live = embedderRef.current;
-                    const overtaken =
-                      wsStatusEpoch.current > startedEpoch &&
-                      (wsStatusEpoch.current > startedEpoch + 1 ||
-                        live?.mode !== next.embedder.mode ||
-                        live?.activeModelId !== next.embedder.activeModelId);
-                    if (overtaken) {
-                      void reloadSettingsRef.current();
-                      refreshCards();
-                      return;
-                    }
-                    settingsRequest.current++;
-                    setSnapshot(next);
-                    updateEmbedder(next.embedder);
-                    refreshCards();
-                  }}
-                  onEmbedderChanged={updateEmbedder}
-                  ready={ready && !libraryLoading}
-                  onEmbeddingJob={receiveEmbeddingJob}
-                  canIndex={canIndex}
-                  indexBusy={indexBusy}
-                  indexTarget={indexTarget}
-                  onIndex={requestIndex}
+              {statsError && <ErrorBanner message={statsError} />}
+              {libraryError && <ErrorBanner message={libraryError} />}
+              {indexError && (activeTab === "sandbox" || activeTab === "settings") && (
+                <ErrorBanner message={indexError} />
+              )}
+              {indexConfirmation && (
+                <ConfirmDialog
+                  title="Send cards for indexing?"
+                  danger
+                  disabledReason={
+                    !canIndex ||
+                    embedder?.mode !== "openai-compatible" ||
+                    embedder.activeModelId !== indexConfirmation.modelId ||
+                    indexCount(indexConfirmation.operation) !== indexConfirmation.count
+                      ? "Index or target changed. Cancel and check the saved target again."
+                      : undefined
+                  }
+                  body={`${indexTarget}. Send ${indexConfirmation.operation === "backfill" ? `${indexConfirmation.count} missing or outdated` : `all ${indexConfirmation.count}`} active cards. Provider charges may apply.`}
+                  confirmLabel="Send cards"
+                  onClose={() => setIndexConfirmation(undefined)}
+                  onConfirm={() => void startIndex(indexConfirmation.operation)}
                 />
               )}
-            </ToolTab>
-          </section>
-        </>
-      )}
-    </div>
+              {activeTab === "cards" && (
+                <CardsTab
+                  refreshVersion={ready ? refreshVersion + refreshToken : null}
+                  onDataChanged={refreshCards}
+                />
+              )}
+              <ToolTab active={activeTab === "import"}>
+                <ImportTab
+                  settings={settings}
+                  embedder={embedder}
+                  embeddingJob={embedding}
+                  stats={currentStats}
+                  onCommitted={refreshCards}
+                  onEmbeddingJob={receiveEmbeddingJob}
+                  ready={ready}
+                />
+              </ToolTab>
+              {activeTab === "settings" && !settings && libraryLoading && (
+                <BrowserNote role="status">Loading memory settings…</BrowserNote>
+              )}
+              <ToolTab active={activeTab === "sandbox"}>
+                <SandboxTab
+                  settings={settings}
+                  ready={ready}
+                  stats={stats}
+                  embedder={embedder}
+                  embeddingJob={embedding}
+                  checkingCoverage={checkingCoverage}
+                  cardRevision={cardRevision}
+                  canIndex={canIndex}
+                  onIndex={() => requestIndex("backfill")}
+                />
+              </ToolTab>
+              <ToolTab active={activeTab === "settings"}>
+                {snapshot && (
+                  <SettingsTab
+                    settings={snapshot.settings}
+                    stats={stats}
+                    settingsModelId={snapshot.embedder.activeModelId}
+                    embedder={embedder}
+                    embeddingJob={embedding}
+                    captureStatusEpoch={() => wsStatusEpoch.current}
+                    onUpdated={(next, startedEpoch) => {
+                      const live = embedderRef.current;
+                      const overtaken =
+                        wsStatusEpoch.current > startedEpoch &&
+                        (wsStatusEpoch.current > startedEpoch + 1 ||
+                          live?.mode !== next.embedder.mode ||
+                          live?.activeModelId !== next.embedder.activeModelId);
+                      if (overtaken) {
+                        void reloadSettingsRef.current();
+                        refreshCards();
+                        return;
+                      }
+                      settingsRequest.current++;
+                      setSnapshot(next);
+                      updateEmbedder(next.embedder);
+                      refreshCards();
+                    }}
+                    onEmbedderChanged={updateEmbedder}
+                    ready={ready && !libraryLoading}
+                    onEmbeddingJob={receiveEmbeddingJob}
+                    canIndex={canIndex}
+                    indexBusy={indexBusy}
+                    indexTarget={indexTarget}
+                    onIndex={requestIndex}
+                  />
+                )}
+              </ToolTab>
+            </section>
+          </>
+        )}
+      </div>
+    </ProjectNamesContext.Provider>
   );
 }

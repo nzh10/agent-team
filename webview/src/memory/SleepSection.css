@@ -2,9 +2,6 @@
   font-family: var(--font-ui);
   min-width: 0;
   overflow-wrap: anywhere;
-  & > .mem-detail-actions .mem-select {
-    width: auto;
-  }
   & p {
     white-space: pre-wrap;
   }

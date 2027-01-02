@@ -62,9 +62,20 @@
     opacity: 0.4;
   }
 }
-.input-row .chat-input {
+.composer-input-field {
+  position: relative;
   flex: 1;
   min-width: 8ch;
+  display: flex;
+  overflow: hidden;
+  &.has-chip .chat-input {
+    text-indent: var(--chip-indent, 0px);
+  }
+}
+.input-row .chat-input {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
   background: transparent;
   border: 0;
   padding: calc((var(--composer-control) - 1lh) / 2) 6px;
@@ -82,6 +93,17 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+}
+.composer-input-field > .recipient-chip {
+  position: absolute;
+  top: calc((var(--composer-control) - 26px) / 2);
+  left: 6px;
+  z-index: 1;
+  margin-block: 0;
+  max-width: min(55%, 180px);
+  &::after {
+    inset: -4px 0;
   }
 }
 .recipient-chip {
@@ -103,7 +125,7 @@
   font-weight: 500;
   border: 1px solid transparent;
   &.ghost {
-    background: transparent;
+    background: var(--island-bg);
     border: 1px dashed var(--border);
     color: var(--text-secondary);
     & .icon {
@@ -704,9 +726,21 @@
     --composer-inset: 4px;
     --composer-control: 36px;
   }
-  /* Fill the gaps around the slim marks with non-overlapping 44px touch targets. */
+  /* Give the textarea the full width of the mobile card on row 1, with tools on row 2,
+     and fill the gaps around controls with non-overlapping 44px touch targets. */
   .input-row {
-    gap: 9px;
+    flex-wrap: wrap;
+    row-gap: 4px;
+    column-gap: 8px;
+    padding: 6px 6px 4px;
+    & .composer-input-field {
+      order: -1;
+      flex: 1 0 100%;
+      width: 100%;
+    }
+    & .btn-pick-toggle {
+      margin-right: auto;
+    }
     & :is(.btn-primary-slot, .composer-tool, .btn-abort, .composer-schedule-trigger) {
       position: relative;
       &::after {
@@ -715,26 +749,9 @@
         inset: -4px;
       }
     }
-    /* Separate the mobile mic control from the blank right side of the textarea
-       so thumb taps aimed at voice cannot graze the input and open the keyboard. */
     & .btn-voice {
-      margin-left: 6px;
       background: var(--glass-well);
       box-shadow: inset 0 0 0 1px var(--glass-divider);
-      &::before {
-        content: "";
-        position: absolute;
-        left: -8px;
-        top: 50%;
-        width: 1px;
-        height: 18px;
-        transform: translateY(-50%);
-        background: var(--glass-divider);
-        pointer-events: none;
-      }
-      &::after {
-        inset: -4px -4px -4px -7px;
-      }
     }
   }
   .jump-latest {
@@ -760,6 +777,8 @@
   }
   .input-row .chat-input {
     font-size: 16px;
+    line-height: 24px;
+    padding: 6px 6px;
     &::placeholder {
       font-size: 14px;
     }
@@ -824,77 +843,26 @@
   }
 }
 
-/* On narrow screens the pending time must still fit when Queue joins Stop.
-   Give it space above the controls without moving the pen or the text origin. */
-@media (max-width: 440px) {
-  .input-row {
-    column-gap: 8px;
-    & .btn-voice {
-      margin-left: 4px;
-      &::before {
-        left: -6px;
-      }
-      &::after {
-        inset: -4px -3px -4px -6px;
-      }
-    }
-  }
-  .input-row:has(.composer-schedule) {
-    flex-wrap: wrap;
-    & .composer-schedule {
-      order: -1;
-      flex-basis: 100%;
-      max-width: none;
-      text-align: right;
-    }
-    & .schedule-popover {
-      text-align: left;
-    }
-  }
-}
-
-@media (max-width: 360px) {
-  .input-row .btn-voice {
-    margin-left: 2px;
-    &::before {
-      left: -5px;
-    }
-    &::after {
-      inset: -4px -3px -4px -5px;
-    }
-  }
-}
-
 @container composer (width < 400px) {
-  .recipient-chip {
+  .composer-input-field > .recipient-chip {
     width: 26px;
     padding: 0;
-    margin-inline: 5px;
     & > :not(.agent-avatar) {
       display: none;
     }
     &::after {
-      inset-inline: -10px;
+      inset: -4px;
     }
   }
-  .input-row:has(.recipient-chip) {
-    column-gap: 4px;
-    & .chat-input {
-      padding-inline: 2px;
-    }
-  }
-  .recipient-chip.ghost {
+  .composer-input-field > .recipient-chip.ghost {
     border-color: var(--accent-action-text);
   }
-  .input-row:has(.recipient-chip):has(.composer-schedule) {
-    flex-wrap: nowrap;
+  .input-row:has(.composer-schedule) {
     & .composer-schedule {
-      order: 0;
-      flex: 0 1 var(--composer-control);
+      max-width: none;
     }
     & .composer-schedule-trigger {
-      width: 100%;
-      padding: 0;
+      padding-inline: 6px;
     }
     &
       :is(
@@ -904,9 +872,6 @@
         .stop-count
       ) {
       display: none;
-    }
-    & .btn-voice {
-      margin-left: 0;
     }
   }
 }
@@ -1268,8 +1233,7 @@
 .aside-model-ctx-toggle.is-fork-stale .aside-model-ctx-label {
   text-decoration-color: var(--warning);
 }
-.aside-model-ctx-caret,
-.aside-model-effort-caret {
+.aside-model-ctx-caret {
   display: inline-flex;
   & .icon {
     width: 12px;
@@ -1300,28 +1264,8 @@
   align-items: center;
 }
 .aside-model-effort {
-  appearance: none;
-  align-self: stretch;
-  border: 0;
-  background: transparent;
-  padding: 2px 13px 2px 4px;
-  border-radius: var(--radius-xs);
   font-size: var(--fs-meta);
   color: var(--text-secondary);
-  cursor: pointer;
-  &:hover:not(:disabled) {
-    background: var(--bg-hover);
-    color: var(--text-primary);
-  }
-  &:disabled {
-    cursor: default;
-  }
-}
-.aside-model-effort-caret {
-  position: absolute;
-  right: 1px;
-  pointer-events: none;
-  color: var(--text-muted);
 }
 .aside-model-check {
   display: inline-flex;

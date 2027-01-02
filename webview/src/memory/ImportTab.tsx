@@ -1,5 +1,5 @@
 import { ChannelBSection } from "./ChannelBSection";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type {
   EmbedderRuntimeStatus,
   MemorySettings,
@@ -11,6 +11,7 @@ import type {
   MemoryTrack,
 } from "../../../shared/memory";
 import { Icon } from "../ui/Icon";
+import { Select } from "../ui/Select";
 import "./LibraryTools.css";
 import { EmbeddingProgress, isJobActive } from "./jobs";
 import { commitMemoryImport, dryRunMemoryImport } from "./api";
@@ -54,6 +55,7 @@ export function ImportTab({
   const [dragging, setDragging] = useState(false);
   const [content, setContent] = useState("");
   const [fileName, setFileName] = useState<string | null>(null);
+  const fieldId = useId();
   const [format, setFormat] = useState<ImportFormat>("auto");
   const [defaultTrack, setDefaultTrack] = useState<MemoryTrack>("behavior");
   const [categories, setCategories] = useState<string[]>([]);
@@ -208,36 +210,42 @@ export function ImportTab({
             />
           </label>
           <div className="mem-form-row">
-            <label className="mem-field">
-              <span className="mem-field-label">Format</span>
-              <select
-                className="mem-select"
+            <div className="mem-field">
+              <label className="mem-field-label" htmlFor={`${fieldId}-format`}>
+                Format
+              </label>
+              <Select
+                id={`${fieldId}-format`}
                 value={format}
-                onChange={(e) => {
+                options={[
+                  { value: "auto" as const, label: "Auto-detect" },
+                  { value: "jsonl" as const, label: "JSONL (one record per line)" },
+                  { value: "json" as const, label: "JSON (array or export bundle)" },
+                  { value: "markdown" as const, label: "Markdown sections" },
+                ]}
+                onChange={(next) => {
                   invalidatePreview();
-                  setFormat(e.target.value as ImportFormat);
+                  setFormat(next);
                 }}
-              >
-                <option value="auto">Auto-detect</option>
-                <option value="jsonl">JSONL (one record per line)</option>
-                <option value="json">JSON (array or export bundle)</option>
-                <option value="markdown">Markdown sections</option>
-              </select>
-            </label>
-            <label className="mem-field">
-              <span className="mem-field-label">Default track</span>
-              <select
-                className="mem-select"
+              />
+            </div>
+            <div className="mem-field">
+              <label className="mem-field-label" htmlFor={`${fieldId}-track`}>
+                Default track
+              </label>
+              <Select
+                id={`${fieldId}-track`}
                 value={defaultTrack}
-                onChange={(e) => {
+                options={[
+                  { value: "behavior" as const, label: "Behavior" },
+                  { value: "fact" as const, label: "Fact" },
+                ]}
+                onChange={(next) => {
                   invalidatePreview();
-                  setDefaultTrack(e.target.value as MemoryTrack);
+                  setDefaultTrack(next);
                 }}
-              >
-                <option value="behavior">Behavior</option>
-                <option value="fact">Fact</option>
-              </select>
-            </label>
+              />
+            </div>
           </div>
 
           <div className="mem-field">

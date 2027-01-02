@@ -193,7 +193,7 @@ const owners = {
   usage: /^(usage|telemetry)/,
   memory: /^memory-/,
   reader:
-    /^(chat-|markdown|diagram-|viewport|view-image|replayFixture|questions-card|turn-footer|transcript-retention-preload|graceful-loading)/,
+    /^(chat-|markdown|diagram-|viewport|view-image|replayFixture|questions-card|steps-card|turn-footer|transcript-retention-preload|graceful-loading)/,
   diff: /^(diff|git|dirs|files-panel|filesystem-)/,
   push: /^web-push$/,
   acp: /^(acp-|agy-|ccpa-|strip-restart-notice$)/,

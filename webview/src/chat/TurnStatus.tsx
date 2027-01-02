@@ -32,6 +32,64 @@ export function useElapsed(since: number | undefined): number {
 
 const ELAPSED_SHOWN_AFTER_S = 30;
 const WAIT_SHOWN_AFTER_S = 60;
+// Hold each phase label briefly so sub-second tool calls trigger a calm phase
+// change instead of flashing between Thinking and a tool name in ~40ms.
+const MIN_PHASE_DWELL_MS = 1200;
+
+function shortToolName(rawName: string): string {
+  const label = chipLabelFor(rawName);
+  const slash = label.lastIndexOf("/");
+  return slash >= 0 ? label.slice(slash + 1) : label;
+}
+
+function isSubagentTool(rawName: string): boolean {
+  return /^(?:pi_)?subagent$|^invoke_subagent$|^swarm$|^agent$|^task$/i.test(
+    shortToolName(rawName),
+  );
+}
+
+// Restrained phase verbs shown with shimmer while a step is under 30s.
+function phaseLabelForTool(rawName: string | null): string {
+  if (!rawName) return "Working";
+  const name = shortToolName(rawName);
+  if (isSubagentTool(rawName)) return "Delegating";
+  if (
+    /^(?:pi_)?(?:read|grep|rg|find|ls|glob|search|list|query|inspect|view|fetch|web_search|web_fetch|current_task|project_status)(?:$|_)/i.test(
+      name,
+    )
+  ) {
+    return "Exploring";
+  }
+  if (
+    /^(?:pi_)?(?:edit|multi_edit|write|patch|apply_patch|delete|remove|close)(?:$|_)/i.test(name)
+  ) {
+    return "Editing";
+  }
+  if (/^(?:pi_)?(?:bash|shell|exec|terminal|command|run)(?:$|_)/i.test(name)) {
+    return "Running";
+  }
+  return "Working";
+}
+
+// Plain-text label shown once a single step runs for >= 30s (e.g. "Subagent 30s").
+function longRunningToolLabel(rawName: string | null): string {
+  if (!rawName) return "Tool";
+  if (isSubagentTool(rawName)) return "Subagent";
+  const short = shortToolName(rawName);
+  if (/^(?:pi_)?bash$/i.test(short)) return "Bash";
+  const label = chipLabelFor(rawName);
+  return /^[a-z][a-z0-9_-]*$/.test(label) ? label[0].toUpperCase() + label.slice(1) : label;
+}
+
+function runningSubagentStartedAt(events: readonly StreamEvent[]): number | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const ev = events[i];
+    if (ev.kind === "subagent_start" && ev.startedAt != null && hasOutstandingSubagents([ev])) {
+      return ev.startedAt;
+    }
+  }
+  return undefined;
+}
 
 // A tool call still running or a subagent still working: the turn is not
 // waiting on the model.
@@ -100,54 +158,116 @@ export function TurnFooter({
   compacting?: boolean;
 }) {
   const now = Date.now();
-  let label = "";
-  let since: number | undefined;
-  let waitElapsed: number | undefined;
+  const [phaseState, setPhaseState] = useState<{ label: string | null; since: number }>({
+    label: null,
+    since: now,
+  });
+
+  // Explicit backend activity (e.g. "Compacting…") always takes precedence.
+  let shimmerLabel = "";
+  let plainLabel = "";
+  let desiredPhase: string | null = null;
   let tickAt = Infinity;
+
   if (streaming) {
     const retryPending = detailEvents.at(-1)?.kind === "retry";
     const canWaitAlert =
       !compacting && msg.waitingSince != null && !workInFlight(detailEvents) && !retryPending;
-    label = activity ?? "";
-    if (!label) {
+
+    if (activity) {
+      shimmerLabel = activity;
+    } else {
+      let stepPhase: string | null = null;
+      let stepLongName: string | null = null;
+      let since: number | undefined;
+
       if (msg.liveThinkingSince != null) {
-        label = "Thinking";
+        stepPhase = "Thinking";
+        stepLongName = "Thinking";
         since = msg.liveThinkingSince;
       } else {
         for (let i = detailEvents.length - 1; i >= 0; i--) {
           const call = detailEvents[i];
           if (!isRunningTool(call)) continue;
-          label = chipLabelFor(toolNameOf(call) ?? "tool");
+          const rawName = toolNameOf(call);
+          stepPhase = phaseLabelForTool(rawName);
+          stepLongName = longRunningToolLabel(rawName);
           since = call.startedAt;
           break;
         }
+        if (!stepPhase) {
+          const subagentSince = runningSubagentStartedAt(detailEvents);
+          if (subagentSince != null) {
+            stepPhase = "Delegating";
+            stepLongName = "Subagent";
+            since = subagentSince;
+          }
+        }
       }
-    }
-    // Escalate silent gaps >= 60s to the plain stall notice; otherwise bridge
-    // inter-step gaps (e.g. tool result sent back, awaiting next model token)
-    // seamlessly as shimmering "Thinking" so the footer never blinks or jumps.
-    if (!label && canWaitAlert && elapsedSeconds(now, msg.waitingSince!) >= WAIT_SHOWN_AFTER_S) {
-      waitElapsed = elapsedSeconds(now, msg.waitingSince!);
-      tickAt = nextSecondAt(now, msg.waitingSince!);
-    } else if (!label && !compacting && !retryPending && !hasTrailingText(msg, detailEvents)) {
-      label = "Thinking";
-      since =
-        msg.waitingSince ??
-        (detailEvents.length === 0 && msg.timestamp > 0 ? msg.timestamp : undefined);
-    }
 
-    if (since != null) {
-      const elapsed = elapsedSeconds(now, since);
-      if (elapsed >= ELAPSED_SHOWN_AFTER_S) {
-        label += ` ${formatDuration(elapsed * 1000)}`;
-        tickAt = nextSecondAt(now, since);
-      } else {
-        tickAt = since + ELAPSED_SHOWN_AFTER_S * 1000;
+      // Escalate silent gaps >= 60s to the plain stall notice; otherwise bridge
+      // inter-step gaps (e.g. tool result sent back, awaiting next model token)
+      // seamlessly as "Thinking" so the footer never blinks or jumps.
+      if (
+        !stepPhase &&
+        canWaitAlert &&
+        elapsedSeconds(now, msg.waitingSince!) >= WAIT_SHOWN_AFTER_S
+      ) {
+        plainLabel = `No new events for ${elapsedSeconds(now, msg.waitingSince!)}s`;
+        tickAt = nextSecondAt(now, msg.waitingSince!);
+      } else if (
+        !stepPhase &&
+        !compacting &&
+        !retryPending &&
+        !hasTrailingText(msg, detailEvents)
+      ) {
+        stepPhase = "Thinking";
+        stepLongName = "Thinking";
+        since =
+          msg.waitingSince ??
+          (detailEvents.length === 0 && msg.timestamp > 0 ? msg.timestamp : undefined);
       }
-    } else if (!label && waitElapsed == null && canWaitAlert) {
-      tickAt = msg.waitingSince! + WAIT_SHOWN_AFTER_S * 1000;
+
+      if (stepPhase && since != null) {
+        const elapsed = elapsedSeconds(now, since);
+        if (elapsed >= ELAPSED_SHOWN_AFTER_S) {
+          plainLabel = `${stepLongName ?? stepPhase} ${formatDuration(elapsed * 1000)}`;
+          tickAt = nextSecondAt(now, since);
+        } else {
+          desiredPhase = stepPhase;
+          tickAt = since + ELAPSED_SHOWN_AFTER_S * 1000;
+        }
+      } else if (stepPhase) {
+        desiredPhase = stepPhase;
+      } else if (!plainLabel && canWaitAlert) {
+        tickAt = msg.waitingSince! + WAIT_SHOWN_AFTER_S * 1000;
+      }
     }
   }
+
+  // Stabilize normal (< 30s) phase words with minimum dwell. Immediate transitions
+  // (explicit activity, >= 30s plain text, >= 60s stall, trailing prose, settled)
+  // bypass dwell and reset the phase anchor cleanly.
+  let activePhase = desiredPhase;
+  if (!streaming || shimmerLabel || plainLabel || desiredPhase == null) {
+    activePhase = null;
+    if (phaseState.label !== null) {
+      setPhaseState({ label: null, since: now });
+    }
+  } else if (phaseState.label === null) {
+    activePhase = desiredPhase;
+    setPhaseState({ label: desiredPhase, since: now });
+  } else if (phaseState.label !== desiredPhase) {
+    const dwellEnd = phaseState.since + MIN_PHASE_DWELL_MS;
+    if (now >= dwellEnd || now < phaseState.since) {
+      activePhase = desiredPhase;
+      setPhaseState({ label: desiredPhase, since: now });
+    } else {
+      activePhase = phaseState.label;
+      tickAt = Math.min(tickAt, dwellEnd);
+    }
+  }
+
   useRenderAt(tickAt);
 
   if (!streaming) {
@@ -170,15 +290,18 @@ export function TurnFooter({
     );
   }
 
-  if (!label && waitElapsed == null) return null;
+  const displayShimmer = shimmerLabel || activePhase || "";
+  if (!displayShimmer && !plainLabel) return null;
   return (
     <div className="turn-footer">
-      {label ? (
+      {displayShimmer ? (
         <span className="turn-activity">
-          <span className="turn-shimmer">{label}</span>
+          <span key={displayShimmer} className="turn-shimmer">
+            {displayShimmer}
+          </span>
         </span>
       ) : (
-        `No new events for ${waitElapsed}s`
+        <span className="turn-elapsed">{plainLabel}</span>
       )}
     </div>
   );

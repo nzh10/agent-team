@@ -31,7 +31,7 @@ beforeEach(() => {
 
 afterEach(() => vi.useRealTimers());
 
-it("follows a streaming turn from Thinking through tools, a silent gap, and trailing prose", () => {
+it("follows a streaming turn through calm phases, >=30s plain-text escalation, silent gaps, and trailing prose", () => {
   const msg = message("streaming", { status: "streaming" });
   const { container, rerender } = render(footer({ ...msg, liveThinkingSince: now }));
   const shimmer = () => container.querySelector(".turn-footer .turn-shimmer");
@@ -40,9 +40,11 @@ it("follows a streaming turn from Thinking through tools, a silent gap, and trai
   advance(29_999);
   expect(shimmer()?.textContent).toBe("Thinking");
   advance(1);
-  expect(shimmer()?.textContent).toBe("Thinking 30s");
+  expect(shimmer()).toBeNull();
+  expect(status()?.textContent).toBe("Thinking 30s");
   advance(35_000);
-  expect(shimmer()?.textContent).toBe("Thinking 1m 5s");
+  expect(shimmer()).toBeNull();
+  expect(status()?.textContent).toBe("Thinking 1m 5s");
 
   const toolsStarted = Date.now();
   const events = [
@@ -52,16 +54,18 @@ it("follows a streaming turn from Thinking through tools, a silent gap, and trai
   ];
   advance(11);
   rerender(footer({ ...msg, events }));
-  expect(shimmer()?.textContent).toBe("bash");
+  expect(shimmer()?.textContent).toBe("Running");
   advance(30_000 - 11);
-  expect(shimmer()?.textContent).toBe("bash 30s");
+  expect(shimmer()).toBeNull();
+  expect(status()?.textContent).toBe("Bash 30s");
   advance(14_000);
-  expect(shimmer()?.textContent).toBe("bash 44s");
+  expect(shimmer()).toBeNull();
+  expect(status()?.textContent).toBe("Bash 44s");
   const unnamed = streamEvent("tool_use", { startedAt: Date.now() });
   rerender(footer({ ...msg, events: [...events, unnamed] }));
-  expect(shimmer()?.textContent).toBe("tool");
+  expect(shimmer()?.textContent).toBe("Working");
 
-  advance(500);
+  advance(1200);
   const finishedTools = [...events, unnamed].map((ev) => ({
     ...ev,
     durationMs: ev.durationMs ?? Date.now() - ev.startedAt!,
@@ -71,7 +75,8 @@ it("follows a streaming turn from Thinking through tools, a silent gap, and trai
   rerender(footer({ ...msg, waitingSince: Date.now(), events: finishedTools }));
   expect(shimmer()?.textContent).toBe("Thinking");
   advance(30_000);
-  expect(shimmer()?.textContent).toBe("Thinking 30s");
+  expect(shimmer()).toBeNull();
+  expect(status()?.textContent).toBe("Thinking 30s");
   advance(30_000);
   expect(shimmer()).toBeNull();
   expect(status()?.textContent).toBe("No new events for 60s");
@@ -100,6 +105,56 @@ it("follows a streaming turn from Thinking through tools, a silent gap, and trai
   expect(status()?.textContent).toBe("No new events for 60s");
 });
 
+it("holds phase transitions across sub-second tool bursts and escalates long subagents to plain text", () => {
+  const msg = message("burst", { status: "streaming" });
+  const { container, rerender } = render(footer({ ...msg, liveThinkingSince: now }));
+  const shimmer = () => container.querySelector(".turn-footer .turn-shimmer");
+  const status = () => container.querySelector(".turn-footer");
+  expect(shimmer()?.textContent).toBe("Thinking");
+
+  // After holding Thinking >= 1.2s, a bash call triggers Running immediately.
+  advance(1500);
+  const bashStart = Date.now();
+  const runningBash = streamEvent("tool_use", { toolName: "bash", startedAt: bashStart });
+  rerender(footer({ ...msg, events: [runningBash] }));
+  expect(shimmer()?.textContent).toBe("Running");
+
+  // Bash finishes in 40ms and thinking resumes: Running stays steady instead of flashing.
+  advance(40);
+  const doneBash = { ...runningBash, durationMs: 40, toolResult: "ok" };
+  rerender(footer({ ...msg, liveThinkingSince: Date.now(), events: [doneBash] }));
+  expect(shimmer()?.textContent).toBe("Running");
+
+  // A rapid 20ms read inside the same dwell window also does not flicker.
+  advance(200);
+  const quickRead = streamEvent("tool_use", { toolName: "read", startedAt: Date.now() });
+  rerender(footer({ ...msg, events: [doneBash, quickRead] }));
+  expect(shimmer()?.textContent).toBe("Running");
+  advance(20);
+  const doneRead = { ...quickRead, durationMs: 20, toolResult: "ok" };
+  rerender(footer({ ...msg, liveThinkingSince: Date.now(), events: [doneBash, doneRead] }));
+  expect(shimmer()?.textContent).toBe("Running");
+
+  // Once the 1.2s dwell elapses, it settles calmly back to Thinking.
+  advance(940);
+  expect(shimmer()?.textContent).toBe("Thinking");
+
+  // A foreground subagent enters Delegating, then becomes plain-text "Subagent 30s" at 30s.
+  advance(1200);
+  const subStart = Date.now();
+  const subCall = streamEvent("tool_use", {
+    toolName: "mcp__pi-bridge__pi_subagent",
+    startedAt: subStart,
+  });
+  rerender(footer({ ...msg, events: [doneBash, doneRead, subCall] }));
+  expect(shimmer()?.textContent).toBe("Delegating");
+  advance(29_999);
+  expect(shimmer()?.textContent).toBe("Delegating");
+  advance(1);
+  expect(shimmer()).toBeNull();
+  expect(status()?.textContent).toBe("Subagent 30s");
+});
+
 it("prioritizes activity on an overdue turn and suppresses the stall during other work", () => {
   const overdue = message("priority", {
     status: "streaming",
@@ -116,9 +171,10 @@ it("prioritizes activity on an overdue turn and suppresses the stall during othe
   const status = () => container.querySelector(".turn-footer");
   expect(shimmer()?.textContent).toBe("Compacting…");
   rerender(footer(msg));
-  expect(shimmer()?.textContent).toBe("Thinking 30s");
+  expect(shimmer()).toBeNull();
+  expect(status()?.textContent).toBe("Thinking 30s");
   rerender(footer({ ...overdue, events: msg.events }));
-  expect(shimmer()?.textContent).toBe("bash");
+  expect(shimmer()?.textContent).toBe("Running");
   rerender(footer(overdue));
   expect(shimmer()).toBeNull();
   expect(status()?.textContent).toBe("No new events for 60s");

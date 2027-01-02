@@ -12,6 +12,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
@@ -287,8 +288,11 @@ export const ChatComposer = memo(function ChatComposer({
   } | null>(null);
   const [cmdIdx, setCmdIdx] = useState(0);
   const commandListId = useId();
+  const chipRef = useRef<HTMLButtonElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const filePickerTarget = useRef<ComposerDraftTarget | null>(null);
+  const [chipIndent, setChipIndent] = useState(0);
+  const [chipScrollTop, setChipScrollTop] = useState(0);
   const composingRef = useRef(false);
   const compositionEndTsRef = useRef(0);
 
@@ -633,6 +637,32 @@ export const ChatComposer = memo(function ChatComposer({
     (!!text.trim() || !!note || annotations.length > 0 || attachments.length > 0) &&
     hasDraftPicks;
   const recipient = !inAsideScope && agents.length > 1 ? targetAgent : null;
+  const sendAvatarAgent = chip && !ghost && chip.id === recipient?.id ? null : recipient;
+  const chipId = chip?.id;
+  const chipName = chip?.name;
+
+  useLayoutEffect(() => {
+    const el = chipRef.current;
+    if (!chipId || !el) {
+      setChipIndent(0);
+      setChipScrollTop(0);
+      return;
+    }
+    const measure = () => {
+      const width = Math.ceil(el.getBoundingClientRect().width || el.offsetWidth);
+      setChipIndent(width > 0 ? width + 6 : 0);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [chipId, chipName, ghost]);
+
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (el) fitComposer(el);
+  }, [chipIndent, textareaRef]);
   const showPrimary = !!recipient || !targetBusy || canSend || sending || uploading || pendingBox;
   // Chip and Queue mount after the input event, changing the available line width.
   useLayoutEffect(() => {
@@ -1243,70 +1273,84 @@ export const ChatComposer = memo(function ChatComposer({
             }
             onSchedule={scheduleAvailable ? () => openSchedule("button") : undefined}
           />
-          {chip && (
-            <button
-              type="button"
-              className={`recipient-chip${ghost ? " ghost" : ""}`}
-              title={chipAction}
-              aria-label={chipAction}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={toggleRecipient}
-            >
-              {ghost && <Icon name="arrowLeft" />}
-              <AgentAvatar agent={chip} size={18} inline />
-              <span className="clip">{chip.name}</span>
-              {ghost ? <kbd>Tab</kbd> : <Icon name="close" />}
-            </button>
-          )}
-          <textarea
-            ref={textareaRef}
-            className="chat-input"
-            name="chat-message"
-            aria-label={projectSealed ? "Project sealed (read-only)" : undefined}
-            aria-controls={activeCmd ? commandListId : undefined}
-            aria-activedescendant={activeCmdId}
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
-            onChange={handleTextareaChange}
-            onKeyDown={handleKeyDown}
-            onCompositionStart={() => {
-              composingRef.current = true;
-            }}
-            onCompositionEnd={(e) => {
-              composingRef.current = false;
-              compositionEndTsRef.current = e.timeStamp;
-            }}
-            onPaste={(e) => {
-              if (!draftTarget || projectSealed || !hasAgents) return;
-              const files = Array.from(e.clipboardData.files);
-              if (!files.length) return;
-              e.preventDefault();
-              appendFiles(draftTarget, files);
-            }}
-            disabled={!hasAgents || projectSealed}
-            placeholder={
-              projectSealed
-                ? undefined
-                : picking && !inAsideScope && agents.length === 1
-                  ? "Add a note…"
-                  : isDraftAside
-                    ? asideScope?.kind === "draft" && asideScope.picks.length === 0
-                      ? "Pick a model, then ask..."
-                      : "Ask aside about this message..."
-                    : isLiveAside
-                      ? selectedAsideAgent
-                        ? `Reply to ${selectedAsideAgent.name}...`
-                        : "Ask aside, or @mention an advisor..."
-                      : agents.length > 1 && targetAgent
-                        ? `Message ${targetAgent.name}, @ to switch...`
-                        : window.matchMedia?.(PHONE).matches
-                          ? "Message, or / for commands"
-                          : "Type / for commands, or send a message..."
+          <div
+            className={`composer-input-field${chip ? " has-chip" : ""}`}
+            style={
+              chip && chipIndent > 0
+                ? ({ "--chip-indent": `${chipIndent}px` } as CSSProperties)
+                : undefined
             }
-            rows={1}
-          />
+          >
+            {chip && (
+              <button
+                ref={chipRef}
+                type="button"
+                className={`recipient-chip${ghost ? " ghost" : ""}`}
+                title={chipAction}
+                aria-label={chipAction}
+                style={chipScrollTop ? { transform: `translateY(${-chipScrollTop}px)` } : undefined}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={toggleRecipient}
+              >
+                {ghost && <Icon name="arrowLeft" />}
+                <AgentAvatar agent={chip} size={18} inline />
+                <span className="clip">{chip.name}</span>
+                {ghost ? <kbd>Tab</kbd> : <Icon name="close" />}
+              </button>
+            )}
+            <textarea
+              ref={textareaRef}
+              className="chat-input"
+              name="chat-message"
+              aria-label={projectSealed ? "Project sealed (read-only)" : undefined}
+              aria-controls={activeCmd ? commandListId : undefined}
+              aria-activedescendant={activeCmdId}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              onChange={handleTextareaChange}
+              onScroll={(e) => {
+                if (chip) setChipScrollTop(e.currentTarget.scrollTop);
+              }}
+              onKeyDown={handleKeyDown}
+              onCompositionStart={() => {
+                composingRef.current = true;
+              }}
+              onCompositionEnd={(e) => {
+                composingRef.current = false;
+                compositionEndTsRef.current = e.timeStamp;
+              }}
+              onPaste={(e) => {
+                if (!draftTarget || projectSealed || !hasAgents) return;
+                const files = Array.from(e.clipboardData.files);
+                if (!files.length) return;
+                e.preventDefault();
+                appendFiles(draftTarget, files);
+              }}
+              disabled={!hasAgents || projectSealed}
+              placeholder={
+                projectSealed
+                  ? undefined
+                  : picking && !inAsideScope && agents.length === 1
+                    ? "Add a note…"
+                    : isDraftAside
+                      ? asideScope?.kind === "draft" && asideScope.picks.length === 0
+                        ? "Pick a model, then ask..."
+                        : "Ask aside about this message..."
+                      : isLiveAside
+                        ? selectedAsideAgent
+                          ? `Reply to ${selectedAsideAgent.name}...`
+                          : "Ask aside, or @mention an advisor..."
+                        : agents.length > 1 && targetAgent
+                          ? `Message ${targetAgent.name}, @ to switch...`
+                          : window.matchMedia?.(PHONE).matches
+                            ? "Message, or / for commands"
+                            : "Type / for commands, or send a message..."
+              }
+              rows={1}
+            />
+          </div>
           <button
             type="button"
             className="composer-tool btn-voice"
@@ -1370,7 +1414,7 @@ export const ChatComposer = memo(function ChatComposer({
               }
             >
               <Icon name={uploading || pendingBox ? "pending" : targetBusy ? "queue" : "up"} />
-              <SendAvatar agent={recipient} />
+              <SendAvatar agent={sendAvatarAgent} />
             </button>
           )}
         </ComposerInputRow>

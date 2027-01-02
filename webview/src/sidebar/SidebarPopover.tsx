@@ -139,6 +139,7 @@ export function SidebarPopover({
               : undefined
           }
           onToggle={(event) => {
+            if (event.target !== event.currentTarget) return;
             const visible = event.newState === "open";
             if (!visible) {
               clearTimeout(timer.current);

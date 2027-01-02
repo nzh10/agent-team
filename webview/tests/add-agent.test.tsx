@@ -49,7 +49,7 @@ it("selects the matching Gemini slug for a preset even if Pi only advertises the
     }),
   );
   expect(view.getByRole("combobox", { name: "Model" }).textContent).toContain("Gemini 4 Neon");
-  expect((view.getByLabelText("Reasoning effort") as HTMLSelectElement).value).toBe("high");
+  expect(view.getByRole("combobox", { name: "Reasoning effort" }).textContent).toBe("high");
   fireEvent.click(view.getByRole("button", { name: "Add" }));
   expect(added).toEqual([["Kisara", id, "k", "#fff", "high"]]);
 });
@@ -72,7 +72,7 @@ it("keeps a legacy ACP preset's implied effort when its model becomes canonical"
     }),
   );
   expect(view.getByRole("combobox", { name: "Model" }).textContent).toContain("Claude Opus 5.5");
-  expect((view.getByLabelText("Reasoning effort") as HTMLSelectElement).value).toBe("high");
+  expect(view.getByRole("combobox", { name: "Reasoning effort" }).textContent).toBe("high");
   fireEvent.click(view.getByRole("button", { name: "Add" }));
   expect(added).toEqual([["Perseus", canonical, "k", "#fff", "high"]]);
 });

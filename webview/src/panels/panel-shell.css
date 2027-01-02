@@ -352,7 +352,8 @@
     display: none;
   }
   .header-rail {
-    grid-area: 1 / 3;
+    order: 3;
+    flex: 1;
     display: flex;
     min-width: 0;
     & .rail-btn {
@@ -374,7 +375,7 @@
     height: var(--hit-control);
     display: flex;
     align-items: center;
-    padding-inline-start: clamp(0px, 5vw - 16px, 8px);
+    padding-inline: 4px;
     border-radius: var(--radius);
     &:is(:active, [aria-pressed="true"]) {
       background: var(--bg-active);
@@ -386,7 +387,7 @@
       }
     }
   }
-  /* The panel menu keeps the complete branch and all counters. */
+  /* Trim secondary git counters when the header branch chip gets tight. */
   @container (width < 110px) {
     .rail-branch .git-badge ~ .git-badge {
       display: none;
@@ -404,15 +405,6 @@
     gap: var(--space-1) var(--space-2);
     padding: var(--space-2) var(--space-3);
     border-top: 1px solid var(--glass-divider);
-    & .ws-info-branch {
-      flex-wrap: wrap;
-      align-items: flex-start;
-      white-space: normal;
-      overflow-wrap: anywhere;
-      & .ws-branch-name {
-        max-width: calc(100% - 14px);
-      }
-    }
     & .pr-card {
       min-height: var(--hit-control);
       & .pr-state {

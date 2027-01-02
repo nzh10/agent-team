@@ -128,23 +128,25 @@ export function QuestionForm({
         >
           Stop turn
         </button>
-        {draftText && (
-          <CopyButton
-            className="btn-secondary icon-btn"
-            label="Copy draft"
-            text={() => draftText}
-            source={draftText}
-          />
-        )}
-        {cancel}
-        <button
-          type="submit"
-          className="btn-primary"
-          disabled={disabled || expired || !validQuestionAnswers(questions, answers)}
-          aria-busy={submitting}
-        >
-          {submitting ? "Waiting…" : "Submit"}
-        </button>
+        <div className="dialog-actions-end">
+          {draftText && (
+            <CopyButton
+              className="btn-secondary icon-btn"
+              label="Copy draft"
+              text={() => draftText}
+              source={draftText}
+            />
+          )}
+          {cancel}
+          <button
+            type="submit"
+            className="btn-primary"
+            disabled={disabled || expired || !validQuestionAnswers(questions, answers)}
+            aria-busy={submitting}
+          >
+            {submitting ? "Waiting…" : "Submit"}
+          </button>
+        </div>
       </div>
     </form>
   );

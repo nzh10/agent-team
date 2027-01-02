@@ -19,6 +19,7 @@ import type {
   SleepConflictProposal,
 } from "../../../shared/memory";
 import { Icon } from "../ui/Icon";
+import { Select } from "../ui/Select";
 import {
   cancelMemoryJob,
   dryRunSleep,
@@ -428,21 +429,19 @@ export function SleepSection({
           />
           Auto schedule
         </label>
-        <select
-          className="mem-select"
-          aria-label="Schedule cadence"
+        <Select
+          variant="inline"
+          ariaLabel="Schedule cadence"
           disabled={disabled}
-          value={settings.cadenceHours}
-          onChange={(e) =>
-            change(() => updateMemorySettings({ sleep: { cadenceHours: Number(e.target.value) } }))
+          value={String(settings.cadenceHours)}
+          options={[...new Set([...cadences, settings.cadenceHours])].map((h) => ({
+            value: String(h),
+            label: `${h}h`,
+          }))}
+          onChange={(next) =>
+            change(() => updateMemorySettings({ sleep: { cadenceHours: Number(next) } }))
           }
-        >
-          {[...new Set([...cadences, settings.cadenceHours])].map((h) => (
-            <option key={h} value={h}>
-              {h}h
-            </option>
-          ))}
-        </select>
+        />
         {status.nextScheduledAt != null && (
           <span className="mem-muted">
             Next: {new Date(status.nextScheduledAt).toLocaleString()}

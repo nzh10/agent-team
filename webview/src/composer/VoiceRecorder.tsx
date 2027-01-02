@@ -32,7 +32,7 @@ export function VoiceBar({
         role="status"
         aria-live="polite"
       >
-        <span className="voice-spinner" aria-hidden="true" />
+        <span className="spinner" aria-hidden="true" />
         <span className="voice-status">
           {voice.requesting
             ? "Waiting for microphone…"

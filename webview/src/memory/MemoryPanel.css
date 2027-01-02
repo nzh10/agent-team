@@ -251,10 +251,15 @@
 .mem-pill {
   display: inline-flex;
   align-items: center;
+  flex: none;
   gap: var(--space-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   & .icon {
     width: 1.1em;
     height: 1.1em;
+    flex: none;
   }
 }
 .mem-pill,
@@ -329,7 +334,6 @@
   }
 }
 .mem-input,
-.mem-select,
 .mem-textarea,
 .mem-search-box {
   width: 100%;
@@ -418,6 +422,9 @@
     min-height: 32px;
     align-items: center;
   }
+  .mem-root :is(.mem-input, .mem-textarea) {
+    font-size: 16px;
+  }
 }
 @container (min-width: 760px) {
   .mem-library:has(.mem-tab-cards) {
@@ -444,8 +451,7 @@
     gap: var(--space-2);
     font-size: var(--fs-meta);
   }
-  .mem-token-summary > .mem-cache-summary,
-  .mem-count-label {
+  .mem-token-summary > .mem-cache-summary {
     display: none;
   }
 }
@@ -478,14 +484,17 @@
   gap: var(--space-2);
   width: 100%;
   min-height: var(--hit-row);
+  padding-block: 6px;
   border-radius: var(--radius);
   text-align: start;
   color: var(--text-secondary);
   & > .icon {
     width: 14px;
     height: 14px;
+    flex: none;
   }
   & .mem-caret {
+    flex: none;
     margin-inline-start: auto;
     transition: transform var(--motion-fast) var(--ease-out);
   }

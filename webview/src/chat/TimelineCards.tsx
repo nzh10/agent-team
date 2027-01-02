@@ -1,5 +1,6 @@
 import { lazy, memo, Suspense, useContext, useMemo } from "react";
 import { isOutstandingSubagentStatus, type SubagentStatus } from "../../../shared/subagent-status";
+import { latestStepsOf } from "../../../shared/steps";
 import { traceBytes, type TraceRow, type TraceWindow } from "../../../shared/subagent-trace";
 import { type StreamEvent } from "../domain/client";
 import { SUBAGENT_KINDS } from "../domain/streamEvents";
@@ -19,6 +20,7 @@ import {
 import { ChatFoldBody, useChatFold } from "./useChatFold";
 
 import { EventItem } from "./EventItem";
+import { StepsCard } from "./StepsCard";
 import { BottomCollapse } from "./TraceCollapse";
 
 const LazyQuestionsCard = lazy(() =>
@@ -91,6 +93,7 @@ export const SubAgentItem = memo(function SubAgentItem({
     sa.model,
     sa.effort,
   );
+
   return (
     <div className={`subagent-item subagent-${status}`}>
       <div
@@ -235,6 +238,8 @@ function SubagentDetails({
             : null;
   const usage = page?.usage;
   const paging = isNavigating && !loading ? (cursor.direction ?? "latest") : null;
+  const latestSteps = useMemo(() => (page ? latestStepsOf(page.events) : null), [page]);
+
   return (
     <>
       {loading && (
@@ -348,6 +353,11 @@ function SubagentDetails({
                     ],
               )}
             </div>
+          )}
+          {latestSteps && (
+            <TranscriptChoiceScope id="trace:steps-checklist">
+              <StepsCard steps={latestSteps} streaming={status === "running"} />
+            </TranscriptChoiceScope>
           )}
           {page.liveText && !page.result && (
             <div className="subagent-summary">

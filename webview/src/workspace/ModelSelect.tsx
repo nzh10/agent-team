@@ -417,6 +417,8 @@ export function ModelSelect({
         aria-label={ariaLabel ?? "Models"}
         hidden={!SUPPORTS_POPOVER && !open}
         onToggle={(event) => {
+          if (event.target !== event.currentTarget) return;
+          event.stopPropagation();
           const visible = event.newState === "open";
           if (!visible) clearTypeahead();
           syncManagedPopover(visible);

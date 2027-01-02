@@ -384,15 +384,9 @@
 
 .fp-viewport {
   flex: 0 0 auto;
-  min-height: 26px;
-  padding: 0 6px;
-  font: inherit;
-  font-size: var(--fs-meta);
-  color: var(--text-secondary);
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  cursor: pointer;
+  & > .ui-select {
+    min-height: 26px;
+  }
 }
 @media (max-width: 768px), (max-height: 500px) {
   .html-viewport-control {
@@ -400,10 +394,6 @@
     align-items: center;
     min-height: var(--hit-control);
     margin-block: -4px;
-  }
-  .fp-viewport {
-    min-height: 36px;
-    font-size: 16px;
   }
   .html-preview-banner .fp-btn {
     position: relative;
@@ -414,10 +404,6 @@
       inset: -4px 0;
     }
   }
-}
-.fp-viewport:hover {
-  color: var(--text-primary);
-  border-color: var(--accent);
 }
 .fp-btn.fp-js-btn {
   min-width: calc(7ch + 20px);

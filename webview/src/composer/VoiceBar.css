@@ -100,20 +100,6 @@
     background: var(--accent-hover);
   }
 }
-.voice-spinner {
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  border: 2px solid var(--border-strong);
-  border-top-color: var(--accent);
-  flex-shrink: 0;
-  animation: var(--motion-animation, voice-spin) 0.8s linear infinite;
-}
-@keyframes voice-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
 .voice-spacer {
   flex: 1;
 }

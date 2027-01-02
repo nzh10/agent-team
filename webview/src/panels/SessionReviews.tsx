@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { Workspace } from "../domain/client";
 import {
   useConnectionStatus,
@@ -7,6 +7,7 @@ import {
   useWorkspaces,
 } from "../state/serverContext";
 import { Icon } from "../ui/Icon";
+import { Select } from "../ui/Select";
 
 type Assignment = NonNullable<Workspace["reviewAssignments"]>[number];
 type Binding = NonNullable<Assignment["review"]>;
@@ -115,6 +116,7 @@ function ReviewEditor({
     item.review.sessionId === sessionId &&
     item.review.mode === mode &&
     item.review.maxRounds === maxRounds;
+  const fieldId = useId();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   async function save(review: Binding | null) {
@@ -141,50 +143,53 @@ function ReviewEditor({
       setBusy(false);
     }
   }
+  const reviewerOptions = reviewers.map((w) => ({ value: w.id, label: w.name }));
+  const modeOptions = [
+    { value: "report_challenge" as const, label: "Acceptance" },
+    { value: "code_blind" as const, label: "Code Blind" },
+  ];
+  const roundOptions = Array.from({ length: 10 }, (_, i) => ({
+    value: String(i + 1),
+    label: String(i + 1),
+    disabled: i + 1 < (item.round ?? 1),
+  }));
   return (
     <div className="review-editor">
-      <label>
-        Reviewer
-        <select value={sessionId} disabled={busy} onChange={(e) => setSessionId(e.target.value)}>
-          <option value="" disabled>
-            {reviewers.length ? "Choose session" : "No reporting sessions available"}
-          </option>
-          {reviewers.map((w) => (
-            <option value={w.id} key={w.id}>
-              {w.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        Mode
-        <select
+      <div className="review-field">
+        <label htmlFor={`${fieldId}-reviewer`}>Reviewer</label>
+        <Select
+          id={`${fieldId}-reviewer`}
+          value={sessionId}
+          options={reviewerOptions}
+          placeholder={reviewers.length ? "Choose session" : "No reporting sessions available"}
+          disabled={busy || reviewers.length === 0}
+          onChange={setSessionId}
+        />
+      </div>
+      <div className="review-field">
+        <label htmlFor={`${fieldId}-mode`}>Mode</label>
+        <Select
+          id={`${fieldId}-mode`}
           value={mode}
+          options={modeOptions}
           disabled={busy}
-          onChange={(e) => {
-            const blind = e.target.value === "code_blind";
+          onChange={(next) => {
+            const blind = next === "code_blind";
             setMode(blind ? "code_blind" : "report_challenge");
             setRounds(Math.max(item.round ?? 1, blind ? 2 : 4));
           }}
-        >
-          <option value="report_challenge">Acceptance</option>
-          <option value="code_blind">Code Blind</option>
-        </select>
-      </label>
-      <label>
-        Max rounds
-        <select
-          value={maxRounds}
+        />
+      </div>
+      <div className="review-field">
+        <label htmlFor={`${fieldId}-rounds`}>Max rounds</label>
+        <Select
+          id={`${fieldId}-rounds`}
+          value={String(maxRounds)}
+          options={roundOptions}
           disabled={busy}
-          onChange={(e) => setRounds(Number(e.target.value))}
-        >
-          {Array.from({ length: 10 }, (_, i) => (
-            <option key={i} disabled={i + 1 < (item.round ?? 1)}>
-              {i + 1}
-            </option>
-          ))}
-        </select>
-      </label>
+          onChange={(next) => setRounds(Number(next))}
+        />
+      </div>
       {error && <div role="alert">{error}</div>}
       <div className="review-actions">
         {item.review && (

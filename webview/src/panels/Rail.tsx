@@ -1,5 +1,5 @@
 import type { GitInfo, PrInfo } from "../domain/client";
-import { GitBar } from "../workspace/GitBar";
+import { GitBar, PrBadge } from "../workspace/GitBar";
 import { useMedia } from "../ui/useMedia";
 import { PHONE } from "../ui/viewportFacts";
 import { ActionMenu } from "../ui/ActionMenu";
@@ -85,9 +85,9 @@ export function Rail({
       {phone && (
         <ActionMenu label="More panels" triggerClass="rail-btn" listClass="rail-actions">
           {items.map((item) => panelButton(item, true))}
-          {(git?.branch || pr) && (
+          {pr && (
             <div className="rail-git">
-              <GitBar git={git ?? null} pr={pr ?? null} />
+              <PrBadge pr={pr} />
             </div>
           )}
         </ActionMenu>

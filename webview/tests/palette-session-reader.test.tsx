@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { Project, Workspace } from "../src/domain/client";
+import CommandPalette from "../src/palette/CommandPalette";
 import Reader, { type Exchange } from "../src/palette/Reader";
 import { ServerClient } from "../src/state/serverClient";
 import { ServerProvider } from "../src/state/serverContext";
@@ -253,6 +254,163 @@ describe("Command Palette session Reader", () => {
       vi.advanceTimersByTime(140);
     });
     expect(peekSpy).not.toHaveBeenCalled();
+    client.stop();
+  });
+});
+
+describe("Mobile Command Palette scroll & scrub preview", () => {
+  it("previews sessions on touch scrub/scroll without fighting scrollIntoView and opens on tap", () => {
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      media: "",
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    const a = workspace("ws-a", {
+      name: "alpha",
+      agents: [agent("a1", { name: "Alpha" })],
+      lastMessageAt: 3000,
+    });
+    const b = workspace("ws-b", {
+      name: "beta",
+      agents: [agent("a2", { name: "Beta" })],
+      lastMessageAt: 2000,
+    });
+    const c = workspace("ws-c", {
+      name: "gamma",
+      agents: [agent("a3", { name: "Gamma" })],
+      lastMessageAt: 1000,
+    });
+    const active = workspace("ws-active", {
+      name: "current",
+      agents: [agent("a0", { name: "Now" })],
+      lastMessageAt: 4000,
+    });
+    const { client } = createConnectedClient([active, a, b, c], []);
+    const opened: string[] = [];
+    const scrollSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollSpy;
+    const noop = vi.fn();
+
+    const { container } = render(
+      <ServerProvider client={client}>
+        <CommandPalette
+          onQuote={() => false}
+          renderPreview={(ws, choose) => (
+            <button type="button" onClick={choose}>
+              preview:{ws.name}
+            </button>
+          )}
+          handlers={{
+            session: noop,
+            chat: noop,
+            project: noop,
+            board: noop,
+            usage: noop,
+            sidebar: noop,
+            files: noop,
+            terminal: noop,
+            context: noop,
+            agents: noop,
+            archive: noop,
+            snapshot: noop,
+            replay: noop,
+          }}
+          selectedWsId={{ current: active.id }}
+          needs={[]}
+          focusSearch={false}
+          initial={{
+            openedAt: Date.now(),
+            text: "",
+            move: 0,
+            enter: false,
+            focused: false,
+            compositionEnd: 0,
+          }}
+          setPicker={vi.fn()}
+          activeWsId={active.id}
+          onClose={vi.fn()}
+          onPeek={(wsId) => opened.push(wsId)}
+          onJump={vi.fn()}
+          onFile={vi.fn()}
+          onBoard={vi.fn()}
+        />
+      </ServerProvider>,
+    );
+
+    const listEl = container.querySelector<HTMLDivElement>(".palette-list")!;
+    const rows = [...listEl.querySelectorAll<HTMLElement>('[role="option"]')];
+    expect(rows).toHaveLength(3);
+    expect(screen.getByText("preview:alpha")).toBeTruthy();
+
+    // Give rows deterministic vertical geometry in jsdom.
+    listEl.getBoundingClientRect = () =>
+      ({ top: 100, bottom: 280, left: 0, right: 360, width: 360, height: 180 }) as DOMRect;
+    rows.forEach((row, i) => {
+      row.getBoundingClientRect = () =>
+        ({
+          top: 100 + i * 50,
+          bottom: 150 + i * 50,
+          left: 0,
+          right: 360,
+          width: 360,
+          height: 50,
+        }) as DOMRect;
+    });
+
+    // Short non-scrollable list: touch scrub moves selection & preview without opening.
+    Object.defineProperty(listEl, "scrollHeight", { value: 180, configurable: true });
+    Object.defineProperty(listEl, "clientHeight", { value: 180, configurable: true });
+    scrollSpy.mockClear();
+
+    fireEvent.touchStart(listEl, { touches: [{ clientX: 50, clientY: 120 }] });
+    fireEvent.touchMove(listEl, { touches: [{ clientX: 50, clientY: 175 }] });
+    fireEvent.touchEnd(listEl);
+    expect(rows[1].getAttribute("aria-selected")).toBe("true");
+    // Lifting from scrub flushes bottom preview immediately and suppresses trailing click.
+    expect(screen.getByText("preview:beta")).toBeTruthy();
+    fireEvent.click(rows[1]);
+    expect(opened).toEqual([]);
+    expect(scrollSpy).not.toHaveBeenCalled();
+
+    // Press-and-hold (180ms) on a scrollable list previews the touched row without scrolling,
+    // and sliding without lifting scrubs to neighbors without opening on release.
+    Object.defineProperty(listEl, "scrollHeight", { value: 400, configurable: true });
+    Object.defineProperty(listEl, "clientHeight", { value: 180, configurable: true });
+    fireEvent.touchStart(listEl, { touches: [{ clientX: 50, clientY: 225 }] });
+    act(() => {
+      vi.advanceTimersByTime(180);
+    });
+    expect(listEl.dataset.scrubbing).toBe("true");
+    expect(rows[2].getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("preview:gamma")).toBeTruthy();
+    // Slide up while still holding -> scrubs to row 0 without opening on lift.
+    fireEvent.touchMove(listEl, { touches: [{ clientX: 50, clientY: 125 }] });
+    fireEvent.touchEnd(listEl);
+    expect(listEl.dataset.scrubbing).toBeUndefined();
+    expect(rows[0].getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("preview:alpha")).toBeTruthy();
+    fireEvent.click(rows[0]);
+    expect(opened).toEqual([]);
+
+    // Scrollable list: scrolling to bottom moves focus to the last row (gamma).
+    Object.defineProperty(listEl, "scrollTop", { value: 220, configurable: true });
+    fireEvent.scroll(listEl);
+    act(() => {
+      vi.advanceTimersByTime(20);
+    });
+    expect(rows[2].getAttribute("aria-selected")).toBe("true");
+    act(() => {
+      vi.advanceTimersByTime(120);
+    });
+    expect(screen.getByText("preview:gamma")).toBeTruthy();
+    expect(scrollSpy).not.toHaveBeenCalled();
+
+    // Single tap opens the tapped session directly.
+    fireEvent.touchStart(listEl, { touches: [{ clientX: 50, clientY: 225 }] });
+    fireEvent.touchEnd(listEl);
+    fireEvent.click(rows[2]);
+    expect(opened).toEqual(["ws-c"]);
     client.stop();
   });
 });

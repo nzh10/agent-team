@@ -15,9 +15,9 @@ import type {
 import type { ServerWsMessage } from "../../shared/ws-protocol";
 import { MemoryPanel } from "../src/memory/MemoryPanel";
 import { ServerProvider } from "../src/state/serverContext";
-import { FakeSocket } from "./fakeSocket";
+import { FakeSocket, initFrame } from "./fakeSocket";
 import { deferred } from "./helpers/deferred";
-import { agent } from "./helpers/fixtures";
+import { agent, project } from "./helpers/fixtures";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -283,6 +283,12 @@ function mountPanel(
 const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
 const change = (label: string | RegExp, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const choose = (label: string | RegExp, option: string | RegExp) => {
+  const trigger = screen.getByLabelText(label);
+  fireEvent.click(trigger);
+  const listbox = document.getElementById(trigger.getAttribute("aria-controls") ?? "");
+  fireEvent.click(within(listbox!).getByRole("option", { name: option }));
+};
 function expectMetric(label: string, value: string) {
   expect(screen.getByText(label).nextElementSibling?.textContent).toBe(value);
 }
@@ -408,18 +414,18 @@ it("filters cards by track and core, opens provenance peers and discloses the mo
   mountPanel();
   await screen.findByText(rule.title);
   expect(screen.getByText(fact.title)).toBeTruthy();
-  change("Filter memory cards", "behavior");
+  choose("Filter memory cards", "Behavior");
   await waitFor(() => expect(screen.queryByText(fact.title)).toBeNull());
   expect(screen.getByText(rule.title)).toBeTruthy();
-  change("Filter memory cards", "fact");
+  choose("Filter memory cards", "Fact");
   await screen.findByText(fact.title);
   expect(screen.queryByText(rule.title)).toBeNull();
-  change("Filter memory cards", "all");
+  choose("Filter memory cards", "Active");
   await screen.findByText(rule.title);
-  change("Filter memory cards", "core");
+  choose("Filter memory cards", "Core");
   await waitFor(() => expect(screen.queryByText(rule.title)).toBeNull());
   expect(screen.getByText(fact.title)).toBeTruthy();
-  change("Filter memory cards", "all");
+  choose("Filter memory cards", "Active");
   await screen.findByText(rule.title);
   click(/Review style/);
   // Both responsive layouts are mounted in jsdom; exercise the docked inspector.
@@ -507,7 +513,7 @@ it("previews pasted JSONL with unchanged records, tracks, lineage and warnings b
   });
   fireEvent.click(await screen.findByRole("button", { name: "Import" }));
   click("Paste or options");
-  change("Format", "jsonl");
+  choose("Format", /^JSONL/);
   change("Paste payload", content);
   click("Dry-run preview");
   await screen.findByText("Dry-Run Preview (no changes written)");
@@ -1217,7 +1223,7 @@ it("discards content and checkbox drafts on Cancel", async () => {
   fireEvent.click(pane.getByRole("button", { name: "Edit" }));
   expect(pane.getByDisplayValue(fact.content)).toBeTruthy();
   expect(pane.getByLabelText<HTMLInputElement>(/^Protected/).checked).toBe(false);
-  expect(pane.getByRole("option", { name: "Environment & Infra", selected: true })).toBeTruthy();
+  expect(pane.getByLabelText("Category").textContent).toBe("Environment & Infra");
   expect(pane.getByLabelText(/^Always-on Core/)).toBeTruthy();
 });
 
@@ -1248,7 +1254,7 @@ it.each([false, true])("ignores a late first card GET (after save: %s)", async (
 it("keeps a filtered-out lineage peer readable and dismissible inline", async () => {
   mountPanel();
   await screen.findByText(fact.title);
-  change("Filter memory cards", "behavior");
+  choose("Filter memory cards", "Behavior");
   await waitFor(() => expect(screen.queryByText(fact.title)).toBeNull());
   click(/Review style/);
   fireEvent.click(await inlineDetail().findByText(fact.id));
@@ -1267,8 +1273,8 @@ it("invalidates previews on payload and option changes, including a pending dry 
   change("Paste payload", "Alpha");
   for (const edit of [
     () => change("Paste payload", "Delta"),
-    () => change("Format", "markdown"),
-    () => change("Default track", "fact"),
+    () => choose("Format", "Markdown sections"),
+    () => choose("Default track", "Fact"),
     () => click("Core Rule"),
     () => fireEvent.click(screen.getByLabelText(/Mark imported/)),
   ]) {
@@ -1749,7 +1755,7 @@ it("keeps archive pagination on restore and uses the restore route from Cards to
   await screen.findByText("21–22 of 22");
   expect(screen.queryByText("Note 0")).toBeNull();
   click("Archive");
-  change("Filter memory cards", "archived");
+  choose("Filter memory cards", "Archived");
   await screen.findByText("Note 0");
   fireEvent.click(screen.getAllByRole("button", { name: "Restore card" })[0]);
   await waitFor(() => expect(screen.queryByText("Note 0")).toBeNull());
@@ -2027,4 +2033,34 @@ it("clamps earlier-memory and turn-history pagers cleanly across shrink and regr
   );
   await session.findByText("1–5 of 11");
   await session.findByText("1–6 of 13");
+});
+
+it("formats ISO observed timestamps cleanly and resolves project scope IDs to project names", async () => {
+  const iso = "2027-01-02T01:07:39.146Z";
+  const { cards, socket } = mountPanel();
+  Object.assign(cards[0], {
+    projectScope: "proj-1",
+    sourceSentAt: iso,
+  });
+  Object.assign(cards[1], {
+    projectScope: "proj-unknown",
+    sourceSentAt: "2026-12-18",
+  });
+  act(() =>
+    socket.receive(
+      initFrame([], {
+        projects: [project("proj-1", { name: "yaat" })],
+      }),
+    ),
+  );
+  const firstRow = await screen.findByRole("button", { name: /Review style/ });
+  expect(within(firstRow).getByTitle("Observed").textContent).toBe(
+    new Date(iso).toLocaleDateString(),
+  );
+  const resolvedScope = within(firstRow).getByText("Project: yaat");
+  expect(resolvedScope.getAttribute("title")).toBe("proj-1");
+
+  const secondRow = await screen.findByRole("button", { name: /Host OS/ });
+  expect(within(secondRow).getByTitle("Observed").textContent).toBe("2026-12-18");
+  expect(within(secondRow).getByText("Project: proj-unknown")).toBeTruthy();
 });

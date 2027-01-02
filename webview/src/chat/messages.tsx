@@ -1,7 +1,8 @@
 import { agentMentions } from "../../../shared/mentions";
 import { recipientOf } from "../../../shared/recipients";
+import { isUpdateSteps, latestStepsOf, stepsOfEvent } from "../../../shared/steps";
 import { useServerSelector } from "../state/serverContext";
-import { memo, useContext, useMemo, useState } from "react";
+import { memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   DEFAULT_USER,
   originLabel,
@@ -31,6 +32,7 @@ import { TranscriptChoiceScope } from "./transcriptChoices";
 import { TurnRunningContext } from "./EventItem";
 import { ForwardReference, MessageActions, type AsideJumpTarget } from "./MessageActions";
 import { StepTimeline } from "./StepTimeline";
+import { StepsCard } from "./StepsCard";
 import { TurnFooter } from "./TurnStatus";
 import { messageSegments } from "./messageSegments";
 
@@ -290,6 +292,32 @@ export const MessageItem = memo(function MessageItem({
     () => segments.map((seg) => timelineBlocks(seg.events)),
     [segments],
   );
+  const latestSteps = useMemo(
+    () => (isUser ? null : latestStepsOf(detailEvents)),
+    [isUser, detailEvents],
+  );
+  // Old servers summarize update_steps without toolInput.steps; hydrate once so
+  // both active streams and history snapshots still render the live checklist.
+  const needsStepsDetails = useMemo(() => {
+    if (isUser || !handleLoadDetails) return false;
+    for (let i = detailEvents.length - 1; i >= 0; i--) {
+      const ev = detailEvents[i];
+      if (!isUpdateSteps(ev)) continue;
+      return stepsOfEvent(ev).length === 0 && (ev.bodyLength ?? 0) > (ev.content ?? "").length;
+    }
+    return false;
+  }, [isUser, handleLoadDetails, detailEvents]);
+  const requestedStepsDetails = useRef(false);
+  useEffect(() => {
+    if (!needsStepsDetails) {
+      requestedStepsDetails.current = false;
+      return;
+    }
+    if (handleLoadDetails && !requestedStepsDetails.current) {
+      requestedStepsDetails.current = true;
+      handleLoadDetails();
+    }
+  }, [needsStepsDetails, handleLoadDetails]);
 
   if (msg.kind === "system") {
     // Older transcripts stored a generated second row for the same uncertain input.
@@ -533,6 +561,11 @@ export const MessageItem = memo(function MessageItem({
                     ))}
                   </div>
                 )}
+            {!isUser && latestSteps && (
+              <TranscriptChoiceScope id="steps-checklist">
+                <StepsCard steps={latestSteps} streaming={streaming} />
+              </TranscriptChoiceScope>
+            )}
             {!isUser && (streaming || settled) && (
               <TurnFooter
                 compacting={agent?.compacting}

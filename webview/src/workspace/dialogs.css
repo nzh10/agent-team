@@ -96,12 +96,12 @@
   flex-direction: column;
   gap: 4px;
   margin-bottom: 12px;
-  & span,
+  & > span,
   & .dialog-field-label {
     font-size: var(--fs-text);
     color: var(--text-secondary);
   }
-  & :is(input, select, textarea) {
+  & :is(input, textarea) {
     background: var(--bg-tertiary);
     border: 1px solid var(--border);
     border-radius: var(--radius-sm);
@@ -258,9 +258,6 @@
   & .dialog-field {
     min-width: 0;
     margin: 0;
-  }
-  & select {
-    padding-inline: 6px;
   }
   & :is(.agent-model, .chat-title) {
     grid-column: 1 / -1;
@@ -523,6 +520,12 @@
     color: var(--text-muted);
   }
 }
+.dialog-actions-end {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
 .question-stop {
   margin-right: auto;
 }
@@ -538,6 +541,16 @@
   }
   .ui-dialog .dialog-actions {
     flex-wrap: wrap;
+    & .btn-primary,
+    & .btn-secondary,
+    & .btn-secondary[aria-busy] {
+      min-width: 0;
+      min-height: 36px;
+      white-space: nowrap;
+    }
+    & :is(.btn-primary, .btn-secondary):not(.icon-btn) {
+      padding-inline: 12px;
+    }
   }
   .dialog-preview-head,
   .draft-notice {
@@ -560,7 +573,7 @@
   .question-field .dialog-field {
     margin-bottom: 0;
   }
-  .dialog-field :is(input, select, textarea),
+  .dialog-field :is(input, textarea),
   .dialog-field .ui-dialog-editor {
     font-size: 16px;
   }

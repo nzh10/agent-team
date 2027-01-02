@@ -73,7 +73,11 @@ it("binds a queued assignment in Peek, changes it and releases the held report i
   await button("Peek Parser").click();
   await button(/Assign reviewer.*Queued.*Parser cleanup/).click();
   const selector = (name: string) => page.getByRole("combobox", { name });
-  await selector("Reviewer").selectOptions(reviewer.id);
+  const choose = async (name: string, option: string) => {
+    await selector(name).click();
+    await page.getByRole("option", { name: option, exact: true }).click();
+  };
+  await choose("Reviewer", reviewer.name);
   await button("Save review").click();
   const scope = { projectId: "p", sessionId: worker.id, assignmentId: item.assignmentId };
   const review = { sessionId: reviewer.id, mode: "report_challenge" as const, maxRounds: 4 };
@@ -85,9 +89,9 @@ it("binds a queued assignment in Peek, changes it and releases the held report i
   await button("Agents and sessions").click();
   await button("Unfold Parser").click();
   await button(/Acceptance.*Queued/).click();
-  await selector("Mode").selectOptions("code_blind");
-  await expect.element(selector("Max rounds")).toHaveValue("2");
-  await selector("Max rounds").selectOptions("3");
+  await choose("Mode", "Code Blind");
+  await expect.element(selector("Max rounds")).toHaveTextContent("2");
+  await choose("Max rounds", "3");
   await button("Save review").click();
   const blind = { ...review, mode: "code_blind" as const, maxRounds: 3 };
   expect(requests.at(-1)).toEqual({ ...scope, review: blind });

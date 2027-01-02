@@ -7,6 +7,7 @@ import {
   PANEL_ACTIONS,
   panelActionOf,
 } from "../../../shared/panel-actions";
+import { isUpdateSteps, stepsOfEvent } from "../../../shared/steps";
 
 // One-line status banners that render inline rather than inside the
 // collapsed step box: compaction, CLI notices, API retries.
@@ -97,7 +98,10 @@ function isOrdinary(e: TimelineEvent, spawns: Set<string>): boolean {
     isBannerEvent(e) ||
     panelAction(e) ||
     isScheduleCreate(e) ||
-    isAskQuestions(e)
+    isAskQuestions(e) ||
+    (isUpdateSteps(e) &&
+      !e.toolResultIsError &&
+      (stepsOfEvent(e).length > 0 || (e.bodyLength ?? 0) > (e.content ?? "").length))
   )
     return false;
   // Child cards show their own tasks. The parent workflow call owns its script.

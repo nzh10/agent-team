@@ -190,10 +190,9 @@ describe("Message-anchored Aside", () => {
     clickButton(app, "Add advisors");
     await act(() => vi.dynamicImportSettled());
     clickButton(app, /gemini 4 carbon/i);
-    expect(app.getByLabelText("Reasoning effort for gemini 4 carbon")).toHaveProperty(
-      "value",
-      parent.effort,
-    );
+    expect(
+      app.getByRole("combobox", { name: "Reasoning effort for gemini 4 carbon" }).textContent,
+    ).toBe(parent.effort);
     const add = app.getByRole("button", { name: /^Add (?!advisors$)/ });
     fireEvent.click(add);
     expect(add.textContent).toBe("Adding…");
@@ -211,9 +210,8 @@ describe("Message-anchored Aside", () => {
       ]),
     });
     clickButton(app, /gemini 4 hydrogen/i);
-    expect(app.getByLabelText("Reasoning effort for gemini 4 hydrogen")).toHaveProperty(
-      "value",
-      parent.effort,
-    );
+    expect(
+      app.getByRole("combobox", { name: "Reasoning effort for gemini 4 hydrogen" }).textContent,
+    ).toBe(parent.effort);
   });
 });

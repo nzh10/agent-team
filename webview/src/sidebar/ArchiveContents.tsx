@@ -248,6 +248,7 @@ function ArchiveContents({
         <input
           ref={input}
           type="text"
+          className="ui-input-bare"
           role="searchbox"
           aria-label="Filter archive"
           placeholder="Filter archive…"

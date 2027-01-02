@@ -595,16 +595,6 @@
     color: var(--accent-text);
     border-color: var(--accent);
   }
-  & input {
-    flex: 1;
-    min-width: 0;
-    background: transparent;
-    color: var(--text-primary);
-    border: none;
-    outline: none;
-    padding: 0;
-    font-size: var(--fs-text);
-  }
 }
 .archive-tabs {
   display: flex;
@@ -1436,9 +1426,6 @@
   .archive-trigger {
     min-height: 36px;
   }
-  .archive-content input {
-    font-size: 16px;
-  }
   :is(.ws-group-add, .task-archive, .ws-actions-toggle) .icon {
     width: 14px;
     height: 14px;
@@ -1658,15 +1645,8 @@
   gap: var(--space-2);
   padding-inline: 6px;
   font-size: var(--fs-meta);
-  & select {
+  & .ui-select-root {
     flex: 1;
-    min-width: 0;
-    min-height: var(--hit-control);
-    font: inherit;
-    color: var(--text-primary);
-    background: var(--bg-elevated);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
   }
 }
 .promote-actions {

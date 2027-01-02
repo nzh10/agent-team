@@ -1,5 +1,6 @@
 import { useId, useState } from "react";
 import type { AgentInfo, ScheduleCreateResult } from "../domain/client";
+import { Select } from "../ui/Select";
 import { DialogFrame } from "../workspace/DialogFrame";
 import {
   localOccurrences,
@@ -164,21 +165,18 @@ export function ScheduleDialog({
         )}
       </div>
       {(agents.length > 1 || !targetExists) && (
-        <label className="dialog-field">
-          Agent
-          <select
+        <div className="dialog-field">
+          <label className="dialog-field-label" htmlFor={`${errorId}-agent`}>
+            Agent
+          </label>
+          <Select
+            id={`${errorId}-agent`}
             value={targetExists ? agentId : ""}
-            onChange={(e) => setAgentId(e.target.value)}
-            required
-          >
-            {!targetExists && <option value="">Choose an agent</option>}
-            {agents.map((agent) => (
-              <option key={agent.id} value={agent.id}>
-                {agent.name}
-              </option>
-            ))}
-          </select>
-        </label>
+            placeholder={!targetExists ? "Choose an agent" : undefined}
+            options={agents.map((agent) => ({ value: agent.id, label: agent.name }))}
+            onChange={setAgentId}
+          />
+        </div>
       )}
       {error?.field === "form" && (
         <p id={errorId} role="alert">

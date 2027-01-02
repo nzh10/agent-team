@@ -721,13 +721,25 @@ body[data-motion-off] {
     padding: calc(var(--space-1) + env(safe-area-inset-top, 0px))
       calc(10px + env(safe-area-inset-right)) 0 calc(10px + env(safe-area-inset-left));
   }
-  /* Keep navigation and session controls on separate rows even when
-     the back button, reporting state or preview switch disappears. */
+  /* Keep navigation and session controls on separate rows when branch,
+     reporting or preview chips are present; collapse to one row when only
+     the compact agents chip sits beside the title. */
   .chat-identity {
     display: grid;
-    grid-template-columns: 54px auto minmax(0, 1fr) var(--hit-control);
+    grid-template-columns: 48px auto minmax(0, 1fr) var(--hit-control);
     grid-template-rows: repeat(2, var(--hit-control));
     align-items: center;
+  }
+  .chat-identity:not(:has(.ws-report-btn, .rail-branch, .preview-chip)) {
+    grid-template-columns: 48px auto minmax(0, 1fr) auto var(--hit-control);
+    grid-template-rows: var(--hit-control);
+    & .chat-actions {
+      grid-column: 4;
+      grid-row: 1;
+      & .header-rail {
+        flex: 0 0 0;
+      }
+    }
   }
   .panel-title {
     grid-column: 3;
@@ -743,14 +755,11 @@ body[data-motion-off] {
   .chat-actions {
     grid-column: 1 / -1;
     grid-row: 2;
-    display: grid;
-    /* Reserve three portraits and the longer reporting label so the branch
-       stays put as the session, reporting state and preview switch change. */
-    font-size: var(--fs-tag);
-    --action-gap: clamp(4px, 5vw - 12px, 10px);
-    grid-template-columns: 72px calc(15ch + 34px + var(--action-gap)) minmax(0, 1fr) auto;
+    display: flex;
     align-items: center;
-    column-gap: var(--action-gap);
+    gap: var(--space-2);
+    font-size: var(--fs-tag);
+    min-width: 0;
   }
   @supports not (top: anchor(bottom)) {
     .reporting-menu,
@@ -761,10 +770,10 @@ body[data-motion-off] {
     }
   }
   .chat-identity .ws-report-btn {
-    grid-area: 1 / 2;
-    margin-left: var(--action-gap);
+    order: 2;
+    flex: none;
     padding-inline: 8px;
-    gap: 4px;
+    gap: 3px;
     font-size: var(--fs-tag);
   }
   .chat-identity :is(.preview-chip, .agents-chip, .ws-report-btn) {
@@ -783,10 +792,11 @@ body[data-motion-off] {
     height: var(--hit-control);
   }
   .agents-chip {
-    grid-area: 1 / 1;
+    order: 1;
+    flex: none;
     max-width: none;
     justify-content: flex-start;
-    padding: 2px 5px;
+    padding: 2px 4px;
     gap: 4px;
     border-color: transparent;
     background: transparent;
@@ -802,12 +812,11 @@ body[data-motion-off] {
     }
   }
   .chat-identity .preview-chip {
-    grid-area: 1 / 4;
-    justify-self: end;
-    margin-inline-end: var(--space-1);
+    order: 4;
+    flex: none;
     background: transparent;
     font-size: var(--fs-tag);
-    padding-inline: 2px;
+    padding-inline: 8px;
     min-width: var(--hit-control);
   }
   .chat-meta-zone {

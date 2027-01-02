@@ -176,7 +176,8 @@ it("keeps the same queue recipient when entering and leaving the selection toolb
     .toBeVisible();
   await expect.element(button("Queue")).not.toBeInTheDocument();
   await button("Done").click();
-  await expect.element(button("Queue").getByTitle("Beta", { exact: true })).toBeVisible();
+  await expect.element(button("Remove recipient Beta")).toBeVisible();
+  await expect.element(button("Queue")).toHaveAttribute("title", "Queue message for Beta");
   await button("Edit selections").click();
   await button("Review selections (1)").click();
   await input.fill("ask @Lead and @Lead ");
@@ -284,30 +285,46 @@ it("keeps the inline recipient and busy composer controls usable at phone width"
   const center = (el: Element) =>
     el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2;
   expect(Math.abs(center(chip.element()) - center(input))).toBeLessThan(2);
+  expect(Number.parseFloat(getComputedStyle(input).textIndent)).toBeGreaterThan(
+    chip.element().getBoundingClientRect().width,
+  );
   await themedViewport(360, 800, "dark");
   await expect.element(chip.getByText("Perseus")).not.toBeVisible();
   const row = get(".input-row");
-  for (const el of [
-    chip.element(),
-    input,
+  // Mobile puts the full-width textarea + inline @ chip on row 1 and tools on row 2.
+  const inputRect = input.getBoundingClientRect();
+  const chipRect = chip.element().getBoundingClientRect();
+  expect(inputRect.width).toBeGreaterThan(row.clientWidth - 20);
+  expect(Math.abs(center(chip.element()) - center(input))).toBeLessThan(2);
+  expect(chipRect.left).toBeGreaterThanOrEqual(inputRect.left);
+  expect(Number.parseFloat(getComputedStyle(input).textIndent)).toBeGreaterThanOrEqual(
+    chipRect.width,
+  );
+  const tools = [
     get(".btn-pick-toggle"),
     button("Voice input").element(),
     button("1 missed").element(),
     button("Stop Perseus").element(),
     button("Queue").element(),
-  ]) {
+  ];
+  for (const el of tools) {
     expect(el.getBoundingClientRect().width).toBeGreaterThan(0);
-    expect(Math.abs(center(el) - center(input))).toBeLessThan(2);
+    expect(el.getBoundingClientRect().top).toBeGreaterThanOrEqual(inputRect.bottom - 1);
+    expect(Math.abs(center(el) - center(tools[0]))).toBeLessThan(2);
   }
   expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth);
   await userEvent.clear(input);
   await expect.element(button("Queue")).toBeDisabled();
-  await expect.element(button("Queue").getByTitle("Perseus", { exact: true })).toBeVisible();
+  // Locked recipient chip already displays Perseus, so SendAvatar is not duplicated on Queue.
+  await expect
+    .element(button("Queue").getByTitle("Perseus", { exact: true }))
+    .not.toBeInTheDocument();
   await page.elementLocator(input).fill("Review this plan");
   expect(input.value).toBe("Review this plan");
   expect(input.scrollHeight).toBe(input.clientHeight);
   await chip.click();
   await expect.element(button("Send")).toBeEnabled();
+  await expect.element(button("Send").getByTitle("Agent", { exact: true })).toBeVisible();
 });
 
 it("blurs the active mobile textarea synchronously when tapping Voice input and dismissing an error", async () => {

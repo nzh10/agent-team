@@ -613,8 +613,10 @@ export function SessionMemorySection({
                     icon="pin"
                     label={
                       <span className="mem-row-label">
-                        <span>Active Core</span>{" "}
-                        <span className="mem-pill tnum">{activeCore.length}</span>{" "}
+                        <span className="mem-row-head">
+                          <span>Active Core</span>{" "}
+                          <span className="mem-pill tnum">{activeCore.length}</span>
+                        </span>{" "}
                         <span className="mem-row-meta tnum">
                           {trace.coreUsage.usedChars} / {trace.coreUsage.budgetChars} chars
                         </span>
@@ -648,8 +650,10 @@ export function SessionMemorySection({
                   className="mem-injected-group"
                   label={
                     <span className="mem-row-label">
-                      <span>Injected in session</span>{" "}
-                      <span className="mem-pill tnum">{activeInjected.length}</span>{" "}
+                      <span className="mem-row-head">
+                        <span>Injected in session</span>{" "}
+                        <span className="mem-pill tnum">{activeInjected.length}</span>
+                      </span>{" "}
                       <span className="mem-row-meta tnum">
                         {addedThisTurn.length > 0 && earlierInjected.length > 0
                           ? `+${addedThisTurn.length} this turn · ${earlierInjected.length} earlier`
@@ -717,8 +721,10 @@ export function SessionMemorySection({
                   icon="rejected"
                   label={
                     <span className="mem-row-label">
-                      <span>Blocked in session</span>{" "}
-                      <span className="mem-pill tnum">{trace.blockedIds.length}</span>
+                      <span className="mem-row-head">
+                        <span>Blocked in session</span>{" "}
+                        <span className="mem-pill tnum">{trace.blockedIds.length}</span>
+                      </span>
                     </span>
                   }
                 >
@@ -740,8 +746,10 @@ export function SessionMemorySection({
                   className="mem-trace-history"
                   label={
                     <span className="mem-row-label">
-                      <span>Turn history</span>{" "}
-                      <span className="mem-pill tnum">{trace.turns.length}</span>{" "}
+                      <span className="mem-row-head">
+                        <span>Turn history</span>{" "}
+                        <span className="mem-pill tnum">{trace.turns.length}</span>
+                      </span>{" "}
                       <span className="mem-row-meta tnum">
                         {turnsWithChanges > 0
                           ? `${turnsWithChanges} with changes`
@@ -769,26 +777,28 @@ export function SessionMemorySection({
                         className="mem-trace-turn"
                         label={
                           <span className="mem-row-label">
-                            <time
-                              className="tnum"
-                              title={new Date(turn.createdAt).toLocaleString()}
-                            >
-                              {formatTurnTime(turn.createdAt)}
-                            </time>
-                            {globalIndex === 0 && (
-                              <>
-                                {" "}
-                                <span className="mem-pill">Latest</span>
-                              </>
-                            )}
-                            {turn.vectorFallback && (
-                              <>
-                                {" "}
-                                <span className="mem-pill mem-pill-warn">
-                                  <Icon name="alert" /> Text fallback
-                                </span>
-                              </>
-                            )}
+                            <span className="mem-row-head">
+                              <time
+                                className="tnum"
+                                title={new Date(turn.createdAt).toLocaleString()}
+                              >
+                                {formatTurnTime(turn.createdAt)}
+                              </time>
+                              {globalIndex === 0 && (
+                                <>
+                                  {" "}
+                                  <span className="mem-pill">Latest</span>
+                                </>
+                              )}
+                              {turn.vectorFallback && (
+                                <>
+                                  {" "}
+                                  <span className="mem-pill mem-pill-warn">
+                                    <Icon name="alert" /> Text fallback
+                                  </span>
+                                </>
+                              )}
+                            </span>
                             <span className="mem-row-meta tnum">
                               {addedCount > 0 && (
                                 <span className="mem-pill" data-action="injected">

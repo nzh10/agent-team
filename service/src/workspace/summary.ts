@@ -5,6 +5,7 @@ import {
   type QuestionSummaryItem,
 } from "../../../shared/questions";
 import { isReplyWorkflowCall } from "../../../shared/reply-workflow";
+import { isUpdateSteps, stepsOfEvent } from "../../../shared/steps";
 import { isBackgroundToolActivity } from "../../../shared/stream-events";
 import { isOutstandingSubagentStatus } from "../../../shared/subagent-status";
 import type { Message } from "./types";
@@ -116,6 +117,9 @@ export function summarizeEvent(e: StreamEvent): StreamEvent {
           ? e.toolInput.questions
           : parseAskQuestionsContent(e.content);
         if (questions.length > 0) base.toolInput = { tool: "ask_questions", questions };
+      } else if (isUpdateSteps(e)) {
+        const steps = stepsOfEvent(e);
+        if (steps.length > 0) base.toolInput = { tool: "update_steps", steps };
       } else if (e.toolInput?.tool === "schedule_message") {
         base.toolInput = definedFields({
           tool: e.toolInput.tool,

@@ -47,7 +47,7 @@ import type { ViewportRect } from "./regionTypes";
 import { capturePageRegion } from "./regionCapture";
 
 const DRAG_EXCLUDED_SELECTOR =
-  ".aside-turn-header, .message-header, .compact-header, .step-header, .subagent-header, .questions-header, .banner-toggle, .history-hint";
+  ".aside-turn-header, .message-header, .compact-header, .step-header, .subagent-header, .steps-header, .questions-header, .banner-toggle, .history-hint";
 
 function isPickableDragTarget(target: Element | null): Element | null {
   if (!target) return null;
@@ -570,7 +570,7 @@ export function useMessagePicks(
       if (!target) return;
       if (
         target.closest(
-          ".step-header, .trace-header-toggle, .step-rail-skip, .subagent-header, .questions-header, .banner-toggle, .history-hint",
+          ".step-header, .trace-header-toggle, .step-rail-skip, .subagent-header, .steps-header, .questions-header, .banner-toggle, .history-hint",
         )
       )
         return;

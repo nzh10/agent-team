@@ -270,9 +270,12 @@ export const TurnScale = memo(function TurnScale({
 }) {
   const open = mode === "scrub";
   const tail = mode === "tail";
+  const showTicks = mode !== "idle";
   return Array.from({ length: 21 }, (_, i) => {
     const offset = i - 10;
-    const visible = open ? offset >= -before && offset <= after : Math.abs(offset) <= 1;
+    const visible = open
+      ? offset >= -before && offset <= after
+      : showTicks && Math.abs(offset) <= 1;
     const current = offset === (tail ? 1 : 0);
     const y = offset * 15;
     const near = open ? Math.exp(-((y / 26) ** 2)) : 0;

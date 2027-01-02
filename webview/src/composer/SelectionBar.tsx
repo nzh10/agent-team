@@ -1006,7 +1006,7 @@ export function SelectionBar({
                     <span className="pick-mic-timer">{formatElapsed(voice.elapsedSec)}</span>
                   </>
                 ) : isTranscribing ? (
-                  <span className="voice-spinner" aria-hidden="true" />
+                  <span className="spinner" aria-hidden="true" />
                 ) : (
                   <Icon name="mic" />
                 )}

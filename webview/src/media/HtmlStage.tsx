@@ -1,6 +1,7 @@
 import { useContext, useEffect, useMemo, useRef, useState, type Ref, type ReactNode } from "react";
 import { detectHtmlFeatures } from "../../../shared/html-features";
 import { Icon } from "../ui/Icon";
+import { Select } from "../ui/Select";
 import { PanelPenContext } from "../ui/selectionOverlay";
 import { PreviewFrame } from "./PreviewFrame";
 import { type HtmlPreviewMode, type HtmlViewportPreset } from "./htmlPreviewPolicy";
@@ -67,19 +68,21 @@ export function HtmlStage({
   return (
     <div className="html-preview" ref={ref}>
       <div className="html-preview-banner">
-        <label className="html-viewport-control">
-          <select
+        <div className="html-viewport-control">
+          <Select
+            variant="inline"
             className="fp-viewport"
-            aria-label="Viewport width"
+            ariaLabel="Viewport width"
             value={viewport}
-            onChange={(e) => onViewport(e.target.value as HtmlViewportPreset)}
-          >
-            <option value="responsive">Responsive</option>
-            <option value="mobile">Mobile · 375px</option>
-            <option value="tablet">Tablet · 768px</option>
-            <option value="desktop">Desktop · 1280px</option>
-          </select>
-        </label>
+            options={[
+              { value: "responsive" as const, label: "Responsive" },
+              { value: "mobile" as const, label: "Mobile · 375px" },
+              { value: "tablet" as const, label: "Tablet · 768px" },
+              { value: "desktop" as const, label: "Desktop · 1280px" },
+            ]}
+            onChange={onViewport}
+          />
+        </div>
         <button
           disabled={!frame}
           type="button"

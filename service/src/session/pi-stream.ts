@@ -1,3 +1,4 @@
+import { parsePlanSteps } from "../../../shared/steps";
 import type { NativeTool } from "./acp/adapter";
 import { formatPiToolUse } from "./pi-tool-format";
 import type { StreamEvent } from "./types";
@@ -44,7 +45,14 @@ export class PiReply {
       };
     }
     const builtin = ["Read", "Write", "Edit", "Bash"].includes(name);
-    return { ...formatPiToolUse(builtin ? name.toLowerCase() : name, args), ...base };
+    const formatted = formatPiToolUse(builtin ? name.toLowerCase() : name, args);
+    if (name === "update_steps") {
+      const steps = parsePlanSteps(args);
+      if (steps.length > 0) {
+        return { ...formatted, ...base, toolInput: { tool: "update_steps", steps } };
+      }
+    }
+    return { ...formatted, ...base };
   }
 
   update(

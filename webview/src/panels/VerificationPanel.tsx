@@ -249,6 +249,7 @@ function Preview({ link }: { link?: { url: string } }) {
         }}
       >
         <input
+          className="ui-input-bare"
           aria-label="Preview address"
           placeholder="localhost:5173"
           autoComplete="off"

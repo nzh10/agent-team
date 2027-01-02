@@ -55,6 +55,9 @@
   line-height: 1.65;
   color: var(--text-primary);
   overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
   & > :first-child {
     margin-top: 0;
   }

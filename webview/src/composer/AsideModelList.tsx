@@ -580,6 +580,7 @@ export function AsideModelList({
                   onMouseDown={(e) => e.stopPropagation()}
                 >
                   <EffortSelect
+                    variant="ghost"
                     className="aside-model-effort"
                     levels={levels}
                     fallback={model.defaultEffort ?? model.effort}
@@ -600,9 +601,6 @@ export function AsideModelList({
                       }
                     }}
                   />
-                  <span className="aside-model-effort-caret" aria-hidden="true">
-                    <Icon name="chevron" />
-                  </span>
                 </span>
               )}
               <span className="aside-model-check" aria-hidden="true">

@@ -5,16 +5,6 @@
   -webkit-user-select: none;
   -webkit-touch-callout: none;
 }
-.btn-pick-toggle::before {
-  content: "";
-  position: absolute;
-  left: 4px;
-  top: 4px;
-  border: 2.5px solid transparent;
-  border-top-color: currentColor;
-  border-left-color: currentColor;
-  opacity: 0.74;
-}
 .input-row .btn-pick-toggle:is([aria-expanded="true"], [aria-pressed="true"]) {
   color: var(--accent-text);
   background: var(--accent-soft);

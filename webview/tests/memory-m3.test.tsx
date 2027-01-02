@@ -121,7 +121,7 @@ it("previews Sleep changes without writes, runs and follows live stages", async 
   render(<SleepSection />);
   await screen.findByText("Scheduled");
   expect(screen.getByRole<HTMLInputElement>("switch").checked).toBe(true);
-  expect(screen.getByDisplayValue("24h")).toBeTruthy();
+  expect(screen.getByRole("combobox", { name: "Schedule cadence" }).textContent).toBe("24h");
   click("Local preview");
   await screen.findByText("Zero writes");
   click("Compare sources and changes");

@@ -69,20 +69,31 @@
   }
   & .mem-row-label {
     display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    column-gap: 8px;
+    row-gap: 2px;
+    min-width: 0;
+    width: 100%;
+  }
+  & .mem-row-head {
+    display: inline-flex;
     align-items: center;
     gap: 6px;
     min-width: 0;
-    width: 100%;
+    white-space: nowrap;
   }
   & .mem-row-meta {
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    margin-inline-start: auto;
-    padding-inline-start: 6px;
+    max-width: 100%;
     font-size: var(--fs-meta);
     color: var(--text-muted);
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   & .mem-subgroup {
     display: grid;

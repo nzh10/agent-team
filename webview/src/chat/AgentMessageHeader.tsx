@@ -42,14 +42,18 @@ export function AgentHeading({
           {agent?.name ?? "Agent"}
         </span>
       )}
-      {modelLabel && (
-        <span className="message-model" title={modelLabel}>
-          {modelLabel}
-        </span>
-      )}
-      {effort && (
-        <span className="message-effort" title={`Reasoning effort: ${effort}`}>
-          {modelLabel ? `· ${effort}` : effort}
+      {(modelLabel || effort) && (
+        <span className="message-model-meta">
+          {modelLabel && (
+            <span className="message-model" title={modelLabel}>
+              {modelLabel}
+            </span>
+          )}
+          {effort && (
+            <span className="message-effort" title={`Reasoning effort: ${effort}`}>
+              {modelLabel ? `· ${effort}` : effort}
+            </span>
+          )}
         </span>
       )}
     </>

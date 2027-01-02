@@ -1,5 +1,5 @@
 import { ArchiveDrawer, ArchiveActions } from "./ArchiveDrawer";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type {
   MemoryCard,
   MemoryCardDetail,
@@ -8,6 +8,7 @@ import type {
   MemoryTrack,
 } from "../../../shared/memory";
 import { Icon } from "../ui/Icon";
+import { Select } from "../ui/Select";
 import { ConfirmDialog } from "../workspace/ConfirmDialog";
 import {
   createMemoryCard,
@@ -121,6 +122,7 @@ export function CardsTab({ refreshVersion, onDataChanged }: CardsTabProps) {
   const [editError, setEditError] = useState<string | null>(null);
   const [showPromptPreview, setShowPromptPreview] = useState(false);
 
+  const fieldId = useId();
   // Edit form fields
   const [draftTitle, setDraftTitle] = useState("");
   const [draftTrack, setDraftTrack] = useState<MemoryTrack>("behavior");
@@ -567,34 +569,39 @@ export function CardsTab({ refreshVersion, onDataChanged }: CardsTabProps) {
             />
           </label>
           <div className="mem-form-row">
-            <label className="mem-field">
-              <span className="mem-field-label">Track</span>
-              <select
-                className="mem-select"
+            <div className="mem-field">
+              <label className="mem-field-label" htmlFor={`${fieldId}-edit-track`}>
+                Track
+              </label>
+              <Select
+                id={`${fieldId}-edit-track`}
                 value={draftTrack}
-                onChange={(e) => setDraftTrack(e.target.value as MemoryTrack)}
-              >
-                <option value="behavior">Behavior</option>
-                <option value="fact">Fact</option>
-              </select>
-            </label>
-            <label className="mem-field">
-              <span className="mem-field-label">Category</span>
-              <select
-                className="mem-select"
+                options={[
+                  { value: "behavior" as const, label: "Behavior" },
+                  { value: "fact" as const, label: "Fact" },
+                ]}
+                onChange={setDraftTrack}
+              />
+            </div>
+            <div className="mem-field">
+              <label className="mem-field-label" htmlFor={`${fieldId}-edit-category`}>
+                Category
+              </label>
+              <Select
+                id={`${fieldId}-edit-category`}
                 value={draftCategory}
-                onChange={(e) => setDraftCategory(e.target.value)}
-              >
-                {memoryCategories.map((category) => (
-                  <option key={category} value={category}>
-                    {humanCategoryLabel(category)}
-                  </option>
-                ))}
-                {!memoryCategories.includes(draftCategory) && (
-                  <option value={draftCategory}>{humanCategoryLabel(draftCategory)}</option>
-                )}
-              </select>
-            </label>
+                options={[
+                  ...memoryCategories.map((category) => ({
+                    value: category,
+                    label: humanCategoryLabel(category),
+                  })),
+                  ...(!memoryCategories.includes(draftCategory)
+                    ? [{ value: draftCategory, label: humanCategoryLabel(draftCategory) }]
+                    : []),
+                ]}
+                onChange={setDraftCategory}
+              />
+            </div>
           </div>
           <label className="mem-field">
             <span className="mem-field-label">Memory content</span>
@@ -727,7 +734,7 @@ export function CardsTab({ refreshVersion, onDataChanged }: CardsTabProps) {
           <input
             type="search"
             ref={searchInput}
-            className="mem-search-input"
+            className="ui-input-bare"
             aria-label="Search memories"
             placeholder="Search…"
             value={query}
@@ -738,21 +745,17 @@ export function CardsTab({ refreshVersion, onDataChanged }: CardsTabProps) {
           />
           <span className="mem-count-label tnum">{total.toLocaleString()}</span>
         </div>
-        <select
-          className="mem-select mem-card-filter"
-          aria-label="Filter memory cards"
+        <Select
+          variant="inline"
+          className="mem-card-filter"
+          ariaLabel="Filter memory cards"
           value={filter}
-          onChange={(event) => {
-            setFilter(event.target.value as FilterPreset);
+          options={filters.map((item) => ({ value: item.id, label: item.label }))}
+          onChange={(next) => {
+            setFilter(next);
             setOffset(0);
           }}
-        >
-          {filters.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.label}
-            </option>
-          ))}
-        </select>
+        />
         <button
           type="button"
           className="panel-btn mem-new-btn"
@@ -799,17 +802,20 @@ export function CardsTab({ refreshVersion, onDataChanged }: CardsTabProps) {
       {creating && (
         <div className="mem-surface">
           <div className="mem-form-row">
-            <label className="mem-field">
-              <span className="mem-field-label">Track</span>
-              <select
-                className="mem-select"
+            <div className="mem-field">
+              <label className="mem-field-label" htmlFor={`${fieldId}-new-track`}>
+                Track
+              </label>
+              <Select
+                id={`${fieldId}-new-track`}
                 value={newTrack}
-                onChange={(e) => setNewTrack(e.target.value as MemoryTrack)}
-              >
-                <option value="behavior">Behavior</option>
-                <option value="fact">Fact</option>
-              </select>
-            </label>
+                options={[
+                  { value: "behavior" as const, label: "Behavior" },
+                  { value: "fact" as const, label: "Fact" },
+                ]}
+                onChange={setNewTrack}
+              />
+            </div>
             <label className="mem-field">
               <span className="mem-field-label">Title (optional)</span>
               <input

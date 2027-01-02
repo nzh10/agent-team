@@ -14,19 +14,14 @@
 }
 .fp-roots {
   flex: 0 1 auto;
-  min-width: 0;
-  field-sizing: content;
-  text-overflow: ellipsis;
-  min-height: 26px;
-  padding: 0 4px;
-  font-size: var(--fs-text);
-  color: var(--text-primary);
-  background: none;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  &:hover {
-    border-color: var(--border);
+  & > .ui-select {
+    min-height: 26px;
+    font-size: var(--fs-text);
+    background-color: transparent;
+    border-color: transparent;
+    &:hover:not(:disabled) {
+      border-color: var(--border);
+    }
   }
 }
 .fp-bar {
@@ -501,10 +496,6 @@
   background: var(--error-soft);
 }
 @media (max-width: 768px), (max-height: 500px) {
-  .fp-roots {
-    font-size: 16px;
-    min-height: var(--hit-control);
-  }
   .fp-btn.icon-btn {
     width: var(--hit-control);
   }

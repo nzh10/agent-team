@@ -8,6 +8,7 @@ import type { AgentPreset, CodexAuthState, ModelOption, HostInfo } from "../doma
 import { Avatar } from "./avatar";
 import { DialogFrame } from "./DialogFrame";
 import { CopyButton } from "../ui/CopyButton";
+import { Select } from "../ui/Select";
 
 import { dedupeLogicalModels, isCodexSetup, needsCodexSetup, usableModels } from "./models";
 export { ConfirmDialog } from "./ConfirmDialog";
@@ -240,16 +241,19 @@ export function AddAgentDialog({
         </label>
 
         {effortOptions.levels.length > 0 && (
-          <label className="dialog-field">
-            <span>Effort</span>
+          <div className="dialog-field">
+            <label className="dialog-field-label" htmlFor="add-agent-effort">
+              Effort
+            </label>
             <EffortSelect
+              id="add-agent-effort"
               {...effortOptions}
               value={effort}
               onChange={setEffort}
               label="Reasoning effort"
               fresh
             />
-          </label>
+          </div>
         )}
       </div>
       <FormActions label={newChat ? "Create chat" : "Add"} disabled={!model} onClose={cancel} />
@@ -650,16 +654,17 @@ export function CreateWorkspaceDialog({
         </label>
       )}
       {hosts.length > 1 && (
-        <label className="dialog-field">
-          <span>Host</span>
-          <select value={hostId} onChange={(e) => setHostId(e.target.value)}>
-            {hosts.map((h) => (
-              <option key={h.id} value={h.id}>
-                {h.label}
-              </option>
-            ))}
-          </select>
-        </label>
+        <div className="dialog-field">
+          <label className="dialog-field-label" htmlFor="create-session-host">
+            Host
+          </label>
+          <Select
+            id="create-session-host"
+            value={hostId}
+            options={hosts.map((h) => ({ value: h.id, label: h.label }))}
+            onChange={setHostId}
+          />
+        </div>
       )}
       <FormActions label="Create session" disabled={!canSubmit} onClose={cancel} />
     </DialogFrame>

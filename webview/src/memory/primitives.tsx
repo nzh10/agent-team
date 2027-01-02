@@ -1,5 +1,5 @@
 import type { MemoryCard } from "../../../shared/memory";
-import { useState, type MouseEventHandler, type ReactNode } from "react";
+import { createContext, useContext, useState, type MouseEventHandler, type ReactNode } from "react";
 import { CopyButton } from "../ui/CopyButton";
 import { Icon, type IconName } from "../ui/Icon";
 
@@ -33,20 +33,31 @@ export function humanCategoryLabel(category: string): string {
   );
 }
 
+export const ProjectNamesContext = createContext<ReadonlyMap<string, string>>(new Map());
+
 export function ProjectScope({ card }: { card: MemoryCard }) {
+  const projectNames = useContext(ProjectNamesContext);
+  const scope = card.projectScope;
+  const resolved = scope ? (projectNames.get(scope) ?? scope) : null;
   return (
-    <span className="mem-pill">
-      {card.projectScope ? `Project: ${card.projectScope}` : "Global"}
+    <span className="mem-pill" title={scope && resolved !== scope ? scope : undefined}>
+      {resolved ? `Project: ${resolved}` : "Global"}
     </span>
   );
 }
 
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
+
 export function cardDate(card: MemoryCard) {
   const observed = card.asOfRange?.trim() || card.asOf?.trim() || card.sourceSentAt?.trim();
   if (!observed) return { label: "Created", text: new Date(card.createdAt).toLocaleDateString() };
-  const text = /^\d{10,13}$/.test(observed)
-    ? new Date(Number(observed) * (observed.length === 10 ? 1000 : 1)).toLocaleDateString()
-    : observed;
+  let text = observed;
+  if (/^\d{10,13}$/.test(observed)) {
+    text = new Date(Number(observed) * (observed.length === 10 ? 1000 : 1)).toLocaleDateString();
+  } else if (ISO_TIMESTAMP_RE.test(observed)) {
+    const parsed = Date.parse(observed);
+    if (Number.isFinite(parsed)) text = new Date(parsed).toLocaleDateString();
+  }
   return { label: "Observed", text };
 }
 

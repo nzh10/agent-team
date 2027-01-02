@@ -274,10 +274,13 @@ it.each([true, false])(
     await page.getByRole("button", { name: "Promote to project…" }).click();
     const dialog = page.getByRole("dialog", { name: "Promote gj75 gj76 check to project" });
     const picker = dialog.getByRole("combobox", { name: "Primary Lead" });
-    await expect.element(picker).toHaveValue(hasDefault ? "a6" : "a5");
+    await expect.element(picker).toHaveTextContent(hasDefault ? "Ayanami" : "Laffey");
     await expect.element(picker).toHaveFocus();
     await expect.element(dialog.getByText(/This can’t be undone/)).toBeVisible();
-    if (hasDefault) await picker.selectOptions("a7");
+    if (hasDefault) {
+      await picker.click();
+      await page.getByRole("option", { name: "Javelin", exact: true }).click();
+    }
     expect(sock.frames("promote_chat")).toHaveLength(0);
     await dialog.getByRole("button", { name: "Promote", exact: true }).click();
     expect(sock.frames("promote_chat")).toEqual([

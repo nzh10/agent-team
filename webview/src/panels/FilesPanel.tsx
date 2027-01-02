@@ -15,6 +15,7 @@ import { FileIcon } from "./FileIcon";
 import { PanelSpinner } from "./SidePanel";
 import { useFileJson, type FileResponse, type FileView } from "./fileJson";
 import { Icon } from "../ui/Icon";
+import { Select } from "../ui/Select";
 import { MediaPlayer } from "../media/MediaPlayer";
 import { playbackKind } from "../media/localMedia";
 import { CopyImageButton, ImagePreview, useImagePreview } from "./ImagePreview";
@@ -377,19 +378,15 @@ export function FilesPanel({
             <Icon name="parent" />
           </button>
           {roots.length > 1 && (
-            <select
+            <Select
+              variant="inline"
               className="fp-roots"
-              aria-label="Folder"
+              ariaLabel="Folder"
               value={root?.path ?? ""}
-              onChange={(e) => open(e.target.value)}
-            >
-              {!root && <option value="">Elsewhere</option>}
-              {roots.map((r) => (
-                <option key={r.path} value={r.path}>
-                  {r.label}
-                </option>
-              ))}
-            </select>
+              placeholder={!root ? "Elsewhere" : undefined}
+              options={roots.map((r) => ({ value: r.path, label: r.label }))}
+              onChange={(next) => next && open(next)}
+            />
           )}
           <span className="clip fp-path" title={path}>
             <bdi>{shownPath(path, root, roots.length > 1)}</bdi>

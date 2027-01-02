@@ -41,6 +41,31 @@ describe("summarizeEvent", () => {
     });
   });
 
+  it("preserves update_steps checklist items across summary truncation from fenced JSON or toolInput", () => {
+    const steps = [
+      { status: "done" as const, title: "Inspect layout" },
+      { status: "in_progress" as const, title: "Apply fix" },
+      { status: "pending" as const, title: "Run checks" },
+    ];
+    const content = `**update_steps**\n\`\`\`json\n${JSON.stringify({ steps }, null, 2)}\n\`\`\``;
+    const fromContent = tool("update_steps", content, "Completed", {
+      toolUseId: "call_1",
+      durationMs: 87,
+    });
+    expect(fromContent.content).toBe("**update_steps**");
+    expect(fromContent.toolInput).toEqual({ tool: "update_steps", steps });
+    expect(fromContent.bodyLength).toBe(content.length);
+
+    const fromToolInput = summarizeEvent(
+      ev("tool_use", {
+        toolName: "update_steps",
+        content: "**update_steps**",
+        toolInput: { tool: "update_steps", steps },
+      }),
+    );
+    expect(fromToolInput.toolInput).toEqual({ tool: "update_steps", steps });
+  });
+
   it("distinguishes ViewImage placeholders from real four-character results", () => {
     const image = (result: string, file = "/tmp/one.png") =>
       tool("ViewImage", `**ViewImage** \`${file}\``, result);

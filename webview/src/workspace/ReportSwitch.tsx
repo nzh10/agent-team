@@ -1,6 +1,8 @@
 import type { ProjectLink } from "../domain/client";
 import { ActionMenu } from "../ui/ActionMenu";
 import { Icon } from "../ui/Icon";
+import { useMedia } from "../ui/useMedia";
+import { PHONE } from "../ui/viewportFacts";
 
 type ReportingProps = {
   link?: ProjectLink;
@@ -28,15 +30,17 @@ export function ReportingAction({ link, onSet }: ReportingProps) {
 }
 
 export function ReportingMenu({ link, onSet }: ReportingProps) {
+  const phone = useMedia(PHONE);
   if (link?.role !== "worker") return null;
   const label = link.unreported ? "Not reporting" : "Reports to lead";
+  const visible = phone ? (link.unreported ? "No report" : "Report") : label;
   return (
     <ActionMenu
       label={label}
       triggerClass={`btn-inline btn-quiet ws-report-btn${link.unreported ? "" : " is-reporting"}`}
       triggerContent={
         <>
-          {label}
+          {visible}
           <Icon name="chevronDown" />
         </>
       }

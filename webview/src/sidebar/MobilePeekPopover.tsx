@@ -46,6 +46,7 @@ export default function MobilePeekPopover({
       data-popover-surface=""
       onClick={(e) => e.stopPropagation()}
       onToggle={(event) => {
+        if (event.target !== event.currentTarget) return;
         if (event.newState === "closed") {
           syncManagedPopover(false);
           onClose();

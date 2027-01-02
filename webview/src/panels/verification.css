@@ -6,15 +6,8 @@
   border-bottom: 1px solid var(--border);
 }
 .verification-address input {
-  flex: 1;
-  min-width: 0;
   min-height: var(--hit-control);
-  padding: 0 var(--space-1);
-  background: transparent;
-  border: 0;
-  font: inherit;
-  font-size: var(--fs-text);
-  color: var(--text-primary);
+  padding-inline: var(--space-1);
 }
 .verification-hint {
   margin: var(--space-3);

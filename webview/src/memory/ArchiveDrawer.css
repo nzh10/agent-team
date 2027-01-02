@@ -13,9 +13,6 @@
 .mem-tab-cards .mem-cards-toolbar {
   flex-wrap: wrap;
   min-width: 0;
-  & .mem-search-box {
-    flex: 1 1 9rem;
-  }
   & .mem-archive-actions {
     display: inline-flex;
     flex-wrap: nowrap;
