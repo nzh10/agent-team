@@ -71,7 +71,7 @@ import {
   MAX_PROMPT_BYTES,
   utf8Bytes,
 } from "./stream/context";
-import { canonicalJson } from "./primitives/json";
+import { canonicalJson, isJsonObject } from "./primitives/json";
 import { PiEventWriter } from "./stream/pi-events";
 import { usageFromPrompt } from "./stream/usage";
 import { SliceUsage } from "./stream/slice-usage";
@@ -464,6 +464,11 @@ export class AntigravityRuntime {
     this.sessionBuiltinTools.set(piSessionId, isBuiltin);
   }
 
+  private builtinToolPredicate(piSessionId: string | undefined): (name: string) => boolean {
+    return (name) =>
+      piSessionId !== undefined && this.sessionBuiltinTools.get(piSessionId)?.(name) === true;
+  }
+
   /** Closes one Pi session's binding but keeps its saved record so a later turn can resume it. */
   async closeSession(piSessionId: string): Promise<void> {
     const key = `sid:${piSessionId}`;
@@ -563,7 +568,8 @@ export class AntigravityRuntime {
         binding.mode !== this.permissionMode ||
         this.confirmedMode(binding) !== this.permissionMode ||
         binding.readOnly !== readOnlyLaunch(instructions.tools) ||
-        binding.toolFingerprint !== piToolFingerprint(instructions.tools) ||
+        binding.toolFingerprint !==
+          piToolFingerprint(instructions.tools, this.builtinToolPredicate(piSessionId)) ||
         !binding.cursor.count ||
         binding.delivered?.base !== instructions.base
       )
@@ -911,7 +917,8 @@ export class AntigravityRuntime {
       let binding = await acquire();
       const { piToolFingerprint } = await loadSdk();
       this.assertSessionEpoch(key, epoch, sessionEpoch);
-      const fingerprint = piToolFingerprint(tools);
+      const piSessionId = key.startsWith("sid:") ? key.slice(4) : undefined;
+      const fingerprint = piToolFingerprint(tools, this.builtinToolPredicate(piSessionId));
       const readOnly = readOnlyLaunch(tools);
       if (
         binding.turnCompletion &&
@@ -1573,12 +1580,13 @@ export class AntigravityRuntime {
       if (!canRestore && !origin) replay?.fresh();
       const sdk = await loadSdk();
       const { PiMcpBridge, piToolFingerprint } = sdk;
+      const isBuiltinTool = this.builtinToolPredicate(piSessionId);
       if (tools.length > 0) {
         bridge = new PiMcpBridge({
           tools,
           onCall: (invocation) => this.requestPiTool(binding, invocation),
-          isBuiltinTool: (name) =>
-            piSessionId !== undefined && this.sessionBuiltinTools.get(piSessionId)?.(name) === true,
+          onBatchCall: (invocations) => this.requestPiTools(binding, invocations),
+          isBuiltinTool,
         });
       }
       const bridgeEnv = await bridge?.start();
@@ -1752,7 +1760,7 @@ export class AntigravityRuntime {
         toolBatchTimer: undefined,
         bridge,
         piBridge: !!bridgeEnv,
-        toolFingerprint: bridge?.fingerprint ?? piToolFingerprint(tools),
+        toolFingerprint: bridge?.fingerprint ?? piToolFingerprint(tools, isBuiltinTool),
         omittedTools: bridge?.omissions ?? [],
         turnCompletion: undefined,
         abortRequested: false,
@@ -1904,6 +1912,95 @@ export class AntigravityRuntime {
         });
       }
     });
+  }
+
+  private requestPiTools(
+    binding: Binding | undefined,
+    invocations: readonly PiToolInvocation[],
+  ): Promise<CallToolResult[]> {
+    if (invocations.length === 0) return Promise.resolve([]);
+    if (binding?.checkpoint)
+      return Promise.resolve(
+        invocations.map(() => ({
+          content: [{ type: "text", text: CHECKPOINT_TOOLS_DISABLED }],
+          isError: true,
+        })),
+      );
+    const batchWriter = binding?.writer;
+    if (
+      !binding ||
+      binding.toolsFenced ||
+      !batchWriter ||
+      batchWriter.finished ||
+      binding.permission ||
+      binding.abortRequested
+    ) {
+      return Promise.resolve(
+        invocations.map(() => ({
+          content: [{ type: "text", text: "Pi cannot accept this tool call in the current turn" }],
+          isError: true,
+        })),
+      );
+    }
+    const entries: Array<{
+      invocation: PiToolInvocation;
+      promise: Promise<CallToolResult>;
+      release: () => void;
+    }> = [];
+    const seenIds = new Set<string>();
+    try {
+      // Validate every invocation before emitting into batchWriter so a bad item
+      // never leaves partial tool calls in the active assistant slice.
+      for (const invocation of invocations) {
+        if (
+          seenIds.has(invocation.id) ||
+          binding.pendingTools.has(invocation.id) ||
+          !isJsonObject(invocation.arguments)
+        ) {
+          throw new AntigravityAcpError(
+            "invalid_input",
+            "Pi tool arguments must be a valid JSON object",
+          );
+        }
+        seenIds.add(invocation.id);
+      }
+      for (const invocation of invocations) {
+        const release = binding.connection.holdPromptWatchdog(binding.session.sessionId);
+        let resolveResult!: (result: CallToolResult) => void;
+        const promise = new Promise<CallToolResult>((resolve) => {
+          resolveResult = resolve;
+        });
+        entries.push({ invocation, promise, release });
+        binding.pendingTools.set(invocation.id, {
+          invocation,
+          resolve: (result) => {
+            release();
+            resolveResult(result);
+          },
+        });
+      }
+      binding.confirmMemory?.();
+      for (const { invocation } of entries) {
+        batchWriter.toolCall(invocation.id, invocation.name, invocation.arguments);
+      }
+      if (binding.toolBatchTimer) clearTimeout(binding.toolBatchTimer);
+      binding.toolBatchTimer = undefined;
+      if (!batchWriter.finished && binding.slices)
+        batchWriter.message.usage = binding.slices.tool();
+      batchWriter.done("toolUse");
+      return Promise.all(entries.map((entry) => entry.promise));
+    } catch {
+      for (const { invocation, release } of entries) {
+        binding.pendingTools.delete(invocation.id);
+        release();
+      }
+      return Promise.resolve(
+        invocations.map(() => ({
+          content: [{ type: "text", text: "Pi could not accept the tool call" }],
+          isError: true,
+        })),
+      );
+    }
   }
 
   private requestPermission(

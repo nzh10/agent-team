@@ -1,10 +1,24 @@
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { CallToolResultSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
 import { testDirectory } from "./helpers/temp-directory";
-import { isRetryableAssistantError, type AssistantMessage } from "@earendil-works/pi-ai";
+import { deferred } from "./helpers/async";
+import { stubAgy } from "../agy-stub";
+import {
+  isRetryableAssistantError,
+  normalizeContext,
+  type AssistantMessage,
+  type Context,
+  type Message,
+  type ToolCall,
+} from "@earendil-works/pi-ai";
 import { PROTOCOL_VERSION, RequestError } from "@agentclientprotocol/sdk/unstable";
+import type { AntigravityAcpConnection } from "../../src/acp-provider/acp/connection";
 import { mapSessionUpdate } from "../../src/acp-provider/acp/events";
 import { AntigravityProcess, resolveSupervisorEntry } from "../../src/acp-provider/acp/process";
 import { ACP_PROTOCOL_VERSION, ACP_SDK_VERSION } from "../../src/acp-provider/primitives/constants";
@@ -27,7 +41,11 @@ import {
   resolveAcpModelId,
   restoreModels,
 } from "../../src/acp-provider/primitives/models";
-import { missingSession } from "../../src/acp-provider/runtime";
+import {
+  AntigravityRuntime,
+  missingSession,
+  type AntigravityConnectionFactory,
+} from "../../src/acp-provider/runtime";
 import { quotaFromPrompt } from "../../src/acp-provider/status";
 
 it("projects sanitized native retry status until progress or prompt disposal", () => {
@@ -565,5 +583,460 @@ describe("absorbed ACP provider", () => {
     expect(longHead).toHaveLength(4_096);
     expect(longHead).toBe(`head-${"h".repeat(4085)}<redac`);
     expect(longHead).not.toContain("sk-123");
+  });
+});
+
+describe("ACP runtime pi_bash batch dispatch and fingerprint parity", () => {
+  const model = { ...FALLBACK_MODELS[0], reasoning: false };
+  const bashTool = {
+    name: "bash",
+    description: "Execute a bash command.",
+    parameters: Type.Object({
+      command: Type.String(),
+      timeout: Type.Optional(Type.Number()),
+    }),
+  };
+
+  async function callBridgeTool(
+    env: NodeJS.ProcessEnv,
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<CallToolResult> {
+    const client = new Client({ name: "acp-peer", version: "1" });
+    const transport = new StreamableHTTPClientTransport(new URL(env.YAAT_MCP_BRIDGE_URL!), {
+      requestInit: { headers: { Authorization: `Bearer ${env.YAAT_MCP_BRIDGE_TOKEN!}` } },
+    });
+    await client.connect(transport);
+    try {
+      return CallToolResultSchema.parse(
+        await client.callTool({ name, arguments: args }, CallToolResultSchema),
+      );
+    } finally {
+      await client.close();
+    }
+  }
+
+  async function listBridgeTools(env: NodeJS.ProcessEnv) {
+    const client = new Client({ name: "acp-peer", version: "1" });
+    const transport = new StreamableHTTPClientTransport(new URL(env.YAAT_MCP_BRIDGE_URL!), {
+      requestInit: { headers: { Authorization: `Bearer ${env.YAAT_MCP_BRIDGE_TOKEN!}` } },
+    });
+    await client.connect(transport);
+    try {
+      return (await client.listTools()).tools;
+    } finally {
+      await client.close();
+    }
+  }
+
+  function createHarness(
+    onPrompt: (ctx: {
+      env: NodeJS.ProcessEnv;
+      sessionId: string;
+      signal?: AbortSignal;
+      onUpdate: NonNullable<Parameters<AntigravityConnectionFactory>[0]["handlers"]>["onUpdate"];
+      cancelled: Promise<void>;
+    }) => Promise<{ stopReason: "end_turn" | "cancelled" }>,
+    options?: { throwOnHoldAttempt?: number },
+  ) {
+    const dir = testDirectory("acp-bash-runtime-");
+    const env = stubAgy(dir);
+    vi.stubEnv("PI_CODING_AGENT_DIR", path.join(dir, "pi-home"));
+    vi.stubEnv("YAAT_AGY_BIN", env.YAAT_AGY_BIN);
+    vi.stubEnv("GEMINI_API_KEY", env.GEMINI_API_KEY);
+
+    let sessionSeq = 0;
+    let holdCount = 0;
+    let holdAttempts = 0;
+    let cancelCount = 0;
+    const envs: NodeJS.ProcessEnv[] = [];
+
+    const factory: AntigravityConnectionFactory = (connOpts) => {
+      envs.push(connOpts.env);
+      const exited = deferred<{
+        code: number | null;
+        signal: NodeJS.Signals | null;
+        stderrTail: string;
+      }>();
+      let closed = false;
+      let alive = true;
+      let currentCancelled = deferred<void>();
+      const sessionId = `acp-sess-${++sessionSeq}`;
+      const state = {
+        models: {
+          currentModelId: model.id,
+          availableModels: [{ modelId: model.id, name: model.name }],
+        },
+        configOptions: [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            type: "select" as const,
+            currentValue: model.id,
+            options: [{ value: model.id, name: model.name }],
+          },
+        ],
+        modes: {
+          currentModeId: "default",
+          availableModes: [{ id: "default", name: "Default" }],
+        },
+      };
+
+      const fake = {
+        get closed() {
+          return closed;
+        },
+        process: {
+          get alive() {
+            return alive;
+          },
+          pid: 4000 + sessionSeq,
+          generation: 1,
+          ignoredStdoutNoiseLines: 0,
+          stderrTail: "",
+          exited: exited.promise,
+        },
+        diagnosticsPath: undefined,
+        initialize: () => Promise.resolve({ protocolVersion: 1, agentCapabilities: {} }),
+        newSession: () => Promise.resolve({ sessionId, ...state }),
+        getSessionState: () => state,
+        getObservedContextSize: () => undefined,
+        bindingReady: () => undefined,
+        holdPromptWatchdog: () => {
+          holdAttempts += 1;
+          if (options?.throwOnHoldAttempt === holdAttempts) {
+            throw new Error("simulated watchdog registration failure");
+          }
+          holdCount += 1;
+          let released = false;
+          return () => {
+            if (released) return;
+            released = true;
+            holdCount -= 1;
+          };
+        },
+        prompt: async (_req: unknown, signal?: AbortSignal) => {
+          currentCancelled = deferred<void>();
+          const onAbort = () => {
+            cancelCount += 1;
+            currentCancelled.resolve();
+          };
+          if (signal?.aborted) onAbort();
+          else signal?.addEventListener("abort", onAbort, { once: true });
+          try {
+            return await onPrompt({
+              env: connOpts.env,
+              sessionId,
+              signal,
+              onUpdate: connOpts.handlers?.onUpdate,
+              cancelled: currentCancelled.promise,
+            });
+          } finally {
+            signal?.removeEventListener("abort", onAbort);
+          }
+        },
+        cancel: () => {
+          cancelCount += 1;
+          currentCancelled.resolve();
+          return Promise.resolve();
+        },
+        close: () => {
+          if (!closed) {
+            closed = true;
+            alive = false;
+            exited.resolve({ code: 0, signal: null, stderrTail: "" });
+          }
+          return Promise.resolve();
+        },
+      };
+      return fake as unknown as AntigravityAcpConnection;
+    };
+
+    const runtime = new AntigravityRuntime(factory, "yolo");
+    const cleanup = async () => {
+      await runtime.close();
+      vi.unstubAllEnvs();
+    };
+    return {
+      runtime,
+      cleanup,
+      getSessionCount: () => sessionSeq,
+      getHoldCount: () => holdCount,
+      getCancelCount: () => cancelCount,
+      envs,
+    };
+  }
+
+  it("keeps fingerprint parity across turns and replayContinuation without spurious rebinds", async () => {
+    const harness = createHarness(async ({ sessionId, onUpdate }) => {
+      await onUpdate?.({
+        sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "done" },
+        },
+      });
+      return { stopReason: "end_turn" };
+    });
+
+    try {
+      let builtin = true;
+      harness.runtime.setSessionBuiltinTools("s-fp", (name) => builtin && name === "bash");
+
+      const ctx1: Context = {
+        systemPrompt: "sys",
+        tools: [bashTool],
+        messages: [{ role: "user", content: "turn 1", timestamp: 1 }],
+      };
+      const r1 = await harness.runtime.stream(model, ctx1, { sessionId: "s-fp" }).stream.result();
+      expect(r1.stopReason, r1.errorMessage).toBe("stop");
+      expect(harness.getSessionCount()).toBe(1);
+      const tools1 = await listBridgeTools(harness.envs[0]);
+      expect(tools1.find((t) => t.name === "pi_bash")?.inputSchema.properties).toHaveProperty(
+        "commands",
+      );
+
+      // replayContinuation must match binding.toolFingerprint with the same builtin predicate.
+      const projected = normalizeContext({
+        systemPrompt: "sys",
+        tools: [bashTool],
+        messages: [...ctx1.messages, r1],
+      }).messages;
+      await expect(
+        harness.runtime.replayContinuation("s-fp", model, model.id, projected),
+      ).resolves.toMatchObject({ unseenStart: 2 });
+
+      // Turn 2 with identical builtin bash reuses the warm binding (zero rebinds).
+      const ctx2: Context = {
+        systemPrompt: "sys",
+        tools: [bashTool],
+        messages: [...ctx1.messages, r1, { role: "user", content: "turn 2", timestamp: 2 }],
+      };
+      const r2 = await harness.runtime.stream(model, ctx2, { sessionId: "s-fp" }).stream.result();
+      expect(r2.stopReason).toBe("stop");
+      expect(harness.getSessionCount()).toBe(1);
+
+      // When bash is overridden by a non-builtin tool, Turn 3 detects the fingerprint change and rebinds.
+      builtin = false;
+      const ctx3: Context = {
+        systemPrompt: "sys",
+        tools: [bashTool],
+        messages: [...ctx2.messages, r2, { role: "user", content: "turn 3", timestamp: 3 }],
+      };
+      const r3 = await harness.runtime.stream(model, ctx3, { sessionId: "s-fp" }).stream.result();
+      expect(r3.stopReason).toBe("stop");
+      expect(harness.getSessionCount()).toBe(2);
+      const tools2 = await listBridgeTools(harness.envs[1]);
+      expect(tools2.find((t) => t.name === "pi_bash")?.inputSchema.properties).not.toHaveProperty(
+        "commands",
+      );
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("flushes parallel pi_bash batch in one synchronous assistant slice and returns out-of-order results in input order", async () => {
+    let observedBatchResult: CallToolResult | undefined;
+    const harness = createHarness(async ({ env, sessionId, onUpdate }) => {
+      observedBatchResult = await callBridgeTool(env, "pi_bash", {
+        commands: ["echo alpha", "false", "echo gamma"],
+      });
+      await onUpdate?.({
+        sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "all handled" },
+        },
+      });
+      return { stopReason: "end_turn" };
+    });
+
+    try {
+      harness.runtime.setSessionBuiltinTools("s-batch", (name) => name === "bash");
+      const userMsg: Message = { role: "user", content: "run batch", timestamp: 1 };
+      const writer = harness.runtime.stream(
+        model,
+        { systemPrompt: "sys", tools: [bashTool], messages: [userMsg] },
+        { sessionId: "s-batch" },
+      );
+      let macrotaskRanAfterLastToolCall = false;
+      let flushedSynchronously = false;
+      for await (const event of writer.stream) {
+        if (event.type === "toolcall_end" && event.toolCall.arguments.command === "echo gamma") {
+          setImmediate(() => {
+            macrotaskRanAfterLastToolCall = true;
+          });
+        }
+        if (event.type === "done") {
+          flushedSynchronously = !macrotaskRanAfterLastToolCall;
+        }
+      }
+      const firstSlice = await writer.stream.result();
+
+      expect(flushedSynchronously).toBe(true);
+      expect(firstSlice.stopReason).toBe("toolUse");
+      const toolCalls = firstSlice.content.filter((b): b is ToolCall => b.type === "toolCall");
+      expect(toolCalls.map((c) => [c.name, c.arguments])).toEqual([
+        ["bash", { command: "echo alpha" }],
+        ["bash", { command: "false" }],
+        ["bash", { command: "echo gamma" }],
+      ]);
+      expect(harness.getHoldCount()).toBe(3);
+
+      // Deliver tool results out of order: #3, #2 (error), #1.
+      const continuation = await harness.runtime
+        .stream(
+          model,
+          {
+            systemPrompt: "sys",
+            tools: [bashTool],
+            messages: [
+              userMsg,
+              firstSlice,
+              {
+                role: "toolResult",
+                toolCallId: toolCalls[2].id,
+                toolName: "bash",
+                content: [{ type: "text", text: "gamma-out" }],
+                isError: false,
+                timestamp: 2,
+              },
+              {
+                role: "toolResult",
+                toolCallId: toolCalls[1].id,
+                toolName: "bash",
+                content: [{ type: "text", text: "exit 1" }],
+                isError: true,
+                timestamp: 3,
+              },
+              {
+                role: "toolResult",
+                toolCallId: toolCalls[0].id,
+                toolName: "bash",
+                content: [{ type: "text", text: "alpha-out" }],
+                isError: false,
+                timestamp: 4,
+              },
+            ],
+          },
+          { sessionId: "s-batch" },
+        )
+        .stream.result();
+
+      expect(continuation.stopReason).toBe("stop");
+      expect(harness.getHoldCount()).toBe(0);
+      expect(observedBatchResult?.isError).toBe(false);
+      expect(observedBatchResult?.content[0]).toEqual({
+        type: "text",
+        text: [
+          "3 commands completed, 1 failed.",
+          "[1] OK (9 bytes)",
+          "[2] FAILED (6 bytes)",
+          "[3] OK (9 bytes)",
+          "",
+          "--- [1] ---",
+          "alpha-out",
+          "",
+          "--- [2] ---",
+          "exit 1",
+          "",
+          "--- [3] ---",
+          "gamma-out",
+        ].join("\n"),
+      });
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("rolls back pendingTools and watchdog holds cleanly when batch registration throws mid-loop", async () => {
+    let observedBatchResult: CallToolResult | undefined;
+    const harness = createHarness(
+      async ({ env, sessionId, onUpdate }) => {
+        observedBatchResult = await callBridgeTool(env, "pi_bash", {
+          commands: ["cmd-1", "cmd-2", "cmd-3"],
+        });
+        await onUpdate?.({
+          sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "recovered" },
+          },
+        });
+        return { stopReason: "end_turn" };
+      },
+      { throwOnHoldAttempt: 2 },
+    );
+
+    try {
+      harness.runtime.setSessionBuiltinTools("s-rollback", (name) => name === "bash");
+      const finalMsg = await harness.runtime
+        .stream(
+          model,
+          {
+            systemPrompt: "sys",
+            tools: [bashTool],
+            messages: [{ role: "user", content: "trigger rollback", timestamp: 1 }],
+          },
+          { sessionId: "s-rollback" },
+        )
+        .stream.result();
+
+      expect(finalMsg.stopReason).toBe("stop");
+      expect(finalMsg.content.some((b) => b.type === "toolCall")).toBe(false);
+      expect(harness.getHoldCount()).toBe(0);
+      expect((await harness.runtime.snapshot()).processes[0]?.waitingForTools).toBe(0);
+      expect(observedBatchResult?.isError).toBe(true);
+      expect(
+        observedBatchResult?.content[0]?.type === "text" ? observedBatchResult.content[0].text : "",
+      ).toContain("3 commands completed, 3 failed.");
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("cancels parked batch invocations and releases watchdog holds cleanly on turn abort", async () => {
+    const batchDone = deferred<CallToolResult>();
+    const harness = createHarness(async ({ env, cancelled }) => {
+      const result = await callBridgeTool(env, "pi_bash", {
+        commands: ["sleep 10", "sleep 20"],
+      });
+      batchDone.resolve(result);
+      await cancelled;
+      return { stopReason: "cancelled" };
+    });
+
+    try {
+      harness.runtime.setSessionBuiltinTools("s-abort", (name) => name === "bash");
+      const abort = new AbortController();
+      const firstSlice = await harness.runtime
+        .stream(
+          model,
+          {
+            systemPrompt: "sys",
+            tools: [bashTool],
+            messages: [{ role: "user", content: "run and abort", timestamp: 1 }],
+          },
+          { sessionId: "s-abort", signal: abort.signal },
+        )
+        .stream.result();
+
+      expect(firstSlice.stopReason).toBe("toolUse");
+      expect(harness.getHoldCount()).toBe(2);
+      expect((await harness.runtime.snapshot()).processes[0]?.waitingForTools).toBe(2);
+
+      abort.abort();
+      const result = await batchDone.promise;
+      expect(result.isError).toBe(true);
+      expect(result.content[0]?.type === "text" ? result.content[0].text : "").toContain(
+        "Pi turn was aborted before returning the tool result",
+      );
+      expect(harness.getHoldCount()).toBe(0);
+      expect((await harness.runtime.snapshot()).processes[0]?.waitingForTools).toBe(0);
+      expect(harness.getCancelCount()).toBe(1);
+    } finally {
+      await harness.cleanup();
+    }
   });
 });

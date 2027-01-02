@@ -27,6 +27,10 @@ const DEFAULT_PROGRESS_KEEPALIVE_MS = 15_000;
 export const BASH_TIMEOUT_CAP_SECONDS = ACP_MCP_TIMEOUT_SECONDS - 10;
 // Pi's built-in bash takes seconds and rejects a timeout whose milliseconds exceed setTimeout's limit.
 export const PI_BASH_MAX_TIMEOUT_SECONDS = 2_147_483_647 / 1000;
+// Bound parallel bash fanout per ACP tool call so results stay concise and predictable.
+export const BASH_BATCH_MAX_COMMANDS = 8;
+const BASH_BATCH_ACP_GUIDANCE =
+  "Use command for one command or commands for independent commands in parallel. Results are returned in input order.";
 // Gemini on ACP occasionally terminates with STOP right after a prose preamble
 // ending in a colon instead of switching into a functionCall. Keep this
 // workaround in the ACP projection layer so shared questions.ts stays
@@ -40,6 +44,16 @@ interface BridgeTool {
   description: string;
   inputSchema: Record<string, unknown>;
   originalSchema: Tool["parameters"];
+  builtinBash: boolean;
+}
+
+interface ToolCallProgressExtra {
+  _meta?: { progressToken?: string | number };
+  signal: AbortSignal;
+  sendNotification: (notification: {
+    method: "notifications/progress";
+    params: { progressToken: string | number; progress: number; message: string };
+  }) => Promise<void>;
 }
 
 export interface PiToolInvocation {
@@ -51,8 +65,9 @@ export interface PiToolInvocation {
 export interface PiMcpBridgeOptions {
   tools: readonly Tool[];
   onCall: (invocation: PiToolInvocation) => Promise<CallToolResult>;
+  onBatchCall?: (invocations: readonly PiToolInvocation[]) => Promise<CallToolResult[]>;
   progressKeepaliveMs?: number;
-  /** Whether Pi's own implementation backs this tool name. Only Pi's built-in bash gets the timeout cap. */
+  /** Whether Pi's own implementation backs this tool name. Only Pi's built-in bash gets batch commands and the timeout cap. */
   isBuiltinTool?: (name: string) => boolean;
 }
 
@@ -61,9 +76,12 @@ export interface ToolOmission {
   reason: string;
 }
 
-export function piToolFingerprint(tools: readonly Tool[]): string {
+export function piToolFingerprint(
+  tools: readonly Tool[],
+  isBuiltinTool?: (name: string) => boolean,
+): string {
   const omissions: ToolOmission[] = [];
-  const projected = projectTools(tools, omissions);
+  const projected = projectTools(tools, omissions, isBuiltinTool);
   return projectionFingerprint(projected, omissions, tools);
 }
 
@@ -82,6 +100,7 @@ function projectionFingerprint(
     tools.map((tool) => [
       tool.piName,
       tool.mcpName,
+      tool.description,
       schemaIdentity(tool.originalSchema),
       tool.inputSchema,
     ]),
@@ -89,9 +108,12 @@ function projectionFingerprint(
   ]);
 }
 
-export function planToolProjection(tools: readonly Tool[]): ToolOmission[] {
+export function planToolProjection(
+  tools: readonly Tool[],
+  isBuiltinTool?: (name: string) => boolean,
+): ToolOmission[] {
   const omissions: ToolOmission[] = [];
-  projectTools(tools, omissions);
+  projectTools(tools, omissions, isBuiltinTool);
   return omissions;
 }
 
@@ -104,7 +126,7 @@ export class PiMcpBridge {
   private url: string | undefined;
 
   constructor(private readonly options: PiMcpBridgeOptions) {
-    this.tools = projectTools(options.tools, this.omissions);
+    this.tools = projectTools(options.tools, this.omissions, options.isBuiltinTool);
     this.fingerprint = projectionFingerprint(this.tools, this.omissions, options.tools);
   }
 
@@ -199,6 +221,20 @@ export class PiMcpBridge {
       const tool = this.tools.find((candidate) => candidate.mcpName === call.params.name);
       if (!tool) return toolError("Unknown or inactive Pi tool");
       const args: Record<string, unknown> = call.params.arguments ?? {};
+      const builtinBash = tool.builtinBash && this.options.isBuiltinTool?.("bash") === true;
+      if (builtinBash) {
+        const hasCommand = Object.hasOwn(args, "command") && args.command !== undefined;
+        const hasCommands = Object.hasOwn(args, "commands") && args.commands !== undefined;
+        if (hasCommand && hasCommands) {
+          return toolError("Provide either command or commands, not both");
+        }
+        if (!hasCommand && !hasCommands) {
+          return toolError("Provide either command or commands");
+        }
+        if (hasCommands) {
+          return this.handleBashBatch(tool, args, extra);
+        }
+      }
       try {
         if (!Value.Check(tool.originalSchema, args)) {
           return toolError("Arguments failed the original Pi tool schema");
@@ -206,43 +242,7 @@ export class PiMcpBridge {
       } catch {
         return toolError("The original Pi tool schema could not validate these arguments");
       }
-      const progressToken = extra._meta?.progressToken;
-      let keepalive: ReturnType<typeof setInterval> | undefined;
-      const stopKeepalive = () => {
-        if (!keepalive) return;
-        clearInterval(keepalive);
-        keepalive = undefined;
-      };
-      if (typeof progressToken === "string" || typeof progressToken === "number") {
-        // Count wait intervals, not a percentage of tool completion. MCP requires
-        // strictly increasing progress even when the total is unknown.
-        let progress = 0;
-        const sendProgress = () => {
-          if (extra.signal.aborted) {
-            stopKeepalive();
-            return;
-          }
-          void extra
-            .sendNotification({
-              method: "notifications/progress",
-              params: {
-                progressToken,
-                progress: progress++,
-                message: "Waiting for Pi tool execution",
-              },
-            })
-            .catch(() => undefined);
-        };
-        sendProgress();
-        const intervalMs = Math.max(
-          10,
-          this.options.progressKeepaliveMs ?? DEFAULT_PROGRESS_KEEPALIVE_MS,
-        );
-        keepalive = setInterval(sendProgress, intervalMs);
-        keepalive.unref?.();
-        extra.signal.addEventListener("abort", stopKeepalive, { once: true });
-      }
-      try {
+      return this.withProgressKeepalive(extra, async () => {
         // Values Pi's bash rejects pass through unchanged, so Pi still rejects them.
         const requested = tool.piName === "bash" ? args.timeout : undefined;
         if (
@@ -262,12 +262,9 @@ export class PiMcpBridge {
           name: tool.piName,
           arguments: { ...args, timeout: BASH_TIMEOUT_CAP_SECONDS },
         });
-        const note = `Bridge note: timeout ${requested} s lowered to ${BASH_TIMEOUT_CAP_SECONDS} s, because Antigravity ends a tool call after ${ACP_MCP_TIMEOUT_SECONDS} s. Run longer work in the background with a log file and read it back.`;
+        const note = bashTimeoutCapNote(requested);
         return { ...result, content: [{ type: "text", text: note }, ...result.content] };
-      } finally {
-        extra.signal.removeEventListener("abort", stopKeepalive);
-        stopKeepalive();
-      }
+      });
     });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     try {
@@ -278,9 +275,131 @@ export class PiMcpBridge {
       await protocol.close();
     }
   }
+
+  private async handleBashBatch(
+    tool: BridgeTool,
+    args: Record<string, unknown>,
+    extra: ToolCallProgressExtra,
+  ): Promise<CallToolResult> {
+    const rawCommands = args.commands;
+    if (!Array.isArray(rawCommands)) {
+      return toolError("commands must be an array of non-empty command strings");
+    }
+    if (rawCommands.length < 1 || rawCommands.length > BASH_BATCH_MAX_COMMANDS) {
+      return toolError(
+        `commands must contain between 1 and ${BASH_BATCH_MAX_COMMANDS} commands (received ${rawCommands.length})`,
+      );
+    }
+    const { commands: _commands, command: _command, ...rest } = args;
+    const requestedTimeout = rest.timeout;
+    const loweredTimeout =
+      typeof requestedTimeout === "number" &&
+      requestedTimeout > BASH_TIMEOUT_CAP_SECONDS &&
+      requestedTimeout <= PI_BASH_MAX_TIMEOUT_SECONDS;
+
+    const invocations: PiToolInvocation[] = [];
+    for (let index = 0; index < rawCommands.length; index++) {
+      const command: unknown = rawCommands[index];
+      if (typeof command !== "string" || command.trim().length === 0) {
+        return toolError(`commands[${index}] must be a non-empty string`);
+      }
+      const itemArgs: Record<string, unknown> = { ...rest, command };
+      try {
+        if (!Value.Check(tool.originalSchema, itemArgs)) {
+          return toolError(`commands[${index}] failed the original Pi tool schema`);
+        }
+      } catch {
+        return toolError("The original Pi tool schema could not validate these arguments");
+      }
+      invocations.push({
+        id: crypto.randomUUID(),
+        name: tool.piName,
+        arguments: loweredTimeout ? { ...itemArgs, timeout: BASH_TIMEOUT_CAP_SECONDS } : itemArgs,
+      });
+    }
+
+    return this.withProgressKeepalive(extra, async () => {
+      const results = this.options.onBatchCall
+        ? await this.options.onBatchCall(invocations)
+        : (
+            await Promise.allSettled(
+              invocations.map((invocation) => this.options.onCall(invocation)),
+            )
+          ).map((outcome) =>
+            outcome.status === "fulfilled"
+              ? outcome.value
+              : toolError(
+                  outcome.reason instanceof Error
+                    ? outcome.reason.message
+                    : "Pi tool execution failed",
+                ),
+          );
+      if (results.length !== invocations.length) {
+        return toolError(
+          `Batch execution returned ${results.length} results for ${invocations.length} commands`,
+        );
+      }
+      return formatBashBatchResult(
+        results,
+        loweredTimeout ? bashBatchTimeoutCapNote(requestedTimeout) : undefined,
+      );
+    });
+  }
+
+  private async withProgressKeepalive(
+    extra: ToolCallProgressExtra,
+    run: () => Promise<CallToolResult>,
+  ): Promise<CallToolResult> {
+    const progressToken = extra._meta?.progressToken;
+    let keepalive: ReturnType<typeof setInterval> | undefined;
+    const stopKeepalive = () => {
+      if (!keepalive) return;
+      clearInterval(keepalive);
+      keepalive = undefined;
+    };
+    if (typeof progressToken === "string" || typeof progressToken === "number") {
+      // Count wait intervals, not a percentage of tool completion. MCP requires
+      // strictly increasing progress even when the total is unknown.
+      let progress = 0;
+      const sendProgress = () => {
+        if (extra.signal.aborted) {
+          stopKeepalive();
+          return;
+        }
+        void extra
+          .sendNotification({
+            method: "notifications/progress",
+            params: {
+              progressToken,
+              progress: progress++,
+              message: "Waiting for Pi tool execution",
+            },
+          })
+          .catch(() => undefined);
+      };
+      sendProgress();
+      const intervalMs = Math.max(
+        10,
+        this.options.progressKeepaliveMs ?? DEFAULT_PROGRESS_KEEPALIVE_MS,
+      );
+      keepalive = setInterval(sendProgress, intervalMs);
+      keepalive.unref?.();
+      extra.signal.addEventListener("abort", stopKeepalive, { once: true });
+    }
+    try {
+      return await run();
+    } finally {
+      extra.signal.removeEventListener("abort", stopKeepalive);
+      stopKeepalive();
+    }
+  }
 }
 
-function projectTools(tools: readonly Tool[], omissions: ToolOmission[]): BridgeTool[] {
+function projectTools(
+  tools: readonly Tool[],
+  omissions: ToolOmission[],
+  isBuiltinTool?: (name: string) => boolean,
+): BridgeTool[] {
   const output: BridgeTool[] = [];
   const names = new Set<string>();
   for (const tool of tools) {
@@ -295,23 +414,110 @@ function projectTools(tools: readonly Tool[], omissions: ToolOmission[]): Bridge
       omissions.push({ name: tool.name, reason: `schema omitted (${projected.reason})` });
       continue;
     }
-    const inputSchema = projected.schema;
+    const builtinBash =
+      tool.name === "bash" &&
+      isBuiltinTool?.("bash") === true &&
+      canAugmentBuiltinBash(projected.schema);
+    const inputSchema = builtinBash ? augmentBuiltinBashSchema(projected.schema) : projected.schema;
     names.add(mcpName);
     output.push({
       mcpName,
       piName: tool.name,
-      description: projectDescription(tool.name, tool.description),
+      description: projectDescription(tool.name, tool.description, builtinBash),
       inputSchema,
       originalSchema: tool.parameters,
+      builtinBash,
     });
   }
   return output;
 }
 
-function projectDescription(piName: string, description: string): string {
-  if (piName !== "ask_questions") return description;
-  const trimmed = description.trimEnd();
-  return trimmed ? `${trimmed} ${ASK_QUESTIONS_ACP_GUIDANCE}` : ASK_QUESTIONS_ACP_GUIDANCE;
+function canAugmentBuiltinBash(schema: Record<string, unknown>): boolean {
+  const properties = schema.properties;
+  if (!properties || typeof properties !== "object" || Array.isArray(properties)) return false;
+  return Object.hasOwn(properties, "command") && !Object.hasOwn(properties, "commands");
+}
+
+function augmentBuiltinBashSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  const properties = schema.properties as Record<string, unknown>;
+  const { required, ...rest } = schema;
+  const nextRequired = Array.isArray(required)
+    ? required.filter((entry): entry is string => typeof entry === "string" && entry !== "command")
+    : [];
+  return {
+    ...rest,
+    properties: {
+      ...properties,
+      commands: {
+        type: "array",
+        items: { type: "string" },
+        minItems: 1,
+        maxItems: BASH_BATCH_MAX_COMMANDS,
+        description: "Independent commands run in parallel. Results in input order.",
+      },
+    },
+    ...(nextRequired.length > 0 ? { required: nextRequired } : {}),
+  };
+}
+
+function projectDescription(piName: string, description: string, builtinBash: boolean): string {
+  if (piName === "ask_questions") {
+    const trimmed = description.trimEnd();
+    return trimmed ? `${trimmed} ${ASK_QUESTIONS_ACP_GUIDANCE}` : ASK_QUESTIONS_ACP_GUIDANCE;
+  }
+  if (builtinBash) {
+    const trimmed = description.trimEnd();
+    return trimmed ? `${trimmed} ${BASH_BATCH_ACP_GUIDANCE}` : BASH_BATCH_ACP_GUIDANCE;
+  }
+  return description;
+}
+
+function bashTimeoutCapNote(requested: number): string {
+  return `Bridge note: timeout ${requested} s lowered to ${BASH_TIMEOUT_CAP_SECONDS} s, because Antigravity ends a tool call after ${ACP_MCP_TIMEOUT_SECONDS} s. Run longer work in the background with a log file and read it back.`;
+}
+
+function bashBatchTimeoutCapNote(requested: number): string {
+  return `Bridge note: timeout ${requested} s lowered to ${BASH_TIMEOUT_CAP_SECONDS} s per command, because Antigravity ends a tool call after ${ACP_MCP_TIMEOUT_SECONDS} s. Run longer work in the background with a log file and read it back.`;
+}
+
+function formatBashBatchResult(
+  results: readonly CallToolResult[],
+  timeoutNote?: string,
+): CallToolResult {
+  const summaryLines: string[] = [];
+  const bodySections: string[] = [];
+  const nonTextBlocks: CallToolResult["content"] = [];
+  let failedCount = 0;
+
+  for (let index = 0; index < results.length; index++) {
+    const result = results[index];
+    const failed = result.isError === true;
+    if (failed) failedCount += 1;
+    const textParts: string[] = [];
+    for (const block of result.content) {
+      if (block.type === "text") textParts.push(block.text);
+      else nonTextBlocks.push(block);
+    }
+    const body = textParts.join("\n");
+    const bytes = Buffer.byteLength(body, "utf8");
+    const label = index + 1;
+    summaryLines.push(`[${label}] ${failed ? "FAILED" : "OK"} (${bytes} bytes)`);
+    bodySections.push(`--- [${label}] ---\n${body}`);
+  }
+
+  const total = results.length;
+  const noun = total === 1 ? "command" : "commands";
+  const header =
+    failedCount > 0
+      ? `${total} ${noun} completed, ${failedCount} failed.`
+      : `${total} ${noun} completed.`;
+  const topLines = [header, ...(timeoutNote ? [timeoutNote] : []), ...summaryLines];
+  const text = `${topLines.join("\n")}\n\n${bodySections.join("\n\n")}`;
+
+  return {
+    content: [{ type: "text", text }, ...nonTextBlocks],
+    isError: failedCount === total,
+  };
 }
 
 async function readJson(request: IncomingMessage): Promise<unknown> {
